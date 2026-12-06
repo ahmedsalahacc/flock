@@ -608,7 +608,9 @@ let diff = reduce(zip_with(inline, on_gpu, (a, b) => abs(a - b)), max)
 show(diff < 0.000001)
 ```
 
-Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error.
+Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error. (`pow` matches inline, including a negative base: `pow(-3, 2)` is 9 on both.)
+
+If the GPU itself reports a problem (it runs out of memory, or the driver rejects the work), that is an error at `await` like any other pod error, and `else` recovers from it.
 
 ### Choosing a GPU
 

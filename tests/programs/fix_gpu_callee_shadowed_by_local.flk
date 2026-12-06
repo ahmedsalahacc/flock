@@ -1,0 +1,9 @@
+// A local `f` hiding the function `f` must not make pod[gpu] run the function.
+fn f(xs: [f32]) -> [f32] { return map(xs, (v) => v + 100) }
+
+fn run(xs: [f32]) -> [f32] {
+  let f = (ys: [f32]) => map(ys, (v) => v * 2)
+  return await pod[gpu] f(xs)
+}
+
+show(run([f32(1), f32(2)]))

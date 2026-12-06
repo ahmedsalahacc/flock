@@ -35,6 +35,9 @@ fn expr(gf: &GpuFn, e: &GExpr) -> String {
         }
         GExpr::Call(name, args) => {
             let a: Vec<String> = args.iter().map(|x| expr(gf, x)).collect();
+            // WGSL's pow is undefined for a negative base; fk_pow matches
+            // the CPU's.
+            let name = if *name == "pow" { "fk_pow" } else { name };
             format!("{name}({})", a.join(", "))
         }
         GExpr::Select(c, t, o) => {
@@ -45,6 +48,16 @@ fn expr(gf: &GpuFn, e: &GExpr) -> String {
 
 const HEADER: &str = "struct FkMeta {\n  n: u32,\n  out_slot: u32,\n  is_final: u32,\n  pad: u32,\n}\n@group(0) @binding(0) var<uniform> fk_meta: FkMeta;\n";
 
+/// `pow` as on the CPU: WGSL's `pow(x, y)` is undefined for `x < 0`, and
+/// for `x == 0` when `y <= 0`.
+fn pow_helper() -> String {
+    let nan = constant(f32::NAN);
+    let inf = constant(f32::INFINITY);
+    format!(
+        "fn fk_pow(x: f32, y: f32) -> f32 {{\n  if (y == 0.0) {{ return 1.0; }}\n  if (x == 0.0) {{ return select({inf}, 0.0, y > 0.0); }}\n  if (x > 0.0) {{ return pow(x, y); }}\n  if (y != floor(y)) {{ return {nan}; }}\n  let r = pow(-x, y);\n  return select(r, -r, fract(y * 0.5) != 0.0);\n}}\n"
+    )
+}
+
 /// Shader for a map step. Returns the code and which inputs it binds
 /// (inputs the body never reads are left out).
 pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usize>, bool) {
@@ -53,6 +66,7 @@ pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usi
         .collect();
     let uses_scalars = body.uses_scalars();
     let mut s = String::from(HEADER);
+    s.push_str(&pow_helper());
     for (b, k) in used.iter().enumerate() {
         s.push_str(&format!(
             "@group(0) @binding({}) var<storage, read> fk_in{k}: array<f32>;\n",
@@ -107,7 +121,8 @@ pub fn reduce_kernel(op: RedOp) -> String {
     s.push_str("@group(0) @binding(3) var<storage, read_write> fk_scalars: array<f32>;\n");
     s.push_str(&format!("var<workgroup> tmp: array<f32, {WORKGROUP}>;\n"));
     s.push_str(&format!(
-        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  if (lid.x == 0u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
+        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  // A 2-D dispatch can launch more workgroups than there are partial results.\n  if (wg >= (fk_meta.n + {}u) / {WORKGROUP}u) {{ return; }}\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  if (lid.x == 0u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
+        WORKGROUP - 1,
         identity(op),
         WORKGROUP / 2,
         combine(op, "tmp[lid.x]", "tmp[lid.x + s]")
@@ -194,5 +209,18 @@ mod tests {
         for op in [RedOp::Sum, RedOp::Product, RedOp::Max, RedOp::Min] {
             validate(&reduce_kernel(op));
         }
+    }
+
+    /// Above 65,535 × 256 elements the dispatch is 2-D and launches more
+    /// workgroups than there are partial results; the extra ones must stop
+    /// before writing past the partial buffer.
+    #[test]
+    fn extra_reduce_workgroups_stop_early() {
+        let src = reduce_kernel(RedOp::Sum);
+        let guard = src
+            .find("if (wg >= (fk_meta.n + 255u) / 256u) { return; }")
+            .expect("guard");
+        assert!(guard < src.find("fk_partial[wg]").unwrap());
+        assert!(guard < src.find("workgroupBarrier").unwrap());
     }
 }

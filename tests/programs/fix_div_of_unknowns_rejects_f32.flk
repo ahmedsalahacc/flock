@@ -1,0 +1,4 @@
+// `/` of two values of unknown type gives a float, so passing f32s later is
+// a check error rather than a failure at run time.
+let half = (a, b) => a / b
+show(half(f32(1), f32(2)))

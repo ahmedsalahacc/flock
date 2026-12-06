@@ -1,0 +1,5 @@
+error[check]: pod[gpu] runs a function declared with `fn`, but `f` here is a local variable (it hides the function `f`; rename one of them)
+ --> tests/programs/fix_gpu_callee_shadowed_by_local.flk:6:25
+  |
+6 |   return await pod[gpu] f(xs)
+  |                         ^

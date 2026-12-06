@@ -962,8 +962,12 @@ impl Interpreter {
             "str" => Ok(Value::str(&args[0].to_string())),
             "int" => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
-                Value::F32(x) if x.is_finite() && x.abs() < 9.2e18 => {
-                    Ok(Value::Int(x.trunc() as i64))
+                Value::F32(x) => {
+                    if x.is_finite() && x.abs() < 9.2e18 {
+                        Ok(Value::Int(x.trunc() as i64))
+                    } else {
+                        Err(rt(format!("cannot convert {x} to int"), span))
+                    }
                 }
                 Value::Float(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {

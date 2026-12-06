@@ -352,15 +352,9 @@ impl Compiler {
         let span = e.span;
         let scalar = |v: GExpr| Ok(Val::Scalar(v));
         match &e.kind {
-            ExprKind::ToF32(inner) => match &inner.kind {
-                ExprKind::Int(n) => scalar(GExpr::Const(*n as f32)),
-                ExprKind::Float(x) => scalar(GExpr::Const(*x as f32)),
-                ExprKind::Unary(UnOp::Neg, x) => match &x.kind {
-                    ExprKind::Int(n) => scalar(GExpr::Const(-(*n as f32))),
-                    ExprKind::Float(f) => scalar(GExpr::Const(-(*f as f32))),
-                    _ => err("this can't run on the GPU", span),
-                },
-                _ => err("this can't run on the GPU", span),
+            ExprKind::ToF32(inner) => match literal(inner) {
+                Some(x) => scalar(GExpr::Const(x)),
+                None => err("this can't run on the GPU", span),
             },
             ExprKind::Bool(b) => scalar(GExpr::Bool(*b)),
             ExprKind::Int(_) | ExprKind::Float(_) => err(
@@ -612,6 +606,10 @@ impl Compiler {
                         return Ok(Val::Scalar(GExpr::Len(arr)));
                     }
                 }
+                // f32(2), f32(0.5), f32(-1): a constant.
+                if let Some(x) = literal(&args[0]) {
+                    return Ok(Val::Scalar(GExpr::Const(x)));
+                }
                 Ok(Val::Scalar(self.scalar(&args[0], env, in_elem)?))
             }
             "len" => err("use f32(len(xs)) for an array's length in pod[gpu]", span),
@@ -624,6 +622,16 @@ impl Compiler {
             }
             other => err(format!("`{other}` isn't available in pod[gpu]"), span),
         }
+    }
+}
+
+/// A number literal (`2`, `0.5`, `-1`) as an f32 constant.
+fn literal(e: &Expr) -> Option<f32> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n as f32),
+        ExprKind::Float(x) => Some(*x as f32),
+        ExprKind::Unary(UnOp::Neg, x) => literal(x).map(|v| -v),
+        _ => None,
     }
 }
 

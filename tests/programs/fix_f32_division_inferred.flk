@@ -1,0 +1,8 @@
+// `a / s` with `s: f32` and `a` not known yet is an f32.
+let s = f32(2)
+let g = (a) => a / s
+let y = g(f32(3))
+show(type_of(y))
+show(y + 1.5)
+let h = (a) => s / a
+show(type_of(h(f32(4))), h(f32(4)))

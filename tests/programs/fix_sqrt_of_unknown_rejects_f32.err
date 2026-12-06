@@ -1,0 +1,5 @@
+error[check]: expected an int or a float, found f32 (it was used with `/`, `sqrt` or `exp` before its type was known, which gives a float: annotate it, e.g. `(a: f32) => ...`)
+ --> tests/programs/fix_sqrt_of_unknown_rejects_f32.flk:4:11
+  |
+4 | show(root(f32(4)))
+  |           ^^^

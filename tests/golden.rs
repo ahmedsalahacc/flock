@@ -410,12 +410,25 @@ fn gpu_available() -> bool {
     stdout.contains("pod[gpu] uses:")
 }
 
+/// Whether the GPU tests can run here. On CI (where `CI` is set) a missing
+/// GPU is a failure, so the GPU tests can't pass while testing nothing.
+fn gpu_or_skip() -> bool {
+    if gpu_available() {
+        return true;
+    }
+    if std::env::var_os("CI").is_some() {
+        let (_, stdout, _) = flock_env(&["gpus"], &[]);
+        panic!("no usable GPU on CI, so the GPU tests can't run:\n{stdout}");
+    }
+    eprintln!("note: no usable GPU here, skipping (see `flock gpus`)");
+    false
+}
+
 // Programs that really run on a GPU: tests/gpu/NAME.flk must print NAME.out.
 // Skipped (with a note) on machines where no GPU can be used.
 #[test]
 fn gpu_programs() {
-    if !gpu_available() {
-        eprintln!("note: no usable GPU here, skipping tests/gpu (see `flock gpus`)");
+    if !gpu_or_skip() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -498,8 +511,7 @@ fn gpu_choice_that_matches_nothing_is_an_error_at_await() {
 // can run compute shaders gives the same results.
 #[test]
 fn gpu_choice_by_number() {
-    if !gpu_available() {
-        eprintln!("note: no usable GPU here, skipping");
+    if !gpu_or_skip() {
         return;
     }
     let (_, listing, _) = flock_env(&["gpus"], &[]);
@@ -531,8 +543,7 @@ fn gpu_choice_by_number() {
 // Runtime errors inside a GPU pod are reported at `await`, like any pod.
 #[test]
 fn gpu_runtime_errors() {
-    if !gpu_available() {
-        eprintln!("note: no usable GPU here, skipping");
+    if !gpu_or_skip() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("flock-gpuerr-{}", std::process::id()));

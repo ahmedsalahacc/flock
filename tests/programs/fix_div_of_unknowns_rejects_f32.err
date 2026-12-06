@@ -1,0 +1,5 @@
+error[check]: expected an int or a float, found f32 (it was used with `/`, `sqrt` or `exp` before its type was known, which gives a float: annotate it, e.g. `(a: f32) => ...`)
+ --> tests/programs/fix_div_of_unknowns_rejects_f32.flk:4:11
+  |
+4 | show(half(f32(1), f32(2)))
+  |           ^^^

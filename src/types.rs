@@ -64,6 +64,7 @@ pub fn describe_kinds(k: u8) -> &'static str {
         K_ADD => "a number, string or array",
         K_ITER => "an array, string or range",
         K_TO_INT => "a number, string or bool",
+        x if x == K_INT | K_FLOAT => "an int or a float",
         _ => "a different type",
     }
 }

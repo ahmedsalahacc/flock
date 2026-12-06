@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
 use super::wgsl::{map_kernel, reduce_kernel, WORKGROUP};
-use super::{eval_scalar, GResult, GpuFn, Step};
+use super::{eval_scalar, GExpr, GResult, GpuFn, Step};
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -19,6 +19,9 @@ pub struct Gpu {
     queue: wgpu::Queue,
     /// Compiled pipelines, by shader source.
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+    /// wgpu's error scopes are shared by every thread using the device, so
+    /// GPU pods take turns while they set up and submit work.
+    submit: Mutex<()>,
 }
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
@@ -262,13 +265,18 @@ fn init() -> Result<Gpu, String> {
         };
         match pollster::block_on(adapter.request_device(&desc)) {
             Ok((device, queue)) => {
+                // wgpu panics on errors outside an error scope by default;
+                // all GPU work runs inside one (see `Gpu::guarded`), so this
+                // is only a fallback.
+                device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
                 return Ok(Gpu {
                     info: infos[i].clone(),
                     number: i + 1,
                     device,
                     queue,
                     pipelines: Mutex::new(HashMap::new()),
-                })
+                    submit: Mutex::new(()),
+                });
             }
             Err(e) => last_error = format!("{}: {e}", describe(&infos[i])),
         }
@@ -368,7 +376,39 @@ impl Gpu {
         pass.dispatch_workgroups(x, y, 1);
     }
 
-    fn read(&self, buf: &wgpu::Buffer, n: u32, mut enc: wgpu::CommandEncoder) -> Vec<f32> {
+    /// Run `f`, turning any GPU error it causes (invalid shader, buffer
+    /// too large, out of memory...) into an `Err` instead of a panic.
+    fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _turn = self.submit.lock().unwrap_or_else(|e| e.into_inner());
+        let filters = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+        ];
+        for filter in filters {
+            self.device.push_error_scope(filter);
+        }
+        let result = f();
+        let mut error = None;
+        for _ in filters {
+            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
+                error = Some(e);
+            }
+        }
+        match error {
+            Some(e) => Err(format!("the GPU reported an error: {e}")),
+            None => result,
+        }
+    }
+
+    /// Copy `n` values of `buf` into a buffer the CPU can read, and submit
+    /// everything recorded in `enc`.
+    fn submit_read(
+        &self,
+        buf: &wgpu::Buffer,
+        n: u32,
+        mut enc: wgpu::CommandEncoder,
+    ) -> wgpu::Buffer {
         let size = (n.max(1) as u64) * 4;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -378,16 +418,31 @@ impl Gpu {
         });
         enc.copy_buffer_to_buffer(buf, 0, &staging, 0, size);
         self.queue.submit([enc.finish()]);
+        staging
+    }
+
+    /// Wait for the GPU, then read `n` values from a buffer made by `submit_read`.
+    fn wait_read(&self, staging: &wgpu::Buffer, n: u32) -> Result<Vec<f32>, String> {
         let slice = staging.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("the GPU stopped responding: {e}"))?;
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(format!("reading the result back from the GPU failed: {e}")),
+            Err(_) => return Err("reading the result back from the GPU failed".into()),
+        }
         let data = slice.get_mapped_range();
         let (words, _) = data.as_chunks::<4>();
-        words
+        Ok(words
             .iter()
             .take(n as usize)
             .map(|c| f32::from_le_bytes(*c))
-            .collect()
+            .collect())
     }
 }
 
@@ -414,6 +469,23 @@ fn to_f32s(v: &Value) -> Result<Vec<f32>, String> {
 /// Run a compiled function on the GPU with these arguments.
 pub fn run(gf: &GpuFn, args: &[Value]) -> Result<Value, String> {
     let gpu = gpu()?;
+    // Set up and submit the work (any GPU error becomes an error at `await`),
+    // then wait for it without holding up other GPU pods.
+    let (staging, n, scalar_result, temps) = gpu.guarded(|| submit(gpu, gf, args))?;
+    let data = gpu.wait_read(&staging, n)?;
+    drop(temps);
+    Ok(match scalar_result {
+        None => Value::array(data.into_iter().map(Value::F32).collect()),
+        Some(e) => Value::F32(eval_scalar(gf, e, &data)),
+    })
+}
+
+/// What `submit` leaves to finish: the buffer to read, how many values it
+/// holds, the scalar expression to finish on the CPU (for an `f32` result),
+/// and buffers that must live until the GPU is done.
+type Submitted<'a> = (wgpu::Buffer, u32, Option<&'a GExpr>, Vec<wgpu::Buffer>);
+
+fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>, String> {
     let n_arrays = gf.arrays.len();
     let mut scalars = vec![0f32; gf.n_scalars().max(1) as usize];
     let mut lens = vec![0u32; n_arrays];
@@ -527,20 +599,19 @@ pub fn run(gf: &GpuFn, args: &[Value]) -> Result<Value, String> {
         }
     }
 
-    let result = match &gf.result {
+    Ok(match &gf.result {
         GResult::Array(a) => {
             let n = lens[*a as usize];
             let buf = buffers[*a as usize].as_ref().expect("computed");
-            let data = gpu.read(buf, n, enc);
-            Value::array(data.into_iter().map(Value::F32).collect())
+            (gpu.submit_read(buf, n, enc), n, None, temps)
         }
         GResult::Scalar(e) => {
-            let data = gpu.read(&scalar_buf, scalars.len() as u32, enc);
-            Value::F32(eval_scalar(gf, e, &data))
+            let n = scalars.len() as u32;
+            temps.push(scalar_buf);
+            let buf = temps.last().expect("just pushed");
+            (gpu.submit_read(buf, n, enc), n, Some(e), temps)
         }
-    };
-    drop(temps);
-    Ok(result)
+    })
 }
 
 #[cfg(test)]
@@ -605,6 +676,24 @@ mod tests {
         assert_eq!(cards[1].name, "Microsoft Basic Render Driver");
         assert_eq!(cards[1].kind, DeviceType::Cpu);
         assert_eq!(cards[1].entries, vec![3]);
+    }
+
+    /// GPU errors (here: invalid shader code) become errors, not panics.
+    #[test]
+    fn gpu_errors_are_errors_not_panics() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            eprintln!("note: no usable GPU here, skipping");
+            return;
+        };
+        let r = gpu.guarded(|| {
+            let _ = gpu.pipeline("this is not WGSL");
+            Ok(())
+        });
+        let err = r.unwrap_err();
+        assert!(err.starts_with("the GPU reported an error"), "{err}");
+        // Later work on the same device still runs.
+        assert_eq!(gpu.guarded(|| Ok(1)), Ok(1));
     }
 
     #[test]
