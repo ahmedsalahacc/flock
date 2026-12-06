@@ -1,0 +1,13 @@
+// An error inside a pod is reported where you `await` it,
+// pointing at the line inside the pod that failed.
+fn average(xs: [int]) -> float {
+  let total = fold(xs, 0, (acc, x) => acc + x)
+  return total / len(xs)        // len([]) is 0: division by zero
+}
+
+fn main() {
+  let ok = pod[thread] average([1, 2, 3, 4])
+  let empty = pod[thread] average([])
+  show("average:", await ok)
+  show("average of nothing:", await empty)
+}

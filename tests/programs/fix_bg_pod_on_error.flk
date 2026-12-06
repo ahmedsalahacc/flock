@@ -1,0 +1,9 @@
+// Review #5: when main failed, background pods were killed and their
+// output lost. The pod's line must still appear.
+fn report(msg: str) {
+  var n = 0
+  for i in 0..200_000 { n = n + 1 }
+  show(msg)
+}
+let _ = pod[thread] report("from pod")
+show(1 % 0)

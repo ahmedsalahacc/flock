@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 2)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 3)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -15,6 +15,7 @@ This describes **everything Flock supports today (Phase 2)**. Features planned f
 - [Structs](#structs)
 - [Type inference and conversions](#type-inference-and-conversions)
 - [Unused values](#unused-values)
+- [Pods: running calls on other threads](#pods-running-calls-on-other-threads)
 - [Scoping rules](#scoping-rules)
 - [Arrays, strings and ranges](#arrays-strings-and-ranges)
 - [Built-in functions](#built-in-functions)
@@ -29,6 +30,7 @@ This describes **everything Flock supports today (Phase 2)**. Features planned f
 
 ```
 flock run <file.flk>      Check, then run a program
+flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
 flock repl                Interactive session
 flock --version           Print the version
@@ -93,6 +95,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
+| future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads). |
 | struct | its name | `Point` | See [Structs](#structs). |
 | unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
 
@@ -140,6 +143,8 @@ let _ = expensive()        // `_` discards a value on purpose
   let x = 5
   let x = "five"     // new binding; the old one is hidden
   ```
+- A top-level `let`/`var` can't reuse the name of a function.
+- A function can read a top-level `let` constant only after that `let` has run; reading it earlier is a runtime error (`K is used before let K = ... has run`).
 - Names: letters, digits and `_`, not starting with a digit. Unicode letters are allowed. Keywords can't be names.
 - A variable is visible from its declaration to the end of the enclosing block `{ }`.
 
@@ -214,7 +219,7 @@ if ready { show("go") }            // used as a statement
 ```
 
 - The condition must be a `bool`. Braces are required; no parentheses around the condition.
-- When the `if` is used as a value, **both branches must have the same type**, and it needs an `else`.
+- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always `return`s doesn't count: `if x > 10 { return 10 } else { x }` is fine.
 - A bare block can also be an expression:
   ```
   let area = {
@@ -348,7 +353,7 @@ struct Line { from: Point, to: Point, label: str }
 ```
 
 - Declared at the top level; every field needs a type. Fields are separated by commas or new lines.
-- Create one with a **struct literal**. Every field must be given, in any order:
+- Create one with a **struct literal**. Every field must be given, in any order (they are evaluated in the order written):
   ```
   let a = Point { x: 0.0, y: 0.0 }
   let b = Point { y: 4, x: 3 }          // ints become floats
@@ -410,9 +415,86 @@ Values that are used are fine: assigned, passed, returned, or the last expressio
 
 ---
 
+## Pods: running calls on other threads
+
+Any function call can run somewhere else. You choose where **at the call site**; the function itself doesn't change:
+
+```
+let r = work(x)                  // a normal call: runs here, on this thread
+let f = pod[thread] work(x)      // runs on a new thread; `f` is a Future[int]
+show(await f)                    // wait for it and get the int
+```
+
+- `pod[thread] callee(args)` starts the call on a new thread and immediately returns a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
+- `await future` waits until the pod has finished and gives its result. Awaiting the same future again gives the same value without waiting.
+- Futures are ordinary values: store them in arrays, pass them to functions (`fn wait_for(f: Future[int]) -> int`), await them later or inside a lambda.
+- Any call works: named functions, lambdas (`pod[thread] ((x) => x * 2)(5)`), built-ins. Pods can start their own pods.
+- `pod[isolated]` (a separate process) and `pod[gpu]` are reserved for Phases 4 and 5 and are check errors for now.
+
+### Splitting work
+
+```
+fn work(a: int, b: int) -> int { ... }
+
+let size = int(n / 4)
+let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))
+let total = fold(jobs, 0, (acc, job) => acc + await job)
+```
+
+All four pods run at the same time, so on a machine with 4+ cores this is up to ~4× faster than `work(0, n)`. See `examples/phase3/parallel_sum.flk`.
+
+### Pods get snapshots
+
+The arguments are evaluated **when the pod starts**, and the pod gets its own copy. Changing a variable afterwards can't affect the pod, and the pod can't change anything outside itself. It can only return a value:
+
+```
+var data = [1, 2, 3]
+let job = pod[thread] sum(data)
+data[0] = 1000                     // the pod still sees [1, 2, 3]
+show(await job)                    // 6
+```
+
+That is why pods can't have data races, and why a call gives **the same result** whether it runs as a normal call or in a pod. Copies are cheap: nothing is actually copied unless someone modifies it.
+
+### Errors in pods
+
+A runtime error inside a pod is reported at the `await`, pointing at the line **inside the pod** that failed, with a note saying which pod it was:
+
+```
+error[runtime]: division by zero
+ --> examples/phase3/thread_error.flk:5:16
+  |
+5 |   return total / len(xs)
+  |                ^
+  = note: this happened inside `pod[thread]` #2 (`average`), started at line 10 and awaited at line 12
+```
+
+### Unawaited pods
+
+A pod whose result is never used is a check error, because its result (and any error) would be lost:
+
+```
+pod[thread] work()          // error: the result of this `pod[thread]` is never awaited
+let _ = pod[thread] work()  // ok: run it in the background on purpose
+```
+
+The program waits for all background pods to finish before it exits, even when the main program stopped with an error, so their output isn't lost. If a background pod fails, the program prints a warning saying which pod failed and where. (A pod that another pod awaits isn't reported.)
+
+### Seeing what happens
+
+- `thread_id()` returns `0` in the main program and the pod's number inside a pod.
+- `clock()` returns the seconds since the program started, for timing.
+- `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr. (`--trace` only works with `flock run`.)
+
+### Under the hood (Phase 3)
+
+Each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient, and a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+
+---
+
 ## Scoping rules
 
-These rules make every function **pure from the outside**, which is what will make `pod[...]` calls safe later. All of them are checked before the program runs.
+These rules make every function **pure from the outside**, which is what makes `pod[...]` calls safe. All of them are checked before the program runs.
 
 1. Blocks `{ }` create scopes. A variable declared inside isn't visible outside.
 2. Parameters and `let` bindings are immutable. `var` bindings are mutable.
@@ -479,8 +561,10 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `float(x)` | int, float or str → `float` | |
 | `abs(x)` | number → same type | |
 | `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
-| `pow(a, b)` | numbers → `int` if both ints, else `float` | Int power must not be negative (`pow(2.0, -1)` works). |
+| `pow(a, b)` | numbers → `int` if both ints, else `float` | An int power must not be negative: `pow(2, -1)` is a check error, a negative int exponent computed at run time is a runtime error; `pow(2.0, -1)` works. |
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
+| `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |
+| `clock()` | → `float` | Seconds since the program started. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.
@@ -517,7 +601,7 @@ error[check]: expected int, found str
 
 `flock run` and `flock check` exit with code `1` on an error, `0` on success. Only the first error is reported.
 
-There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4.
+An error inside a pod is reported at its `await`, with a note naming the pod (see [Errors in pods](#errors-in-pods)). There is no `try`/`catch` yet; `await f else fallback` for failed pods arrives in Phase 4.
 
 ---
 
@@ -526,7 +610,7 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 `flock repl` runs code entry by entry.
 
 - Variables, functions and structs persist between entries.
-- Each entry is checked before it runs. An entry with an error changes nothing.
+- Each entry is checked before it runs. An entry that fails (at check time or while running) defines nothing: its names are forgotten.
 - The value of an expression is printed (strings with quotes). `()` results print nothing.
 - If a line has unclosed `(`, `[` or `{`, the REPL waits for more lines (the prompt changes to `.`).
 - `main` is **not** called automatically in the REPL.
@@ -536,9 +620,7 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 
 ## Keywords
 
-`let` `var` `fn` `struct` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not`
-
-`pod` and `await` will become keywords in Phase 3.
+`let` `var` `fn` `struct` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
 
 ---
 
@@ -546,7 +628,6 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 
 | Feature | Planned |
 |---|---|
-| `pod[thread]`, futures, `await` | Phase 3 |
 | `pod[isolated]`, `await f else fallback` | Phase 4 |
 | `pod[gpu]`, `f32` arrays | Phase 5 |
 | Native compilation (`flock build`) | Phase 8 |

@@ -1,6 +1,6 @@
 //! Turns source text into tokens.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::error::{FlockError, Span};
 
@@ -23,6 +23,8 @@ pub enum Keyword {
     Or,
     Not,
     Struct,
+    Pod,
+    Await,
 }
 
 impl Keyword {
@@ -45,6 +47,8 @@ impl Keyword {
             "or" => Keyword::Or,
             "not" => Keyword::Not,
             "struct" => Keyword::Struct,
+            "pod" => Keyword::Pod,
+            "await" => Keyword::Await,
             _ => return None,
         })
     }
@@ -68,6 +72,8 @@ impl Keyword {
             Keyword::Or => "or",
             Keyword::Not => "not",
             Keyword::Struct => "struct",
+            Keyword::Pod => "pod",
+            Keyword::Await => "await",
         }
     }
 }
@@ -76,7 +82,7 @@ impl Keyword {
 pub enum TokenKind {
     Int(i64),
     Float(f64),
-    Str(Rc<str>),
+    Str(Arc<str>),
     Ident(String),
     Kw(Keyword),
     Plus,

@@ -4,12 +4,15 @@ A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
-**Current status: Phase 2** — static types, structs, `flock check`.
+**Current status: Phase 3** — `pod[thread]`: run any call on another thread, `await` its result.
 
 ## Build and try it
 
 ```powershell
-cargo test                                        # unit + golden tests
+cargo test                                                  # unit + golden tests
+cargo run --release -- run examples/phase3/parallel_sum.flk # inline vs 4 pods, with a speed-up
+cargo run -- run --trace examples/phase3/hello_threads.flk  # watch pods start and finish
+cargo run -- run examples/phase3/thread_error.flk           # an error inside a pod
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
 cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
@@ -63,13 +66,26 @@ What the checker guarantees before anything runs:
 - **No silently ignored values**: `push(xs, 1)` on its own line, or a line that starts with `- 3`, is an error.
 - **Functions return on every path** and never end on a forgotten value.
 
-These are the rules `pod[...]` calls will rely on: a pod always gets a snapshot, so moving a call to a thread, a process or the GPU can't change its result.
+These are the rules `pod[...]` calls rely on: a pod always gets a snapshot, so moving a call to a thread (and later a process or the GPU) can't change its result.
+
+## Pods
+
+```
+fn work(a: int, b: int) -> int { ... }
+
+let size = int(n / 4)
+let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))   // 4 threads at once
+let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wait for each
+```
+
+`pod[thread] f(x)` starts the call on a new thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod. See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads).
 
 ## Speed
 
 Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
 On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×, about the same as CPython).
 Deep recursion is still ~3× slower than CPython; a bytecode VM and native compilation are planned (ROADMAP Phase 8).
+Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 
 ## Layout
 
@@ -82,13 +98,13 @@ src/
   ast.rs       syntax tree types (the checker fills in slots and field indexes)
   types.rs     types and unification (inference with constraints)
   check.rs     type checker, scoping rules, unused values, slot resolution
-  value.rs     runtime values (copy-on-write arrays, strings and structs)
-  interp.rs    tree-walking interpreter (= standalone, same-thread execution)
+  value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
+  interp.rs    tree-walking interpreter; one per thread. Also starts pods and awaits them
   error.rs     errors with file:line:col and a caret snippet
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
-examples/phase0/  examples/phase1/  examples/phase2/
+examples/phase0/ ... examples/phase3/
 docs/LANGUAGE.md  the language reference
 vscode-flock/     VS Code syntax highlighting
 ```

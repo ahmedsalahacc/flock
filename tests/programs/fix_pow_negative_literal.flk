@@ -1,0 +1,2 @@
+// Review #4: `pow(2, -1)` passed the check as an int, then failed at run time.
+show(pow(2, -1))

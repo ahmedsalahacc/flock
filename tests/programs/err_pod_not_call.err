@@ -1,0 +1,5 @@
+error[syntax]: a pod runs a function call: write `pod[thread] f(x)`
+ --> tests/programs/err_pod_not_call.flk:2:21
+  |
+2 | let f = pod[thread] x
+  |                     ^

@@ -1,0 +1,8 @@
+// Review #4: struct fields were evaluated in declaration order, not as written.
+struct P { x: int, y: int }
+fn f(n: int) -> int {
+  show(n)
+  return n
+}
+let p = P { y: f(2), x: f(1) }
+show(p)

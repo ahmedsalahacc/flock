@@ -1,0 +1,13 @@
+// Run with `flock run --trace hello_threads.flk` to see pods start,
+// finish and get awaited, with timestamps.
+fn greet(name: str) -> str {
+  return "hello " + name + " from thread " + str(thread_id())
+}
+
+fn main() {
+  show("main runs on thread", thread_id())
+  let a = pod[thread] greet("Ada")
+  let b = pod[thread] greet("Grace")
+  show(await a)
+  show(await b)
+}

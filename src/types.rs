@@ -4,7 +4,7 @@
 //! lambda is used. A type variable can carry a constraint such as "must be
 //! a number" (e.g. the parameters of `(a, b) => a * b`).
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::StructLayout;
 
@@ -19,6 +19,8 @@ pub enum Ty {
     Array(Box<Ty>),
     Fn(Vec<Ty>, Box<Ty>),
     Struct(u32),
+    /// The result of a `pod[...]` call: `await` turns it into the value.
+    Future(Box<Ty>),
     /// An unknown type, to be inferred.
     Var(u32),
 }
@@ -29,7 +31,9 @@ pub const K_FLOAT: u8 = 2;
 pub const K_STR: u8 = 4;
 pub const K_ARRAY: u8 = 8;
 pub const K_OTHER: u8 = 16;
-pub const K_ANY: u8 = 31;
+pub const K_RANGE: u8 = 32;
+pub const K_BOOL: u8 = 64;
+pub const K_ANY: u8 = 127;
 pub const K_NUM: u8 = K_INT | K_FLOAT;
 /// Types `<` works on.
 pub const K_ORD: u8 = K_NUM | K_STR;
@@ -42,18 +46,30 @@ fn kind_of(t: &Ty) -> u8 {
         Ty::Float => K_FLOAT,
         Ty::Str => K_STR,
         Ty::Array(_) => K_ARRAY,
+        Ty::Range => K_RANGE,
+        Ty::Bool => K_BOOL,
         _ => K_OTHER,
     }
 }
 
-fn describe_kinds(k: u8) -> &'static str {
+/// Words for what a constrained type variable may become.
+pub fn describe_kinds(k: u8) -> &'static str {
     match k {
         K_NUM => "a number",
         K_ORD => "a number or a string",
         K_ADD => "a number, string or array",
+        K_ITER => "an array, string or range",
+        K_TO_INT => "a number, string or bool",
         _ => "a different type",
     }
 }
+
+/// Types `len`, `for`, `map`... accept.
+pub const K_ITER: u8 = K_STR | K_ARRAY | K_RANGE;
+/// Types `int(x)` accepts.
+pub const K_TO_INT: u8 = K_NUM | K_STR | K_BOOL;
+/// Types `float(x)` accepts.
+pub const K_TO_FLOAT: u8 = K_NUM | K_STR;
 
 /// Two types that can't be made equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +85,7 @@ struct VarSlot {
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
-    pub layout: Rc<StructLayout>,
+    pub layout: Arc<StructLayout>,
 }
 
 /// All type variables and struct definitions of a program.
@@ -108,6 +124,7 @@ impl TypeTable {
     pub fn zonk(&self, t: &Ty) -> Ty {
         match self.resolve(t) {
             Ty::Array(e) => Ty::Array(Box::new(self.zonk(&e))),
+            Ty::Future(e) => Ty::Future(Box::new(self.zonk(&e))),
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.zonk(p)).collect(),
                 Box::new(self.zonk(&r)),
@@ -119,7 +136,7 @@ impl TypeTable {
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(w) => v == w,
-            Ty::Array(e) => self.occurs(v, &e),
+            Ty::Array(e) | Ty::Future(e) => self.occurs(v, &e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
             _ => false,
         }
@@ -174,6 +191,7 @@ impl TypeTable {
                 Ok(())
             }
             (Ty::Array(x), Ty::Array(y)) => self.unify(x, y),
+            (Ty::Future(x), Ty::Future(y)) => self.unify(x, y),
             (Ty::Fn(ps, r), Ty::Fn(qs, s)) => {
                 if ps.len() != qs.len() {
                     return Err(Mismatch);
@@ -185,6 +203,14 @@ impl TypeTable {
             }
             (x, y) if x == y => Ok(()),
             _ => Err(Mismatch),
+        }
+    }
+
+    /// If `t` is still unknown, the kinds it may become.
+    pub fn allowed(&self, t: &Ty) -> Option<u8> {
+        match self.resolve(t) {
+            Ty::Var(v) => Some(self.vars[v as usize].allowed),
+            _ => None,
         }
     }
 
@@ -202,6 +228,7 @@ impl TypeTable {
             Ty::Unit => "()".into(),
             Ty::Range => "range".into(),
             Ty::Array(e) => format!("[{}]", self.show(&e)),
+            Ty::Future(e) => format!("Future[{}]", self.show(&e)),
             Ty::Fn(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|p| self.show(p)).collect();
                 if self.is_unit(&r) {

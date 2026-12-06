@@ -1,0 +1,2 @@
+fn work() -> int { return 42 }
+let f = pod[isolated] work()

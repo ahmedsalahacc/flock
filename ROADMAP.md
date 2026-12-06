@@ -116,11 +116,12 @@ flock run   examples/phase2/fib.flk        # time it: should be ~3-5x faster tha
 flock run   examples/phase2/structs.flk
 ```
 
-### Phase 3 — Futures + `pod[thread]`  *(~1 weekend)*
+### Phase 3 — Futures + `pod[thread]`  *(~1 weekend)*  ✅ done
 - `pod[thread] f(args)` -> `Future[T]`; `await fut` -> `T`.
 - Runtime: values become `Send` (`Arc`), thread pool (start with `std::thread`, move to a pool).
 - A failure inside a spawned call surfaces at `await` with the original error location.
 - Built-in `thread_id()` for visibility; `flock run --trace` logs spawn/await events.
+- *Done as: one OS thread per pod (no deadlocks when pods await pods; a pool is a later optimization), `Future[T]` type, unawaited pods are a check error unless `let _ =`, the program waits for background pods and warns about their errors, `clock()` for timing. Values became `Arc` (~10% single-thread cost).*
 
 **Done when / try it yourself**
 ```

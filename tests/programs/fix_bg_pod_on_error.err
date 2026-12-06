@@ -1,0 +1,5 @@
+error[runtime]: division by zero
+ --> tests/programs/fix_bg_pod_on_error.flk:9:8
+  |
+9 | show(1 % 0)
+  |        ^

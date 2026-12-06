@@ -98,7 +98,7 @@
     },
     "builtins": {
       "name": "support.function.builtin.flock",
-      "match": "\\b(show|len|map|filter|reduce|fold|push|str|int|float|abs|sqrt|exp|pow|min|max|type_of)\\b(?=\\s*\\()"
+      "match": "\\b(show|len|map|filter|reduce|fold|push|str|int|float|abs|sqrt|exp|pow|min|max|type_of|thread_id|clock)\\b(?=\\s*\\()"
     },
     "calls": {
       "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",

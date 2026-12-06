@@ -1,0 +1,5 @@
+error[check]: expected a number, string or bool, found [int]
+ --> tests/programs/fix_int_unknown_type.flk:3:8
+  |
+3 | show(g([1]))
+  |        ^

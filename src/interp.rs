@@ -7,11 +7,166 @@
 //! out-of-bounds indexes, bad conversions and runaway recursion.
 
 use std::io::Write;
-use std::rc::Rc;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::value::{Closure, StructValue, Value};
+use crate::value::{Closure, FutureCell, StructValue, Value};
+
+/// Native stack reserved for each pod thread: the same as the main
+/// interpreter thread, so the same recursion depth works inline and in a pod.
+pub const POD_STACK_SIZE: usize = crate::STACK_SIZE;
+
+/// A started pod, as tracked by the runtime.
+struct PodEntry {
+    cell: Arc<FutureCell>,
+    /// `None` once the thread has been joined.
+    handle: Option<JoinHandle<()>>,
+}
+
+/// State shared by the main interpreter and every pod it starts.
+pub struct Runtime {
+    /// Where `show` writes. Locked per line, so lines from pods never mix.
+    out: Mutex<Box<dyn Write + Send>>,
+    next_pod: AtomicU64,
+    /// Pods whose thread hasn't been joined yet, plus failed pods that
+    /// nobody has awaited (yet). Awaited pods are removed right away.
+    pods: Mutex<Vec<PodEntry>>,
+    /// `flock run --trace`: log when pods start, finish and are awaited.
+    trace: bool,
+    start: Instant,
+}
+
+impl Runtime {
+    pub fn new(out: Box<dyn Write + Send>, trace: bool) -> Arc<Runtime> {
+        Arc::new(Runtime {
+            out: Mutex::new(out),
+            next_pod: AtomicU64::new(1),
+            pods: Mutex::new(Vec::new()),
+            trace,
+            start: Instant::now(),
+        })
+    }
+
+    fn pods(&self) -> std::sync::MutexGuard<'_, Vec<PodEntry>> {
+        self.pods.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Never panics, even if stderr can't be written.
+    fn trace(&self, msg: impl FnOnce() -> String) {
+        if self.trace {
+            let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+            let _ = writeln!(std::io::stderr(), "[trace {ms:8.1} ms] {}", msg());
+        }
+    }
+
+    fn warn_unawaited(cell: &FutureCell) {
+        if let Some(e) = cell.error() {
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: pod[{}] #{} (`{}`, started at line {}) failed and was never awaited: {} (at line {}, column {})",
+                cell.kind.name(),
+                cell.id,
+                cell.what,
+                cell.span.line,
+                e.message,
+                e.span.line,
+                e.span.col
+            );
+        }
+    }
+
+    /// A pod was awaited: join its thread and stop tracking it.
+    fn forget(&self, id: u64) {
+        let entry = {
+            let mut pods = self.pods();
+            pods.iter()
+                .position(|p| p.cell.id == id)
+                .map(|i| pods.swap_remove(i))
+        };
+        if let Some(PodEntry {
+            handle: Some(h), ..
+        }) = entry
+        {
+            let _ = h.join(); // the thread is already finishing
+        }
+    }
+
+    /// Join the threads of pods that have finished, so their resources are
+    /// freed. A failed pod that nobody can await any more (no future left)
+    /// is reported right away; other failed pods are kept for later.
+    pub fn reap(&self) {
+        let mut pods = self.pods();
+        let mut i = 0;
+        while i < pods.len() {
+            let finished = pods[i].handle.as_ref().is_none_or(|h| h.is_finished());
+            if !finished {
+                i += 1;
+                continue;
+            }
+            if let Some(h) = pods[i].handle.take() {
+                let _ = h.join();
+            }
+            let cell = &pods[i].cell;
+            let keep = !cell.was_awaited() && cell.error().is_some();
+            if keep && Arc::strong_count(cell) == 1 {
+                Self::warn_unawaited(cell);
+                pods.swap_remove(i);
+            } else if keep {
+                i += 1;
+            } else {
+                pods.swap_remove(i);
+            }
+        }
+    }
+
+    /// Wait for every pod that is still running (including pods started by
+    /// pods). Only after all of them have finished are errors from pods that
+    /// nobody awaited reported as warnings, so a pod that is awaited late by
+    /// another pod isn't reported by mistake.
+    pub fn wait_for_pods(&self) {
+        loop {
+            let handles: Vec<JoinHandle<()>> = self
+                .pods()
+                .iter_mut()
+                .filter_map(|p| p.handle.take())
+                .collect();
+            if handles.is_empty() {
+                break;
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        }
+        let mut pods = std::mem::take(&mut *self.pods());
+        pods.sort_by_key(|p| p.cell.id);
+        for p in pods {
+            if !p.cell.was_awaited() {
+                Self::warn_unawaited(&p.cell);
+            }
+        }
+    }
+}
+
+/// Makes sure a pod's future is always completed, even if the pod's thread
+/// panics somewhere unexpected, so `await` can never hang.
+struct CompleteOnDrop {
+    cell: Arc<FutureCell>,
+    span: Span,
+}
+
+impl Drop for CompleteOnDrop {
+    fn drop(&mut self) {
+        self.cell.complete_if_empty(Err(FlockError::runtime(
+            "internal error: the pod crashed",
+            self.span,
+        )));
+    }
+}
 
 /// Maximum nested function calls before reporting a stack overflow.
 pub const MAX_DEPTH: usize = 10_000;
@@ -37,24 +192,32 @@ fn rt(msg: impl Into<String>, span: Span) -> Ctrl {
     Ctrl::Err(Box::new(FlockError::runtime(msg, span)))
 }
 
-pub struct Interpreter<W: Write> {
-    out: W,
-    /// Functions and top-level `let` constants.
+/// One interpreter runs on one thread: the main program, or one pod.
+pub struct Interpreter {
+    rt: Arc<Runtime>,
+    /// Functions and top-level `let` constants. A pod gets a snapshot.
     globals: Vec<Value>,
     /// One frame of local slots per active call; frames[0] is the top level.
     frames: Vec<Vec<Value>>,
     /// Exact type names for `type_of(...)` calls, from the checker.
-    type_names: Vec<std::rc::Rc<str>>,
+    type_names: Arc<Vec<Arc<str>>>,
+    /// 0 for the main program, the pod number inside a pod.
+    thread_id: u64,
 }
 
-impl<W: Write> Interpreter<W> {
-    pub fn new(out: W) -> Self {
+impl Interpreter {
+    pub fn new(rt: Arc<Runtime>) -> Self {
         Interpreter {
-            out,
+            rt,
             globals: Vec::new(),
             frames: vec![Vec::new()],
-            type_names: Vec::new(),
+            type_names: Arc::new(Vec::new()),
+            thread_id: 0,
         }
+    }
+
+    pub fn runtime(&self) -> &Arc<Runtime> {
+        &self.rt
     }
 
     /// Run a checked program. `global_count`, `top_slots` and `type_names`
@@ -65,18 +228,19 @@ impl<W: Write> Interpreter<W> {
         program: &Program,
         global_count: u32,
         top_slots: u32,
-        type_names: Vec<std::rc::Rc<str>>,
+        type_names: Vec<Arc<str>>,
         main: Option<u32>,
     ) -> Result<Option<Value>, FlockError> {
-        self.type_names = type_names;
-        self.globals.resize(global_count as usize, Value::Unit);
+        self.type_names = Arc::new(type_names);
+        // Top-level constants don't exist until their `let` runs.
+        self.globals.resize(global_count as usize, Value::Uninit);
         self.frames.truncate(1);
         self.frames[0].resize(top_slots as usize, Value::Unit);
 
         // Functions exist before any code runs, so they can be called early.
         for stmt in &program.stmts {
             if let StmtKind::Fn(def) = &stmt.kind {
-                self.globals[def.global as usize] = Value::Func(Rc::new(Closure {
+                self.globals[def.global as usize] = Value::Func(Arc::new(Closure {
                     def: def.clone(),
                     captured: Vec::new(),
                 }));
@@ -251,9 +415,9 @@ impl<W: Write> Interpreter<W> {
             place = match (step, place) {
                 (Step::Index(i, span), Value::Array(rc)) => {
                     let k = check_index(i, rc.len()).map_err(|m| rt(m, *span))?;
-                    &mut Rc::make_mut(rc)[k] // copy-on-write
+                    &mut Arc::make_mut(rc)[k] // copy-on-write
                 }
-                (Step::Field(k), Value::Struct(rc)) => &mut Rc::make_mut(rc).fields[*k],
+                (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
                 (Step::Index(_, span), other) => {
                     return Err(rt(
                         format!("cannot assign into a {}", other.type_name()),
@@ -278,9 +442,31 @@ impl<W: Write> Interpreter<W> {
             ExprKind::Str(s) => Ok(Value::Str(s.clone())),
             ExprKind::Var { res, name } => match res {
                 Res::Local(s) => Ok(self.frame()[*s as usize].clone()),
-                Res::Global(g) => Ok(self.globals[*g as usize].clone()),
+                Res::Global(g) => match &self.globals[*g as usize] {
+                    Value::Uninit => Err(rt(
+                        format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
+                        span,
+                    )),
+                    v => Ok(v.clone()),
+                },
                 Res::Builtin(b) => Ok(Value::Builtin(b)),
                 Res::Unresolved => Err(rt(format!("unresolved name `{name}`"), span)),
+            },
+            ExprKind::Pod { kind, callee, args } => {
+                // Arguments are evaluated here, so the pod gets a snapshot of them.
+                let f = self.eval(callee)?;
+                let mut values = Vec::with_capacity(args.len());
+                for a in args {
+                    values.push(self.eval(a)?);
+                }
+                self.spawn(*kind, f, values, span)
+            }
+            ExprKind::Await(inner) => match self.eval(inner)? {
+                Value::Future(cell) => self.await_future(&cell, span),
+                other => Err(rt(
+                    format!("`await` needs a future, found a {}", other.type_name()),
+                    span,
+                )),
             },
             ExprKind::TypeOf { arg, id } => {
                 self.eval(arg)?; // still runs any side effects in the argument
@@ -331,12 +517,18 @@ impl<W: Write> Interpreter<W> {
                 Value::Struct(s) => Ok(s.fields[*index as usize].clone()),
                 other => Err(rt(format!("a {} has no fields", other.type_name()), span)),
             },
-            ExprKind::StructLit { fields, layout, .. } => {
-                let mut values = Vec::with_capacity(fields.len());
-                for (_, e, _) in fields {
-                    values.push(self.eval(e)?);
+            ExprKind::StructLit {
+                fields,
+                positions,
+                layout,
+                ..
+            } => {
+                // Evaluate in the order written, store in declaration order.
+                let mut values = vec![Value::Unit; fields.len()];
+                for ((_, e, _), pos) in fields.iter().zip(positions) {
+                    values[*pos as usize] = self.eval(e)?;
                 }
-                Ok(Value::Struct(Rc::new(StructValue {
+                Ok(Value::Struct(Arc::new(StructValue {
                     layout: layout.clone().expect("checked struct literal"),
                     fields: values,
                 })))
@@ -365,7 +557,7 @@ impl<W: Write> Interpreter<W> {
                     .iter()
                     .map(|(src, dest)| (*dest, frame[*src as usize].clone()))
                     .collect();
-                Ok(Value::Func(Rc::new(Closure {
+                Ok(Value::Func(Arc::new(Closure {
                     def: def.clone(),
                     captured,
                 })))
@@ -385,6 +577,93 @@ impl<W: Write> Interpreter<W> {
             }
             ExprKind::Block(b) => self.block(b),
         }
+    }
+
+    /// Start `f(args)` on a new thread and return its future.
+    fn spawn(&mut self, kind: PodKind, f: Value, args: Vec<Value>, span: Span) -> R<Value> {
+        let id = self.rt.next_pod.fetch_add(1, Ordering::Relaxed);
+        let what = match &f {
+            Value::Func(c) => c.def.name.clone().unwrap_or_else(|| "a lambda".to_string()),
+            Value::Builtin(b) => b.to_string(),
+            _ => "?".to_string(),
+        };
+        let cell = Arc::new(FutureCell::new(id, kind, span, what.clone()));
+        let mut worker = Interpreter {
+            rt: self.rt.clone(),
+            globals: self.globals.clone(),
+            frames: vec![Vec::new()],
+            type_names: self.type_names.clone(),
+            thread_id: id,
+        };
+        let parent = self.thread_id;
+        self.rt.trace(|| {
+            format!(
+                "pod[{}] #{id} started by thread {parent}: `{what}` (line {})",
+                kind.name(),
+                span.line
+            )
+        });
+        // Free the threads of pods that have already finished.
+        self.rt.reap();
+        let guard = CompleteOnDrop {
+            cell: cell.clone(),
+            span,
+        };
+        let handle = std::thread::Builder::new()
+            .name(format!("flock-pod-{id}"))
+            .stack_size(POD_STACK_SIZE)
+            .spawn(move || {
+                let start = Instant::now();
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    match worker.call_value(f, args, span) {
+                        Ok(v) => Ok(v),
+                        Err(c) => Err(worker.top_level(c)),
+                    }
+                }));
+                let r = r.unwrap_or_else(|_| {
+                    Err(FlockError::runtime("internal error: the pod crashed", span))
+                });
+                worker.rt.trace(|| {
+                    let how = if r.is_ok() { "finished" } else { "failed" };
+                    format!(
+                        "pod #{id} {how} after {:.1} ms",
+                        start.elapsed().as_secs_f64() * 1000.0
+                    )
+                });
+                guard.cell.complete_if_empty(r);
+            })
+            .map_err(|e| rt(format!("could not start a thread for the pod: {e}"), span))?;
+        self.rt.pods().push(PodEntry {
+            cell: cell.clone(),
+            handle: Some(handle),
+        });
+        Ok(Value::Future(cell))
+    }
+
+    fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
+        let start = Instant::now();
+        let r = cell.wait();
+        self.rt.forget(cell.id);
+        let me = self.thread_id;
+        self.rt.trace(|| {
+            format!(
+                "thread {me} awaited pod #{} (line {}): waited {:.1} ms",
+                cell.id,
+                span.line,
+                start.elapsed().as_secs_f64() * 1000.0
+            )
+        });
+        r.map_err(|mut e| {
+            e.notes.push(format!(
+                "this happened inside `pod[{}]` #{} (`{}`), started at line {} and awaited at line {}",
+                cell.kind.name(),
+                cell.id,
+                cell.what,
+                cell.span.line,
+                span.line
+            ));
+            Ctrl::Err(Box::new(e))
+        })
     }
 
     fn call_value(&mut self, f: Value, args: Vec<Value>, span: Span) -> R<Value> {
@@ -442,9 +721,12 @@ impl<W: Write> Interpreter<W> {
         match name {
             "show" => {
                 let parts: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-                writeln!(self.out, "{}", parts.join(" ")).map_err(|e| rt(e.to_string(), span))?;
+                let mut out = self.rt.out.lock().unwrap_or_else(|e| e.into_inner());
+                writeln!(out, "{}", parts.join(" ")).map_err(|e| rt(e.to_string(), span))?;
                 Ok(Value::Unit)
             }
+            "thread_id" => Ok(Value::Int(self.thread_id as i64)),
+            "clock" => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
             "len" => match &args[0] {
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
                 Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
@@ -739,4 +1021,40 @@ fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
         BinOp::Rem => x % y,
         _ => unreachable!(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Review #5: if a pod's thread dies before completing its future,
+    // `await` must get an error instead of waiting forever.
+    #[test]
+    fn crashed_pod_still_completes_its_future() {
+        let cell = Arc::new(FutureCell::new(
+            1,
+            PodKind::Thread,
+            Span::new(1, 1, 1),
+            "f".into(),
+        ));
+        let guard = CompleteOnDrop {
+            cell: cell.clone(),
+            span: Span::new(1, 1, 1),
+        };
+        let t = std::thread::spawn(move || {
+            let _guard = guard;
+            panic!("simulated crash outside the interpreter");
+        });
+        assert!(t.join().is_err());
+        let r = cell.wait(); // would block forever without the guard
+        assert!(r.unwrap_err().message.contains("the pod crashed"));
+    }
+
+    #[test]
+    fn first_result_wins() {
+        let cell = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
+        cell.complete_if_empty(Ok(Value::Int(1)));
+        cell.complete_if_empty(Ok(Value::Int(2)));
+        assert!(cell.wait().unwrap().equals(&Value::Int(1)));
+    }
 }

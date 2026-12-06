@@ -1,0 +1,5 @@
+error[check]: a negative power of an int isn't a whole number; use floats, e.g. pow(2.0, -1)
+ --> tests/programs/fix_pow_negative_literal.flk:2:13
+  |
+2 | show(pow(2, -1))
+  |             ^

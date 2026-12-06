@@ -1,0 +1,5 @@
+error[check]: expected int, found Future[int] (did you forget `await`?)
+ --> tests/programs/err_forgot_await.flk:3:14
+  |
+3 | let n: int = f
+  |              ^

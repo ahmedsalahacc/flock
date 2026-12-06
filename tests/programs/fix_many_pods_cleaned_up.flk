@@ -1,0 +1,8 @@
+// Review #5: finished pods were never cleaned up, so long loops of pods ran
+// out of threads. 40,000 pods one after another must work.
+fn square(x: int) -> int { return x * x }
+var total = 0
+for i in 0..40_000 {
+  total = total + await pod[thread] square(i % 10)
+}
+show(total)

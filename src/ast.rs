@@ -3,7 +3,7 @@
 //! The checker (`check.rs`) fills in the `res`, `slot`, `index` and
 //! `frame_size` fields, so the interpreter never looks names up by string.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::error::Span;
 
@@ -56,6 +56,8 @@ pub enum LogicOp {
 #[derive(Debug, Clone)]
 pub enum TypeExprKind {
     Named(String),
+    /// `Future[int]`
+    Generic(String, Vec<TypeExpr>),
     Array(Box<TypeExpr>),
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>),
 }
@@ -64,6 +66,27 @@ pub enum TypeExprKind {
 pub struct TypeExpr {
     pub kind: TypeExprKind,
     pub span: Span,
+}
+
+/// Where a `pod[...]` call runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PodKind {
+    /// Another thread in the same process.
+    Thread,
+    /// A separate process (Phase 4).
+    Isolated,
+    /// The GPU (Phase 5).
+    Gpu,
+}
+
+impl PodKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            PodKind::Thread => "thread",
+            PodKind::Isolated => "isolated",
+            PodKind::Gpu => "gpu",
+        }
+    }
 }
 
 /// Where a variable lives at run time. Filled in by the checker.
@@ -126,7 +149,7 @@ pub enum ExprKind {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<str>),
+    Str(Arc<str>),
     Var {
         name: String,
         res: Res,
@@ -152,14 +175,16 @@ pub enum ExprKind {
         name: String,
         index: u32,
     },
-    /// `Point { x: 1.0, y: 2.0 }`. The checker sorts `fields` into
-    /// declaration order and sets `layout`.
+    /// `Point { x: 1.0, y: 2.0 }`. Fields stay in the order written (and
+    /// are evaluated in that order); the checker sets `positions` (each
+    /// field's place in the declaration) and `layout`.
     StructLit {
         name: String,
         fields: Vec<(String, Expr, Span)>,
-        layout: Option<Rc<StructLayout>>,
+        positions: Vec<u32>,
+        layout: Option<Arc<StructLayout>>,
     },
-    Lambda(Rc<FnDef>),
+    Lambda(Arc<FnDef>),
     If {
         cond: Box<Expr>,
         then: Block,
@@ -169,6 +194,14 @@ pub enum ExprKind {
     Block(Block),
     /// int -> float conversion inserted by the checker (e.g. `let x: float = 1`).
     ToFloat(Box<Expr>),
+    /// `pod[kind] callee(args)`: start the call somewhere else and get a future.
+    Pod {
+        kind: PodKind,
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    /// `await future`: wait for a pod's result.
+    Await(Box<Expr>),
     /// `type_of(arg)`, rewritten by the checker. `id` indexes the list of
     /// type names the checker hands to the interpreter (e.g. `"[int]"`).
     TypeOf {
@@ -209,7 +242,7 @@ pub enum StmtKind {
         target: Expr,
         value: Expr,
     },
-    Fn(Rc<FnDef>),
+    Fn(Arc<FnDef>),
     Struct(StructDef),
     Return(Option<Expr>),
     Break,

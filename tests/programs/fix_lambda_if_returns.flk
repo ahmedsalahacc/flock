@@ -1,0 +1,9 @@
+// Review #4: a lambda ending in if/else where every branch returns was rejected.
+let sign = (x: int) => {
+  if x > 0 { return 1 } else { return -1 }
+}
+let clamp = (x: int) => {
+  if x > 10 { return 10 }
+  else { x }
+}
+show(sign(5), sign(-3), clamp(50), clamp(7))

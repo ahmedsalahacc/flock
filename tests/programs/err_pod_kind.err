@@ -1,0 +1,5 @@
+error[syntax]: unknown placement `cpu`: use `thread`, `isolated` or `gpu` (a separate process is `pod[isolated]`)
+ --> tests/programs/err_pod_kind.flk:2:13
+  |
+2 | let f = pod[cpu] work()
+  |             ^^^

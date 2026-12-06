@@ -1,0 +1,3 @@
+// Review #4: `int(x)` on a not-yet-known type accepted arrays, then failed at run time.
+let g = (v) => int(v)
+show(g([1]))

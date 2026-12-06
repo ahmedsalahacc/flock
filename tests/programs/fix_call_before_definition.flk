@@ -1,0 +1,12 @@
+// Review #4: calling a function with no return type that is defined later
+// (or recursively) was rejected as an unused value.
+fn a() { b() }
+fn b() { show(1) }
+fn countdown(n: int) {
+  if n > 0 {
+    show(n)
+    countdown(n - 1)
+  }
+}
+a()
+countdown(2)

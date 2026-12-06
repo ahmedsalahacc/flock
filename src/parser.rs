@@ -7,7 +7,7 @@
 //! Statements end at a newline or `;`. A binary operator at the end of a
 //! line continues the expression onto the next line.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
@@ -214,7 +214,7 @@ impl Parser {
                 self.advance();
                 let (name, _) = self.expect_ident("a function name")?;
                 let def = self.fn_rest(Some(name), start)?;
-                StmtKind::Fn(Rc::new(def))
+                StmtKind::Fn(Arc::new(def))
             }
             TokenKind::Kw(Keyword::Struct) => {
                 if !top_level {
@@ -418,7 +418,18 @@ impl Parser {
             }
             _ => {
                 let (name, _) = self.expect_ident("a type")?;
-                TypeExprKind::Named(name)
+                if self.at(&TokenKind::LBracket) {
+                    self.advance();
+                    let mut args = vec![self.type_ann()?];
+                    while self.at(&TokenKind::Comma) {
+                        self.advance();
+                        args.push(self.type_ann()?);
+                    }
+                    self.expect(TokenKind::RBracket, "`]`")?;
+                    TypeExprKind::Generic(name, args)
+                } else {
+                    TypeExprKind::Named(name)
+                }
             }
         };
         Ok(TypeExpr { kind, span })
@@ -475,6 +486,15 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Kw(Keyword::Await) => {
+                self.advance();
+                let operand = self.expr(P_NEG)?;
+                Ok(Expr {
+                    kind: ExprKind::Await(Box::new(operand)),
+                    span,
+                })
+            }
+            TokenKind::Kw(Keyword::Pod) => self.pod_expr(),
             TokenKind::Kw(Keyword::Not) => {
                 self.advance();
                 let operand = self.expr(P_NOT)?;
@@ -487,6 +507,50 @@ impl Parser {
                 let e = self.primary()?;
                 self.postfix(e)
             }
+        }
+    }
+
+    /// `pod[thread] f(x)`: a placement, then exactly one call.
+    fn pod_expr(&mut self) -> Result<Expr, FlockError> {
+        let pod_tok = self.advance();
+        if !self.at(&TokenKind::LBracket) {
+            return Err(self.error_here("`[` and a placement, e.g. `pod[thread] f(x)`"));
+        }
+        self.advance();
+        let (kind_name, kind_span) = match self.peek_kind().clone() {
+            TokenKind::Ident(n) => {
+                let t = self.advance();
+                (n, t.span)
+            }
+            _ => return Err(self.error_here("a placement: `thread`, `isolated` or `gpu`")),
+        };
+        let kind = match kind_name.as_str() {
+            "thread" => PodKind::Thread,
+            "isolated" => PodKind::Isolated,
+            "gpu" => PodKind::Gpu,
+            other => {
+                let hint = if other == "cpu" || other == "process" {
+                    " (a separate process is `pod[isolated]`)"
+                } else {
+                    ""
+                };
+                return Err(FlockError::syntax(
+                    format!("unknown placement `{other}`: use `thread`, `isolated` or `gpu`{hint}"),
+                    kind_span,
+                ));
+            }
+        };
+        self.expect(TokenKind::RBracket, "`]`")?;
+        let call = self.expr(P_NEG)?;
+        match call.kind {
+            ExprKind::Call { callee, args } => Ok(Expr {
+                kind: ExprKind::Pod { kind, callee, args },
+                span: pod_tok.span,
+            }),
+            _ => Err(FlockError::syntax(
+                "a pod runs a function call: write `pod[thread] f(x)`",
+                call.span,
+            )),
         }
     }
 
@@ -694,6 +758,7 @@ impl Parser {
             kind: ExprKind::StructLit {
                 name,
                 fields,
+                positions: Vec::new(),
                 layout: None,
             },
             span,
@@ -750,7 +815,7 @@ impl Parser {
             global: 0,
         };
         Ok(Expr {
-            kind: ExprKind::Lambda(Rc::new(def)),
+            kind: ExprKind::Lambda(Arc::new(def)),
             span: open.span,
         })
     }
@@ -818,6 +883,10 @@ mod tests {
             ExprKind::StructLit { name, fields, .. } => format!("({name} {})", fields.len()),
             ExprKind::ToFloat(x) => format!("(float {})", sexpr(x)),
             ExprKind::TypeOf { arg, .. } => format!("(type_of {})", sexpr(arg)),
+            ExprKind::Pod { kind, callee, args } => {
+                format!("(pod[{}] {} {})", kind.name(), sexpr(callee), args.len())
+            }
+            ExprKind::Await(x) => format!("(await {})", sexpr(x)),
             ExprKind::Unary(UnOp::Neg, x) => format!("(neg {})", sexpr(x)),
             ExprKind::Unary(UnOp::Not, x) => format!("(not {})", sexpr(x)),
             ExprKind::Binary(op, a, b) => format!("({} {} {})", op.symbol(), sexpr(a), sexpr(b)),
@@ -868,6 +937,10 @@ mod tests {
         assert_eq!(e("(1 + 2)"), "(+ 1 2)");
         assert_eq!(e("p.x + ps[0].y"), "(+ (. p x) (. ([] ps 0) y))");
         assert_eq!(e("Point { x: 1, y: 2 }"), "(Point 2)");
+        assert_eq!(e("await pod[thread] f(1, 2)"), "(await (pod[thread] f 2))");
+        assert_eq!(e("await a + await b"), "(+ (await a) (await b))");
+        assert!(parse(lex("pod[thread] x").unwrap()).is_err());
+        assert!(parse(lex("pod[cpu] f()").unwrap()).is_err());
     }
 
     #[test]

@@ -1,0 +1,5 @@
+error[check]: cannot apply `+` to Future[int] and int (did you forget `await`?)
+ --> tests/programs/err_future_type.flk:3:8
+  |
+3 | show(f + 1)
+  |        ^

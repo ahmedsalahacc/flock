@@ -16,7 +16,7 @@ use std::io::Write;
 
 use check::Checker;
 use error::FlockError;
-use interp::Interpreter;
+use interp::{Interpreter, Runtime};
 use value::Value;
 
 /// Stack size for the interpreter thread. A tree-walking interpreter uses
@@ -24,19 +24,19 @@ use value::Value;
 pub const STACK_SIZE: usize = 1024 * 1024 * 1024;
 
 /// Checker + interpreter that keep their state between runs (for the REPL).
-pub struct Session<W: Write> {
+pub struct Session {
     checker: Checker,
-    interp: Interpreter<W>,
+    interp: Interpreter,
     repl: bool,
 }
 
-impl<W: Write> Session<W> {
+impl Session {
     /// `repl`: top-level expressions may produce values (they get printed),
-    /// and `main` is not called automatically.
-    pub fn new(out: W, repl: bool) -> Self {
+    /// and `main` is not called automatically. `trace` logs pod activity.
+    pub fn new(out: Box<dyn Write + Send>, repl: bool, trace: bool) -> Self {
         Session {
             checker: Checker::new(repl),
-            interp: Interpreter::new(out),
+            interp: Interpreter::new(Runtime::new(out, trace)),
             repl,
         }
     }
@@ -53,19 +53,37 @@ impl<W: Write> Session<W> {
             }
         };
         let main = if self.repl { None } else { out.main };
-        self.interp.run(
+        let result = self.interp.run(
             &program,
             self.checker.global_count,
             self.checker.top_slots(),
             self.checker.type_names(),
             main,
-        )
+        );
+        // A program isn't finished until its pods are, even when it failed:
+        // their output and warnings must not be lost. The REPL keeps pods
+        // running between entries, but frees finished ones.
+        if self.repl {
+            self.interp.runtime().reap();
+            // An entry that failed while running defines nothing: forget its
+            // names so they can't be used half-set.
+            if result.is_err() {
+                self.checker = saved;
+            }
+        } else {
+            self.interp.runtime().wait_for_pods();
+        }
+        result
     }
 }
 
 /// Lex, parse, check and run a whole program, writing `show` output to `out`.
-pub fn run_source<W: Write>(source: &str, out: W) -> Result<Option<Value>, FlockError> {
-    Session::new(out, false).run(source)
+pub fn run_source(
+    source: &str,
+    out: Box<dyn Write + Send>,
+    trace: bool,
+) -> Result<Option<Value>, FlockError> {
+    Session::new(out, false, trace).run(source)
 }
 
 /// Lex, parse and check a program without running it.

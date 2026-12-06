@@ -1,0 +1,5 @@
+error[check]: `f` is already a function; a top-level `let`/`var` can't reuse its name
+ --> tests/programs/fix_let_shadows_fn.flk:2:1
+  |
+2 | let f = 5
+  | ^^^

@@ -1,0 +1,5 @@
+// Review #4: an int branch next to a float branch wasn't converted.
+let x: float = if true { 1 } else { 2.5 }
+let y = if false { 1 } else { 2.5 }
+let z = if true { 3 } else { 0.5 }
+show(x, y, z)

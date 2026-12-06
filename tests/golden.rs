@@ -100,3 +100,167 @@ fn check_command() {
         normalize(&expected)
     );
 }
+
+#[test]
+fn unawaited_pod_failure_is_a_warning() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("flock-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("background_fail.flk");
+    fs::write(
+        &file,
+        "fn bad() -> int { return 1 % 0 }\nlet _ = pod[thread] bad()\nshow(\"main done\")\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", file.to_str().unwrap()])
+        .current_dir(root)
+        .output()
+        .expect("run flock");
+    let _ = fs::remove_dir_all(&dir);
+
+    // The main program succeeds; the lost error is still reported.
+    assert!(out.status.success());
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        "main done\n"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning: pod[thread] #1 (`bad`, started at line 2) failed and was never awaited: division by zero"),
+        "stderr was: {stderr}"
+    );
+}
+
+/// Run `flock` with arguments and stdin, returning (success, stdout, stderr).
+fn flock_with_input(args: &[&str], stdin: &str) -> (bool, String, String) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run flock");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        normalize(&String::from_utf8_lossy(&out.stderr)),
+    )
+}
+
+/// Write a temporary program and run `flock run` on it.
+fn run_temp(name: &str, src: &str, extra: &[&str]) -> (bool, String, String) {
+    let dir = std::env::temp_dir().join(format!("flock-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.flk"));
+    fs::write(&file, src).unwrap();
+    let mut args = vec!["run"];
+    args.extend_from_slice(extra);
+    args.push(file.to_str().unwrap());
+    let r = flock_with_input(&args, "");
+    let _ = fs::remove_dir_all(&dir);
+    r
+}
+
+// Review #5: a pod that is awaited by another pod must not get a false
+// "never awaited" warning. Only the outer pod (#2) was never awaited.
+#[test]
+fn fix_no_false_never_awaited_warning() {
+    let src = "\
+fn bad() -> int { return 1 % 0 }
+fn wait_for(f: Future[int]) -> int {
+  var n = 0
+  for i in 0..300_000 { n = n + 1 }
+  return await f
+}
+let b = pod[thread] bad()
+let _ = pod[thread] wait_for(b)
+show(\"main done\")
+";
+    let (ok, stdout, stderr) = run_temp("false_warning", src, &[]);
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout, "main done\n");
+    assert!(stderr.contains("pod[thread] #2"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("pod[thread] #1"),
+        "false warning for #1: {stderr}"
+    );
+}
+
+// Review #5: `--trace` must not crash the program when stderr can't be
+// written (here: a full device), and `await` must not hang.
+#[cfg(target_os = "linux")]
+#[test]
+fn fix_trace_to_broken_stderr() {
+    use std::process::Stdio;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", "--trace", "examples/phase3/hello_threads.flk"])
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(full))
+        .spawn()
+        .expect("run flock");
+    let start = std::time::Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if start.elapsed().as_secs() > 20 {
+            let _ = child.kill();
+            panic!("flock hung");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        "main runs on thread 0\nhello Ada from thread 1\nhello Grace from thread 2\n"
+    );
+}
+
+// Review #5: `--trace` belongs to `flock run` only; elsewhere it's an error.
+#[test]
+fn fix_trace_only_for_run() {
+    let (ok, _, stderr) = flock_with_input(&["check", "--trace", "examples/phase2/ok.flk"], "");
+    assert!(!ok);
+    assert!(
+        stderr.contains("`--trace` only works with `flock run`"),
+        "stderr: {stderr}"
+    );
+    let (ok, _, stderr) = flock_with_input(&["repl", "--trace"], "exit\n");
+    assert!(!ok);
+    assert!(
+        stderr.contains("`--trace` only works with `flock run`"),
+        "stderr: {stderr}"
+    );
+    let (ok, stdout, _) = flock_with_input(&["run", "examples/phase0/calc.flk", "--trace"], "");
+    assert!(ok);
+    assert!(stdout.starts_with("7\n"));
+}
+
+// Review #4: after a runtime error in the REPL, the failed entry's names
+// must not stay half-defined.
+#[test]
+fn fix_repl_runtime_error_rolls_back() {
+    let (_, _, stderr) = flock_with_input(&["repl"], "let x = 1 % 0\nx + 1\nexit\n");
+    assert!(stderr.contains("division by zero"), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `x`"), "stderr: {stderr}");
+    assert!(!stderr.contains("unit"), "stderr: {stderr}");
+}

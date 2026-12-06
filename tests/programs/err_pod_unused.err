@@ -1,0 +1,5 @@
+error[check]: the result of this `pod[thread]` is never awaited; `await` it, or run it in the background with `let _ = pod[...] ...`
+ --> tests/programs/err_pod_unused.flk:2:1
+  |
+2 | pod[thread] work()
+  | ^^^

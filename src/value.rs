@@ -1,42 +1,107 @@
 //! Runtime values.
 //!
-//! Values behave as if copied: arrays and strings are shared behind `Rc`
+//! Values behave as if copied: arrays and strings are shared behind `Arc`
 //! and copied only when someone mutates them (copy-on-write). This is the
 //! same rule pods will use: a pod always gets a snapshot.
 
 use std::fmt;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
-use crate::ast::{FnDef, StructLayout};
+use crate::ast::{FnDef, PodKind, StructLayout};
+use crate::error::{FlockError, Span};
 
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<str>),
-    Array(Rc<Vec<Value>>),
+    Str(Arc<str>),
+    Array(Arc<Vec<Value>>),
     /// `start..end`, end excluded. Lazy, so `0..1_000_000_000` costs nothing.
     Range(i64, i64),
-    Struct(Rc<StructValue>),
-    Func(Rc<Closure>),
+    Struct(Arc<StructValue>),
+    Func(Arc<Closure>),
+    /// The result of a `pod[...]` call, filled in when the pod finishes.
+    Future(Arc<FutureCell>),
     Builtin(&'static str),
     /// The result of something that produces no value, like `show(...)`.
     Unit,
+    /// A top-level constant whose `let` hasn't run yet.
+    Uninit,
 }
 
 /// A function value: a named `fn` or a lambda plus the values it captured.
 pub struct Closure {
-    pub def: Rc<FnDef>,
+    pub def: Arc<FnDef>,
     /// Snapshot of the variables a lambda uses from where it was created,
     /// as (slot in the lambda's frame, value). Empty for top-level `fn`s.
     pub captured: Vec<(u32, Value)>,
 }
 
+/// Where a pod's result will appear. Shared between the pod's thread
+/// (which fills it in once) and everyone holding the future.
+pub struct FutureCell {
+    pub id: u64,
+    pub kind: PodKind,
+    /// The `pod[...]` expression, for error notes and tracing.
+    pub span: Span,
+    /// The name of the function the pod runs (or "a lambda").
+    pub what: String,
+    result: Mutex<Option<Result<Value, FlockError>>>,
+    ready: Condvar,
+    awaited: AtomicBool,
+}
+
+impl FutureCell {
+    pub fn new(id: u64, kind: PodKind, span: Span, what: String) -> FutureCell {
+        FutureCell {
+            id,
+            kind,
+            span,
+            what,
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+            awaited: AtomicBool::new(false),
+        }
+    }
+
+    /// Called by the pod when it finishes. Only the first result counts.
+    pub fn complete_if_empty(&self, r: Result<Value, FlockError>) {
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(r);
+        }
+        self.ready.notify_all();
+    }
+
+    /// Block until the pod has finished, then return (a copy of) its result.
+    pub fn wait(&self) -> Result<Value, FlockError> {
+        self.awaited.store(true, Ordering::Relaxed);
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        while slot.is_none() {
+            slot = self.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+        slot.clone().expect("checked above")
+    }
+
+    pub fn was_awaited(&self) -> bool {
+        self.awaited.load(Ordering::Relaxed)
+    }
+
+    /// The error, if the pod finished with one.
+    pub fn error(&self) -> Option<FlockError> {
+        match &*self.result.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// A struct value. Fields are stored in declaration order.
 #[derive(Clone)]
 pub struct StructValue {
-    pub layout: Rc<StructLayout>,
+    pub layout: Arc<StructLayout>,
     pub fields: Vec<Value>,
 }
 
@@ -52,6 +117,7 @@ impl Value {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Value::Struct(_) => "struct",
+            Value::Future(_) => "future",
             Value::Int(_) => "int",
             Value::Float(_) => "float",
             Value::Bool(_) => "bool",
@@ -60,6 +126,7 @@ impl Value {
             Value::Range(..) => "range",
             Value::Func(_) | Value::Builtin(_) => "function",
             Value::Unit => "unit",
+            Value::Uninit => "uninitialized",
         }
     }
 
@@ -69,11 +136,11 @@ impl Value {
     }
 
     pub fn str(s: &str) -> Value {
-        Value::Str(Rc::from(s))
+        Value::Str(Arc::from(s))
     }
 
     pub fn array(items: Vec<Value>) -> Value {
-        Value::Array(Rc::new(items))
+        Value::Array(Arc::new(items))
     }
 
     /// Deep equality. `1 == 1.0` is true.
@@ -105,13 +172,14 @@ impl Value {
                         .all(|(i, v)| v.equals(&Int(s + i as i64)))
             }
             (Struct(a), Struct(b)) => {
-                Rc::ptr_eq(&a.layout, &b.layout)
+                Arc::ptr_eq(&a.layout, &b.layout)
                     && a.fields
                         .iter()
                         .zip(b.fields.iter())
                         .all(|(x, y)| x.equals(y))
             }
-            (Func(a), Func(b)) => Rc::ptr_eq(a, b),
+            (Func(a), Func(b)) => Arc::ptr_eq(a, b),
+            (Future(a), Future(b)) => Arc::ptr_eq(a, b),
             (Builtin(a), Builtin(b)) => a == b,
             (Unit, Unit) => true,
             _ => false,
@@ -167,7 +235,9 @@ impl fmt::Display for Value {
                 None => write!(f, "<lambda>"),
             },
             Value::Builtin(n) => write!(f, "<builtin {n}>"),
+            Value::Future(c) => write!(f, "<future of pod #{}>", c.id),
             Value::Unit => write!(f, "()"),
+            Value::Uninit => write!(f, "<uninitialized>"),
         }
     }
 }

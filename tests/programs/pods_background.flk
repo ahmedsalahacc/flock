@@ -1,0 +1,9 @@
+// A pod nobody awaits still finishes before the program exits.
+fn report(msg: str) {
+  var n = 0
+  for i in 0..100_000 { n = n + 1 }
+  show(msg, n)
+}
+
+show("starting a background pod")
+let _ = pod[thread] report("background pod done:")
