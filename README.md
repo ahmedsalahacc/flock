@@ -111,7 +111,7 @@ See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-
 
 Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
 On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×, about the same as CPython).
-Deep recursion is still ~3× slower than CPython; a bytecode VM and native compilation are planned (ROADMAP Phase 8).
+Deep recursion is still ~3× slower than CPython; a bytecode VM and native compilation are planned (ROADMAP Phase 10).
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 
 ## Layout
