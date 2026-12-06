@@ -659,6 +659,48 @@ fn bench_command() {
     );
 }
 
+// The Phase 6 demo: GPU -> isolated -> thread, where the isolated detector
+// crashes on some frames and only those frames are lost.
+#[test]
+fn pipeline_demo_loses_only_crashed_frames() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let (ok, stdout, stderr) = flock_env(&["run", "examples/phase6/pipeline.flk"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("frame 6: lost (the detector crashed)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("frame 13: lost (the detector crashed)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("frame 7: 200 spikes"), "{stdout}");
+    assert!(
+        stdout.contains("14 frames, 2 lost, 2403 spikes"),
+        "{stdout}"
+    );
+}
+
+// Every example checks, except the ones that show an error on purpose.
+#[test]
+fn examples_check() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let on_purpose = ["bad.flk", "type_err.flk", "unused.flk", "bad_gpu.flk"];
+    for dir in fs::read_dir(&root).unwrap() {
+        for f in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = f.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !name.ends_with(".flk") || on_purpose.contains(&name.as_str()) {
+                continue;
+            }
+            let (ok, _, stderr) = flock_env(&["check", path.to_str().unwrap()], &[]);
+            assert!(ok, "{name}: {stderr}");
+        }
+    }
+}
+
 // `flock gpu-plan` shows how a GPU function is split into kernels (no GPU needed).
 #[test]
 fn gpu_plan_command() {

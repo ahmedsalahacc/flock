@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 5)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -36,6 +36,8 @@ flock check <file.flk>    Check a program for errors without running it
 flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)
+flock bench <file.flk>    Run the program with every pod call inline, on threads,
+                          isolated and on the GPU, and compare the times
 flock repl                Interactive session
 flock --version           Print the version
 flock help                Show help
@@ -545,6 +547,25 @@ let name = await pod[thread] lookup(id) else "unknown"
 - The fallback is used if the pod had a runtime error or crashed; otherwise it's the pod's result. It must have the same type as the result (an int fallback for a float result becomes a float).
 - `else` takes one simple value or call. For a bigger expression, use parentheses: `(await f else 0) + 1`, or `await f else (a + b)`.
 
+### Passing a future to a pod
+
+A pod call can take a future where the function takes a value. The pod waits for it; the caller doesn't:
+
+```
+let a = pod[thread] load(1)
+let b = pod[thread] load(2)
+let c = pod[thread] combine(a, b)     // starts now; waits inside the pod for a and b
+show(await c)
+```
+
+This lets you queue a whole chain of work and wait once, at the end. Rules:
+
+- Only `pod[...]` calls do this. A plain call still needs the value: `combine(a, b)` with futures is a type error ("did you forget `await`?").
+- If a future argument fails, the pod fails with that error (and a note saying which pod it was waiting for), so `await c else fallback` still works.
+- The original futures can still be awaited.
+- A function whose parameter is declared as a `Future[...]` gets the future itself.
+- Between GPU pods, the value never leaves the GPU (see [Chaining GPU pods](#chaining-gpu-pods)).
+
 ### Seeing what happens
 
 - `thread_id()` returns `0` in the main program and the pod's number inside a pod.
@@ -597,7 +618,7 @@ fn softmax(x: [f32]) -> [f32] {
 }
 ```
 
-`flock gpu-plan file.flk` prints this split for every `pod[gpu]` function in a program (`--wgsl` adds the generated shader code). Combining kernels ("fusion") is planned for Phase 6.
+`flock gpu-plan file.flk` prints this split for every `pod[gpu]` function in a program (`--wgsl` adds the generated shader code). Steps that feed one another are combined into one kernel (see [Fused kernels](#fused-kernels)).
 
 ### Results and rounding
 
@@ -654,11 +675,71 @@ let result = await pod[gpu] softmax(x) else softmax(x)
 
 Software GPUs (Mesa's llvmpipe/lavapipe on Linux, WARP on Windows) count as GPUs: slower than real hardware, but they run the same kernels. `flock gpus` labels them "software".
 
+### Chaining GPU pods
+
+A `pod[gpu]`'s result stays on the GPU until the CPU needs it. Pass its future (not yet awaited) to another `pod[gpu]` call and the second one runs on that data directly, queued behind the first, **without the CPU waiting or any copy back**:
+
+```
+var w = pod[gpu] step(f32(0), xs, ys)
+for i in 0..1000 {
+  w = pod[gpu] step(w, xs, ys)                   // queued, no wait
+  if i % 100 == 0 {
+    if await pod[gpu] loss(w, xs, ys) < 0.01 { break }   // the only time the CPU waits
+  }
+}
+```
+
+Only `await` copies a result back to the CPU. Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+
+### Fused kernels
+
+Steps that feed one another are merged into one GPU kernel, so intermediate arrays are never written to GPU memory:
+
+- `map` of a `map`, or a `zip_with` fed by `map`s → one kernel;
+- `reduce` of a `map` / `zip_with` → one kernel (plus the reduction's later passes).
+
+An array used by two later steps is computed once and kept. `flock gpu-plan` shows what was fused:
+
+```
+pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
+  kernel 1: map (a0) and reduce sum -> r0 (lines 20, 21, fused into one kernel), ...
+```
+
 ### Under the hood
 
 - Each `map`/`zip_with` becomes a compute kernel with one GPU thread per element (256 per workgroup). Each `reduce` becomes a tree reduction in workgroup shared memory, repeated until one value is left.
-- Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels.
+- Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels. An `f32` result is computed on the GPU too (by one GPU thread), so it can be chained like an array.
+- A `pod[gpu]` future is complete as soon as its work is submitted; `await` then waits for the GPU and copies the result back (once, however many times it's awaited).
 - Shaders are generated once per program and their GPU pipelines are cached, so calling the same function again only uploads data and runs the kernels.
+
+---
+
+## Comparing placements: `flock bench`
+
+`flock bench file.flk` runs the whole program several times, each time in a fresh process, with **every** `pod[...]` call made one way:
+
+| Column | Every pod call runs... |
+|---|---|
+| as written | as the program says |
+| inline | as a plain call, right away, on the caller's thread |
+| thread | as `pod[thread]` |
+| isolated | as `pod[isolated]` |
+| gpu | as `pod[gpu]` |
+
+It prints the whole program's time per column, the time spent in each function that runs in pods (with the number of calls), and whether each run printed the same as the first run that finished:
+
+```
+                  as written        inline        thread      isolated           gpu
+------------------------------------------------------------------------------------
+whole program        1391 ms       1377 ms       1471 ms       1094 ms        834 ms
+softmax         2798 ms (4x)   757 ms (4x)  2834 ms (4x)  1744 ms (4x)   760 ms (4x)
+output                     -          same          same          same          same
+```
+
+- A function that can't run a column's way (e.g. one with an `int` parameter on the GPU) runs as written; its time is marked `*` and a note says why.
+- A run that fails or exits says so: in `examples/phase6/pipeline.flk`, the detector calls `exit` on some frames, which only stops an isolated pod; inline or on a thread, it ends the whole run.
+- A program that prints its own timings always "differs"; print results, not times, for a useful comparison (see `examples/phase6/softmax.flk`).
+- The gpu column is skipped when there's no GPU.
 
 ---
 
@@ -802,7 +883,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| GPU kernel fusion, data kept on the GPU between pods | Phase 6 |
+| Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 9 |
 | `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels | Not scheduled yet |
-| Native compilation (`flock build`) | Phase 8 |
+| Native compilation (`flock build`) | Phase 10 |
 | Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |

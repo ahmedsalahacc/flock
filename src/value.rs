@@ -54,7 +54,7 @@ pub struct FutureCell {
     /// The name of the function the pod runs (or "a lambda").
     pub what: String,
     result: Mutex<Option<Result<Value, FlockError>>>,
-    /// A pod[gpu] that has submitted its work: the result is on the GPU,
+    /// A `pod[gpu]` that has submitted its work: the result is on the GPU,
     /// read back the first time someone needs it on the CPU.
     on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
@@ -65,7 +65,7 @@ pub struct FutureCell {
 pub enum Ready {
     /// A value on the CPU (or the pod's error).
     Value(Result<Value, FlockError>),
-    /// A pod[gpu] result that's still on the GPU.
+    /// A `pod[gpu]` result that's still on the GPU.
     Gpu(Arc<Resident>),
 }
 
@@ -97,7 +97,7 @@ impl FutureCell {
         self.ready.notify_all();
     }
 
-    /// Called by a pod[gpu] once its work is submitted.
+    /// Called by a `pod[gpu]` once its work is submitted.
     pub fn complete_on_gpu(&self, r: Arc<Resident>) {
         let slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
@@ -106,7 +106,7 @@ impl FutureCell {
         self.ready.notify_all();
     }
 
-    /// Block until the pod is done; a pod[gpu] result stays on the GPU.
+    /// Block until the pod is done; a `pod[gpu]` result stays on the GPU.
     pub fn wait_ready(&self) -> Ready {
         self.awaited.store(true, Ordering::Relaxed);
         let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
@@ -122,7 +122,7 @@ impl FutureCell {
     }
 
     /// Block until the pod has finished, then return (a copy of) its result,
-    /// reading a pod[gpu] result back from the GPU the first time.
+    /// reading a `pod[gpu]` result back from the GPU the first time.
     pub fn wait(&self) -> Result<Value, FlockError> {
         self.awaited.store(true, Ordering::Relaxed);
         let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());

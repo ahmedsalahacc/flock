@@ -1,0 +1,48 @@
+// Future chaining: fit y = w * x by gradient descent on the GPU.
+// Each step takes the previous step's future, so steps queue up on the GPU
+// without the CPU waiting; `await` (every 50 steps, to check the loss) is
+// the only time the CPU waits for the GPU.
+
+fn step(w: f32, xs: [f32], ys: [f32]) -> f32 {
+  let grad = reduce(zip_with(xs, ys, (x, y) => (w * x - y) * x), (a, b) => a + b) / f32(len(xs))
+  return w - 0.1 * grad
+}
+
+fn loss(w: f32, xs: [f32], ys: [f32]) -> f32 {
+  return reduce(zip_with(xs, ys, (x, y) => (w * x - y) * (w * x - y)), (a, b) => a + b) / f32(len(xs))
+}
+
+fn main() {
+  let n = 100_000
+  let xs: [f32] = map(0..n, (i) => f32(i % 100) * 0.01)
+  let ys: [f32] = map(xs, (x) => x * 3.0)          // the answer is w = 3
+
+  // 1. Waiting for every step.
+  let t0 = clock()
+  var w1 = f32(0)
+  var steps1 = 0
+  for i in 0..400 {
+    w1 = await pod[gpu] step(w1, xs, ys)
+    steps1 = steps1 + 1
+    if steps1 % 50 == 0 {
+      if await pod[gpu] loss(w1, xs, ys) < 0.000001 { break }
+    }
+  }
+  let t1 = clock()
+
+  // 2. Chained: queue steps, check the loss every 50 steps.
+  var w2 = pod[gpu] step(f32(0), xs, ys)
+  var steps2 = 1
+  for i in 0..400 {
+    w2 = pod[gpu] step(w2, xs, ys)
+    steps2 = steps2 + 1
+    if steps2 % 50 == 0 {
+      if await pod[gpu] loss(w2, xs, ys) < 0.000001 { break }
+    }
+  }
+  let w = await w2
+  let t2 = clock()
+
+  show("await every step:", steps1, "steps, w =", w1, "in", int((t1 - t0) * 1000), "ms")
+  show("chained:         ", steps2, "steps, w =", w, "in", int((t2 - t1) * 1000), "ms")
+}
