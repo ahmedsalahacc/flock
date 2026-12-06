@@ -4,7 +4,7 @@ A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
-**Current status: Phase 3** — `pod[thread]`: run any call on another thread, `await` its result.
+**Current status: Phase 4** — `pod[thread]` and `pod[isolated]`: run any call on another thread or in a separate process; `await f else fallback` when it fails.
 
 ## Build and try it
 
@@ -13,6 +13,9 @@ cargo test                                                  # unit + golden test
 cargo run --release -- run examples/phase3/parallel_sum.flk # inline vs 4 pods, with a speed-up
 cargo run -- run --trace examples/phase3/hello_threads.flk  # watch pods start and finish
 cargo run -- run examples/phase3/thread_error.flk           # an error inside a pod
+cargo run -- run examples/phase4/crash.flk                  # an isolated pod crashes, main carries on
+cargo run -- run examples/phase4/two_pods.flk               # separate processes, separate pod_id()s
+cargo run --release -- run examples/phase4/heavy.flk        # 4 thread pods vs 4 isolated pods
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
 cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
@@ -78,7 +81,15 @@ let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))   // 4 t
 let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wait for each
 ```
 
-`pod[thread] f(x)` starts the call on a new thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod. See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads).
+`pod[thread] f(x)` starts the call on a new thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod.
+
+`pod[isolated] f(x)` does the same in a **separate process**: if it crashes (or calls `exit`), only the pod stops, and the caller can carry on:
+
+```
+let reading = await pod[isolated] read_sensor(port) else 0   // 0 if the pod failed or crashed
+```
+
+See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes).
 
 ## Speed
 
@@ -104,7 +115,7 @@ src/
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
-examples/phase0/ ... examples/phase3/
+examples/phase0/ ... examples/phase4/
 docs/LANGUAGE.md  the language reference
 vscode-flock/     VS Code syntax highlighting
 ```

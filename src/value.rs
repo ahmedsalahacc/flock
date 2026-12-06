@@ -29,6 +29,9 @@ pub enum Value {
     Unit,
     /// A top-level constant whose `let` hasn't run yet.
     Uninit,
+    /// Inside an isolated pod: a top-level constant that couldn't be sent
+    /// (it holds a future).
+    Unsent,
 }
 
 /// A function value: a named `fn` or a lambda plus the values it captured.
@@ -127,6 +130,7 @@ impl Value {
             Value::Func(_) | Value::Builtin(_) => "function",
             Value::Unit => "unit",
             Value::Uninit => "uninitialized",
+            Value::Unsent => "unsent",
         }
     }
 
@@ -238,6 +242,7 @@ impl fmt::Display for Value {
             Value::Future(c) => write!(f, "<future of pod #{}>", c.id),
             Value::Unit => write!(f, "()"),
             Value::Uninit => write!(f, "<uninitialized>"),
+            Value::Unsent => write!(f, "<not sent to this pod>"),
         }
     }
 }

@@ -264,3 +264,40 @@ fn fix_repl_runtime_error_rolls_back() {
     assert!(stderr.contains("unknown name `x`"), "stderr: {stderr}");
     assert!(!stderr.contains("unit"), "stderr: {stderr}");
 }
+
+// `exit(code)` ends the program with exactly that code.
+#[test]
+fn exit_sets_the_exit_code() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", "tests/programs/exit_code.flk"])
+        .current_dir(root)
+        .output()
+        .expect("run flock");
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        "before exit\n"
+    );
+}
+
+// The REPL sends isolated pods every entry it accepted so far (and skips
+// entries that failed), so they see earlier structs, functions and constants.
+#[test]
+fn isolated_pods_in_the_repl() {
+    let input = "\
+struct P { a: int }
+fn double(p: P) -> int {
+  return p.a * 2
+}
+let bad = 1 % 0
+let q = P { a: 21 }
+await pod[isolated] double(q)
+await pod[isolated] ((x) => x + q.a)(1)
+exit
+";
+    let (_, stdout, stderr) = flock_with_input(&["repl"], input);
+    assert!(stderr.contains("division by zero"), "stderr: {stderr}");
+    assert!(stdout.contains("> 42\n"), "stdout: {stdout}");
+    assert!(stdout.contains("> 22\n"), "stdout: {stdout}");
+}

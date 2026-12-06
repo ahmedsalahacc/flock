@@ -11,6 +11,7 @@ pub mod lexer;
 pub mod parser;
 pub mod types;
 pub mod value;
+pub mod wire;
 
 use std::io::Write;
 
@@ -28,6 +29,8 @@ pub struct Session {
     checker: Checker,
     interp: Interpreter,
     repl: bool,
+    /// Every function, lambda and struct checked so far.
+    defs: ast::Defs,
 }
 
 impl Session {
@@ -38,6 +41,7 @@ impl Session {
             checker: Checker::new(repl),
             interp: Interpreter::new(Runtime::new(out, trace)),
             repl,
+            defs: ast::Defs::default(),
         }
     }
 
@@ -53,6 +57,14 @@ impl Session {
             }
         };
         let main = if self.repl { None } else { out.main };
+        // Isolated pods get the same program, so record it before running.
+        self.defs.add_program(&program);
+        for l in self.checker.struct_layouts() {
+            self.defs.layouts.insert(l.id, l);
+        }
+        self.interp
+            .runtime()
+            .add_source(self.repl, source, self.defs.clone());
         let result = self.interp.run(
             &program,
             self.checker.global_count,
@@ -69,6 +81,7 @@ impl Session {
             // names so they can't be used half-set.
             if result.is_err() {
                 self.checker = saved;
+                self.interp.runtime().drop_last_source();
             }
         } else {
             self.interp.runtime().wait_for_pods();
@@ -84,6 +97,91 @@ pub fn run_source(
     trace: bool,
 ) -> Result<Option<Value>, FlockError> {
     Session::new(out, false, trace).run(source)
+}
+
+/// The `flock __worker` command: run one call for an isolated pod.
+///
+/// Reads a [`wire::Request`] from stdin, checks the same program the parent
+/// checked (so every function, lambda and struct has the same number),
+/// runs the call, and writes the output lines and the result as frames to
+/// stdout.
+pub fn run_worker() -> std::process::ExitCode {
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+
+    let stdout = Arc::new(Mutex::new(std::io::stdout()));
+    let send_result = |r: &Result<Value, FlockError>| {
+        let mut out = stdout.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r));
+    };
+    let fail = |msg: String| Err(FlockError::runtime(msg, error::Span::new(1, 1, 1)));
+
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() {
+        send_result(&fail("the isolated pod couldn't read its request".into()));
+        return std::process::ExitCode::FAILURE;
+    }
+    let req = match wire::Request::decode(&input) {
+        Ok(r) => r,
+        Err(m) => {
+            send_result(&fail(format!("bad isolated pod request: {m}")));
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    // Check the same program, in the same order, as the parent did.
+    let rt = Runtime::new(Box::new(wire::LineFramer::new(stdout.clone())), req.trace);
+    let mut checker = Checker::new(req.repl);
+    let mut programs = Vec::new();
+    let mut defs = ast::Defs::default();
+    for src in &req.sources {
+        let checked = lexer::lex(src)
+            .and_then(parser::parse)
+            .and_then(|mut p| checker.check_program(&mut p).map(|_| p));
+        match checked {
+            Ok(p) => {
+                defs.add_program(&p);
+                rt.add_source(req.repl, src, ast::Defs::default());
+                programs.push(p);
+            }
+            Err(e) => {
+                send_result(&Err(e));
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+    for l in checker.struct_layouts() {
+        defs.layouts.insert(l.id, l);
+    }
+    // Nested isolated pods need the definitions too.
+    if let Some(last) = req.sources.last() {
+        rt.drop_last_source();
+        rt.add_source(req.repl, last, defs.clone());
+    }
+
+    let mut interp = Interpreter::new(rt.clone());
+    interp.prepare(
+        &programs,
+        checker.global_count,
+        checker.top_slots(),
+        checker.type_names(),
+    );
+    let decoded = wire::decode_values(&req.globals, &defs).and_then(|g| {
+        let callee = wire::decode_value(&mut wire::Dec::new(&req.callee), &defs)?;
+        let args = wire::decode_values(&req.args, &defs)?;
+        Ok((g, callee, args))
+    });
+    let result = match decoded {
+        Ok((globals, callee, args)) => {
+            interp.call_as_pod(req.pod_id, globals, callee, args, req.span)
+        }
+        Err(m) => fail(format!("bad isolated pod request: {m}")),
+    };
+    rt.flush();
+    // The pod isn't finished until the pods it started are.
+    rt.wait_for_pods();
+    send_result(&result);
+    std::process::ExitCode::SUCCESS
 }
 
 /// Lex, parse and check a program without running it.

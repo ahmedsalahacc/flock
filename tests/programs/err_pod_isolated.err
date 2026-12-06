@@ -1,5 +1,0 @@
-error[check]: `pod[isolated]` arrives in Phase 4; only `pod[thread]` works so far
- --> tests/programs/err_pod_isolated.flk:2:9
-  |
-2 | let f = pod[isolated] work()
-  |         ^^^

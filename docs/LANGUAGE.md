@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 3)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 4)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -15,7 +15,7 @@ This describes **everything Flock supports today (Phase 3)**. Features planned f
 - [Structs](#structs)
 - [Type inference and conversions](#type-inference-and-conversions)
 - [Unused values](#unused-values)
-- [Pods: running calls on other threads](#pods-running-calls-on-other-threads)
+- [Pods: running calls on other threads and processes](#pods-running-calls-on-other-threads-and-processes)
 - [Scoping rules](#scoping-rules)
 - [Arrays, strings and ranges](#arrays-strings-and-ranges)
 - [Built-in functions](#built-in-functions)
@@ -95,7 +95,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
-| future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads). |
+| future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
 | struct | its name | `Point` | See [Structs](#structs). |
 | unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
 
@@ -415,21 +415,29 @@ Values that are used are fine: assigned, passed, returned, or the last expressio
 
 ---
 
-## Pods: running calls on other threads
+## Pods: running calls on other threads and processes
 
 Any function call can run somewhere else. You choose where **at the call site**; the function itself doesn't change:
 
 ```
 let r = work(x)                  // a normal call: runs here, on this thread
 let f = pod[thread] work(x)      // runs on a new thread; `f` is a Future[int]
-show(await f)                    // wait for it and get the int
+let g = pod[isolated] work(x)    // runs in a separate process
+show(await f, await g)           // wait for them and get the ints
 ```
 
-- `pod[thread] callee(args)` starts the call on a new thread and immediately returns a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
+| Placement | Runs | Cost to start | If it crashes |
+|---|---|---|---|
+| `f(x)` | here | none | the program stops |
+| `pod[thread] f(x)` | on a new thread, same process | ~0.1 ms | the program stops (`exit()` ends the whole process) |
+| `pod[isolated] f(x)` | in a new process | a few ms, plus copying the arguments | only the pod stops; `await` gets an error |
+| `pod[gpu] f(x)` | on the GPU | (Phase 5) | |
+
+- `pod[thread] callee(args)` / `pod[isolated] callee(args)` start the call and immediately return a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
 - `await future` waits until the pod has finished and gives its result. Awaiting the same future again gives the same value without waiting.
 - Futures are ordinary values: store them in arrays, pass them to functions (`fn wait_for(f: Future[int]) -> int`), await them later or inside a lambda.
 - Any call works: named functions, lambdas (`pod[thread] ((x) => x * 2)(5)`), built-ins. Pods can start their own pods.
-- `pod[isolated]` (a separate process) and `pod[gpu]` are reserved for Phases 4 and 5 and are check errors for now.
+- `pod[gpu]` is reserved for Phase 5 and is a check error for now.
 
 ### Splitting work
 
@@ -480,15 +488,54 @@ let _ = pod[thread] work()  // ok: run it in the background on purpose
 
 The program waits for all background pods to finish before it exits, even when the main program stopped with an error, so their output isn't lost. If a background pod fails, the program prints a warning saying which pod failed and where. (A pod that another pod awaits isn't reported.)
 
+### Isolated pods: a separate process
+
+`pod[isolated]` runs the call in a new process of the `flock` program. Use it for work that might crash or misbehave (a flaky device driver, untrusted input, code that calls `exit`) without risking the rest of the program:
+
+```
+fn flaky_sensor(reading: int) -> int {
+  if reading < 0 { exit(1) }       // ends this process: only the pod
+  return reading * 2
+}
+
+for r in [4, -1, 7] {
+  show(await pod[isolated] flaky_sensor(r) else 0)    // 8, 0, 14
+}
+```
+
+- **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
+- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. When the types show it (a function parameter or result of type `Future[...]`), this is a check error; otherwise (a lambda that captured a future, a top-level constant holding one) it's a runtime error that says so.
+- **Output** from `show` inside the pod appears in the program's output as usual.
+- **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
+- Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
+- `pod_id()` returns the process id: different inside an isolated pod, the same as the main program inside a thread pod.
+
+See `examples/phase4/`: `two_pods.flk`, `crash.flk` and `heavy.flk` (4 thread pods vs 4 isolated pods).
+
+### When a pod fails: `await f else value`
+
+`await f` stops the program with the pod's error (see below). To recover instead, give a fallback:
+
+```
+let reading = await pod[isolated] read_sensor() else 0
+let name = await pod[thread] lookup(id) else "unknown"
+```
+
+- The fallback is used if the pod had a runtime error or crashed; otherwise it's the pod's result. It must have the same type as the result (an int fallback for a float result becomes a float).
+- `else` takes one simple value or call. For a bigger expression, use parentheses: `(await f else 0) + 1`, or `await f else (a + b)`.
+
 ### Seeing what happens
 
 - `thread_id()` returns `0` in the main program and the pod's number inside a pod.
+- `pod_id()` returns the operating-system process id.
 - `clock()` returns the seconds since the program started, for timing.
 - `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr. (`--trace` only works with `flock run`.)
 
-### Under the hood (Phase 3)
+### Under the hood
 
-Each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient, and a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient, and a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+
+**Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call and its arguments as bytes on its stdin, and reads output lines and the result back from its stdout. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
 ---
 
@@ -565,6 +612,8 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |
 | `clock()` | → `float` | Seconds since the program started. |
+| `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
+| `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code: the whole program, or just the pod inside `pod[isolated]`. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.
@@ -601,7 +650,7 @@ error[check]: expected int, found str
 
 `flock run` and `flock check` exit with code `1` on an error, `0` on success. Only the first error is reported.
 
-An error inside a pod is reported at its `await`, with a note naming the pod (see [Errors in pods](#errors-in-pods)). There is no `try`/`catch` yet; `await f else fallback` for failed pods arrives in Phase 4.
+An error inside a pod is reported at its `await`, with a note naming the pod (see [Errors in pods](#errors-in-pods)). To recover from a failed pod, use `await f else fallback`. There is no `try`/`catch` for errors outside pods.
 
 ---
 
@@ -628,7 +677,6 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| `pod[isolated]`, `await f else fallback` | Phase 4 |
 | `pod[gpu]`, `f32` arrays | Phase 5 |
 | Native compilation (`flock build`) | Phase 8 |
 | Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |

@@ -1,0 +1,37 @@
+// pod[isolated] runs a call in a separate process. Values are copied there
+// and back: numbers, strings, arrays, structs, lambdas (with what they
+// captured), and top-level constants the function reads.
+struct Point { x: float, y: float }
+let SCALE = 10
+
+fn scale(p: Point) -> Point { return Point { x: p.x * SCALE, y: p.y * SCALE } }
+fn total(xs: [int]) -> int { return fold(xs, 0, (a, b) => a + b) }
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn make_adder(n: int) -> fn(int) -> int { return (x) => x + n }
+fn shout(s: str) -> str {
+  show("pod says: " + s)            // output from the pod reaches us
+  return s + "!"
+}
+// Pods inside an isolated pod: another process, and a thread in it.
+fn nested(n: int) -> int {
+  let a = pod[isolated] total(map(0..n, (i) => i))
+  let b = pod[thread] total([n, n])
+  return await a + await b
+}
+
+fn main() {
+  show(await pod[isolated] scale(Point { x: 1.5, y: 2 }))
+  show(await pod[isolated] total([1, 2, 3, 4]))
+  show(await pod[isolated] shout("hello"))
+  let k = 5
+  show(await pod[isolated] apply((x) => x * k, 7))       // a lambda with a capture
+  let add3 = await pod[isolated] make_adder(3)          // a lambda coming back
+  show(add3(4))
+  show(await pod[isolated] type_of([[1.5]]))
+  show(await pod[isolated] nested(10))
+  show(await pod[isolated] ((s) => len(s))("héllo"))
+
+  // A separate process has its own id; a thread pod shares ours.
+  let me = pod_id()
+  show(me != await pod[isolated] pod_id(), me == await pod[thread] pod_id())
+}

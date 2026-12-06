@@ -1,0 +1,5 @@
+error[check]: a future can't be sent to an isolated pod; await it first and pass the value
+ --> tests/programs/err_isolated_future_arg.flk:4:35
+  |
+4 | show(await pod[isolated] wait_for(f))
+  |                                   ^

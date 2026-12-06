@@ -1,0 +1,4 @@
+fn one() -> int { return 1 }
+let F = pod[thread] one()
+fn uses_global() -> int { return await F }
+show(await pod[isolated] uses_global())

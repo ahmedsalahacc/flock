@@ -1,0 +1,4 @@
+fn wait_for(f: Future[int]) -> int { return await f }
+fn one() -> int { return 1 }
+let f = pod[thread] one()
+show(await pod[isolated] wait_for(f))

@@ -40,6 +40,8 @@ pub const BUILTINS: &[&str] = &[
     "type_of",
     "thread_id",
     "clock",
+    "pod_id",
+    "exit",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -121,6 +123,8 @@ pub struct Checker {
     type_of_types: Vec<Ty>,
     /// Signature of each named function, by its global slot.
     fn_sigs: HashMap<u32, Ty>,
+    /// Next lambda number (lambdas are numbered in the order they're checked).
+    next_lambda: u32,
     /// Discarded values whose type wasn't known yet (e.g. a call to a
     /// function that is checked later). Checked at the end of the program.
     deferred_unused: Vec<DeferredUnused>,
@@ -148,6 +152,7 @@ impl Checker {
             repl,
             type_of_types: Vec::new(),
             fn_sigs: HashMap::new(),
+            next_lambda: 0,
             deferred_unused: Vec::new(),
         }
     }
@@ -202,6 +207,11 @@ impl Checker {
         Ok(Ty::Str)
     }
 
+    /// Every struct layout declared so far, by number.
+    pub fn struct_layouts(&self) -> impl Iterator<Item = Arc<StructLayout>> + '_ {
+        self.tt.structs.iter().map(|s| s.layout.clone())
+    }
+
     /// Number of slots the top-level frame needs.
     pub fn top_slots(&self) -> u32 {
         self.ctxs[0].next_slot
@@ -223,6 +233,7 @@ impl Checker {
                     name: def.name.clone(),
                     fields: Vec::new(),
                     layout: Arc::new(StructLayout {
+                        id,
                         name: def.name.clone(),
                         fields: def.fields.iter().map(|f| f.name.clone()).collect(),
                     }),
@@ -989,6 +1000,8 @@ impl Checker {
         r?;
         def.frame_size = ctx.next_slot;
         def.captures = ctx.captures;
+        def.lambda_id = self.next_lambda;
+        self.next_lambda += 1;
         Ok(Ty::Fn(params, Box::new(ret)))
     }
 
@@ -1171,15 +1184,14 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, span),
             ExprKind::Pod { kind, callee, args } => {
-                if *kind != PodKind::Thread {
-                    let phase = if *kind == PodKind::Isolated { 4 } else { 5 };
+                if *kind == PodKind::Gpu {
                     return err(
-                        format!(
-                            "`pod[{}]` arrives in Phase {phase}; only `pod[thread]` works so far",
-                            kind.name()
-                        ),
+                        "`pod[gpu]` arrives in Phase 5; `pod[thread]` and `pod[isolated]` work so far",
                         span,
                     );
+                }
+                if *kind == PodKind::Isolated {
+                    self.check_sendable_call(callee, args)?;
                 }
                 // `pod[thread] type_of(x)`: the exact type name is known now,
                 // so compute it here and let the pod return it via `str`.
@@ -1213,25 +1225,31 @@ impl Checker {
                 let t = self.check_call(callee, args, span)?;
                 Ok(Ty::Future(Box::new(t)))
             }
-            ExprKind::Await(inner) => {
-                let t = self.check_expr(inner, None)?;
-                match self.tt.resolve(&t) {
-                    Ty::Future(v) => Ok(*v),
+            ExprKind::Await { future, fallback } => {
+                let t = self.check_expr(future, None)?;
+                let value_ty = match self.tt.resolve(&t) {
+                    Ty::Future(v) => *v,
                     Ty::Var(_) => {
                         let v = self.tt.fresh();
                         self.tt
                             .unify(&t, &Ty::Future(Box::new(v.clone())))
                             .map_err(|_| FlockError::check("`await` needs a future", span))?;
-                        Ok(v)
+                        v
                     }
-                    other => err(
-                        format!(
-                            "`await` needs a future (the result of `pod[...]`), found {}",
-                            self.an(&other)
-                        ),
-                        inner.span,
-                    ),
+                    other => {
+                        return err(
+                            format!(
+                                "`await` needs a future (the result of `pod[...]`), found {}",
+                                self.an(&other)
+                            ),
+                            future.span,
+                        )
+                    }
+                };
+                if let Some(f) = fallback {
+                    self.check_against(f, &value_ty)?;
                 }
+                Ok(value_ty)
             }
             ExprKind::Lambda(def) => {
                 let def = Arc::get_mut(def).expect("unshared AST");
@@ -1290,6 +1308,37 @@ impl Checker {
             }
             ExprKind::Block(b) => self.check_block(b, true, expected, None),
         }
+    }
+
+    /// For `pod[isolated] f(args)` where `f` is a named function: its
+    /// parameters and result must be sendable to another process, so they
+    /// can't contain a future. (For lambdas and other values this is
+    /// checked when the pod starts.)
+    fn check_sendable_call(&mut self, callee: &Expr, args: &[Expr]) -> CResult<()> {
+        let ExprKind::Var { name, .. } = &callee.kind else {
+            return Ok(());
+        };
+        let Some(g) = self.globals.get(name.as_str()) else {
+            return Ok(());
+        };
+        let Ty::Fn(params, ret) = self.tt.zonk(&g.ty) else {
+            return Ok(());
+        };
+        for (p, a) in params.iter().zip(args) {
+            if contains_future(p) {
+                return err(
+                    "a future can't be sent to an isolated pod; await it first and pass the value",
+                    a.span,
+                );
+            }
+        }
+        if contains_future(&ret) {
+            return err(
+                format!("`{name}` returns a future, which can't come back from an isolated pod"),
+                callee.span,
+            );
+        }
+        Ok(())
     }
 
     fn check_call(&mut self, callee: &mut Expr, args: &mut [Expr], span: Span) -> CResult<Ty> {
@@ -1470,6 +1519,8 @@ impl Checker {
             }
             "thread_id" => f(vec![], Ty::Int),
             "clock" => f(vec![], Ty::Float),
+            "pod_id" => f(vec![], Ty::Int),
+            "exit" => f(vec![Ty::Int], Ty::Unit),
             other => {
                 return err(
                     format!(
@@ -1512,6 +1563,15 @@ impl Checker {
             "clock" => {
                 arity(0)?;
                 Ok(Ty::Float)
+            }
+            "pod_id" => {
+                arity(0)?;
+                Ok(Ty::Int)
+            }
+            "exit" => {
+                arity(1)?;
+                self.check_against(&mut args[0], &Ty::Int)?;
+                Ok(Ty::Unit)
             }
             "len" => {
                 arity(1)?;
@@ -1628,6 +1688,14 @@ impl Checker {
             }
             other => err(format!("unknown function `{other}`"), span),
         }
+    }
+}
+
+fn contains_future(t: &Ty) -> bool {
+    match t {
+        Ty::Future(_) => true,
+        Ty::Array(e) => contains_future(e),
+        _ => false,
     }
 }
 
