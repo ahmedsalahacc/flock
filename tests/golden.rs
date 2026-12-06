@@ -615,6 +615,50 @@ fn gpu_data_stays_on_the_gpu() {
     );
 }
 
+// `flock bench` runs the program once per placement and compares.
+#[test]
+fn bench_command() {
+    let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/small.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let header = stdout.lines().nth(2).unwrap();
+    for col in ["as written", "inline", "thread", "isolated", "gpu"] {
+        assert!(header.contains(col), "{stdout}");
+    }
+    assert!(
+        stdout.lines().any(|l| l.starts_with("whole program")),
+        "{stdout}"
+    );
+    assert!(stdout.lines().any(|l| l.starts_with("scale")), "{stdout}");
+    assert!(stdout.lines().any(|l| l.starts_with("count")), "{stdout}");
+    let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+    if gpu_available() {
+        // Every run printed the same thing, and `count` can't go to the GPU.
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["output", "-", "same", "same", "same", "same"],
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("* gpu: `count` ran as written: pod[gpu] functions take `f32` and `[f32]` parameters"),
+            "{stdout}"
+        );
+    }
+    // Without a GPU, that column is skipped and the others still run.
+    let (ok, stdout, _) = flock_env(&["bench", "tests/bench/small.flk"], &[("FLOCK_GPU", "off")]);
+    assert!(ok);
+    let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+    assert_eq!(
+        output.split_whitespace().collect::<Vec<_>>(),
+        // `as written` fails at the pod[gpu]'s await; the others don't use the GPU.
+        ["output", "failed", "-", "same", "same", "-"],
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("* gpu: no GPU available: disabled by FLOCK_GPU=off"),
+        "{stdout}"
+    );
+}
+
 // `flock gpu-plan` shows how a GPU function is split into kernels (no GPU needed).
 #[test]
 fn gpu_plan_command() {

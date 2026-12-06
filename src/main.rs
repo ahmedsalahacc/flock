@@ -17,6 +17,8 @@ USAGE:
     flock check <file.flk>  Check a program for errors without running it
     flock gpus              List the GPUs Flock can use for pod[gpu]
     flock gpu-plan <f> [--wgsl]  Show how pod[gpu] functions become GPU kernels
+    flock bench <file.flk>  Run a program with every pod call inline, on threads,
+                            isolated and on the GPU, and compare the times
     flock repl              Start an interactive session
     flock --version         Print the version
     flock help              Show this message
@@ -75,8 +77,26 @@ fn cli() -> ExitCode {
                 }
             }
         }
+        Some("bench") => match args.get(1) {
+            Some(path) => bench(path),
+            None => {
+                eprintln!("error: `flock bench` needs a file, e.g. `flock bench main.flk`");
+                ExitCode::from(2)
+            }
+        },
         // Internal: started by `pod[isolated]`, not meant to be run by hand.
         Some("__worker") => flock::run_worker(),
+        // Internal: one run of `flock bench`.
+        Some("__bench") => match (args.get(1), args.get(2)) {
+            (Some(mode), Some(path)) => match std::fs::read_to_string(path) {
+                Ok(source) => flock::bench::run_one(mode, &source),
+                Err(e) => {
+                    eprintln!("error: could not read `{path}`: {e}");
+                    ExitCode::from(2)
+                }
+            },
+            _ => ExitCode::from(2),
+        },
         Some("--version") | Some("-V") | Some("version") => {
             println!("flock {VERSION}");
             ExitCode::SUCCESS
@@ -90,6 +110,64 @@ fn cli() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn bench(path: &str) -> ExitCode {
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: could not read `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    // Don't time a program that doesn't check.
+    if let Err(e) = check_source(&source) {
+        eprintln!("{}", e.render(path, &source));
+        return ExitCode::FAILURE;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: can't find the flock executable: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let gpu = flock::gpu::device::gpu()
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let progress = {
+        use std::io::IsTerminal;
+        io::stderr().is_terminal()
+    };
+    let mut runs = Vec::new();
+    for (name, arg) in flock::bench::MODES {
+        if arg == "gpu" {
+            if let Err(e) = &gpu {
+                runs.push((name, Err(e.clone())));
+                continue;
+            }
+        }
+        if progress {
+            eprint!("running {name}...{}\r", " ".repeat(12));
+        }
+        let r = std::process::Command::new(&exe)
+            .args(["__bench", arg, path])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("couldn't start a run: {e}"))
+            .map(|o| {
+                flock::bench::parse_run(
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                    &String::from_utf8_lossy(&o.stderr),
+                )
+            });
+        runs.push((name, r));
+    }
+    if progress {
+        eprint!("{}\r", " ".repeat(30));
+    }
+    print!("{}", flock::bench::report(path, &runs));
+    ExitCode::SUCCESS
 }
 
 fn run_file(path: &str, trace: bool) -> ExitCode {

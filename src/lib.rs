@@ -4,6 +4,7 @@
 //! slot resolution) → [`interp`] (runs it).
 
 pub mod ast;
+pub mod bench;
 pub mod check;
 pub mod error;
 pub mod gpu;
@@ -32,6 +33,8 @@ pub struct Session {
     repl: bool,
     /// Every function, lambda and struct checked so far.
     defs: ast::Defs,
+    /// `flock bench`: how to run pod calls.
+    bench: Option<interp::BenchMode>,
 }
 
 impl Session {
@@ -43,6 +46,25 @@ impl Session {
             interp: Interpreter::new(Runtime::new(out, trace)),
             repl,
             defs: ast::Defs::default(),
+            bench: None,
+        }
+    }
+
+    /// A session for `flock bench`: every pod call runs as `mode` says.
+    pub fn new_bench(out: Box<dyn Write + Send>, mode: interp::BenchMode) -> Self {
+        let mut s = Session::new(out, false, false);
+        s.bench = Some(mode);
+        s
+    }
+
+    /// Times per function so far (`flock bench`).
+    pub fn bench_stats(&self) -> Vec<(String, interp::BenchStat)> {
+        match self.interp.runtime().bench() {
+            Some(b) => {
+                let s = b.stats.lock().unwrap_or_else(|e| e.into_inner());
+                s.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            }
+            None => Vec::new(),
         }
     }
 
@@ -58,7 +80,19 @@ impl Session {
             }
         };
         let main = if self.repl { None } else { out.main };
-        self.interp.set_gpu_fns(self.checker.gpu_fns());
+        match self.bench {
+            Some(mode) => {
+                // Any function a pod runs may be sent to the GPU.
+                let (fns, gpu_reasons) = self.checker.gpu_candidates();
+                self.interp.set_gpu_fns(fns);
+                self.interp.runtime().enable_bench(interp::Bench {
+                    mode,
+                    gpu_reasons,
+                    stats: Default::default(),
+                });
+            }
+            None => self.interp.set_gpu_fns(self.checker.gpu_fns()),
+        }
         // Isolated pods get the same program, so record it before running.
         self.defs.add_program(&program);
         for l in self.checker.struct_layouts() {

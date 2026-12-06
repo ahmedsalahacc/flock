@@ -134,6 +134,8 @@ pub struct Checker {
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
     gpu_calls: Vec<(u32, Span)>,
+    /// Every named function some `pod[...]` call runs (for `flock bench`).
+    pod_fns: Vec<u32>,
     /// Functions compiled for the GPU, by global slot.
     gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
 }
@@ -164,6 +166,7 @@ impl Checker {
             deferred_unused: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
+            pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
         }
     }
@@ -368,6 +371,37 @@ impl Checker {
     /// Functions compiled for the GPU, by global slot.
     pub fn gpu_fns(&self) -> HashMap<u32, Arc<crate::gpu::GpuFn>> {
         self.gpu_fns.clone()
+    }
+
+    /// For `flock bench`: every function a pod runs, compiled for the GPU
+    /// where possible, and why the others can't run there (by name).
+    pub fn gpu_candidates(
+        &mut self,
+    ) -> (
+        HashMap<u32, Arc<crate::gpu::GpuFn>>,
+        HashMap<String, String>,
+    ) {
+        let mut fns = self.gpu_fns.clone();
+        let mut reasons = HashMap::new();
+        for slot in self.pod_fns.clone() {
+            if fns.contains_key(&slot) {
+                continue;
+            }
+            let def = self.fn_defs[&slot].clone();
+            let name = def.name.clone().unwrap_or_default();
+            let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
+                continue;
+            };
+            match crate::gpu::compile(&def, &params, &ret) {
+                Ok(gf) => {
+                    fns.insert(slot, Arc::new(gf));
+                }
+                Err(e) => {
+                    reasons.insert(name, format!("{} (line {})", e.message, e.span.line));
+                }
+            }
+        }
+        (fns, reasons)
     }
 
     // ---------- types ----------
@@ -1281,6 +1315,13 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
+                if let ExprKind::Var { name, .. } = &callee.kind {
+                    if !self.is_local(name) {
+                        if let Some(g) = self.globals.get(name.as_str()).filter(|g| g.is_fn) {
+                            self.pod_fns.push(g.slot);
+                        }
+                    }
+                }
                 if *kind == PodKind::Gpu {
                     // The function itself is compiled for the GPU once the
                     // whole program is checked (see `compile_gpu_calls`).

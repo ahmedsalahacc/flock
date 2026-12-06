@@ -1,0 +1,18 @@
+// `flock bench examples/phase6/softmax.flk` runs this with every pod call
+// inline, on threads, in isolated processes and on the GPU, and compares.
+fn softmax(x: [f32]) -> [f32] {
+  let m = reduce(x, max)
+  let e = map(x, (v) => exp(v - m))
+  let s = reduce(e, (a, b) => a + b)
+  return map(e, (v) => v / s)
+}
+
+fn main() {
+  let n = 500_000
+  // 4 batches of scores, each softmaxed in its own pod
+  let batches = map(0..4, (k) => map(0..n, (i) => f32((i * 7 + k) % 1000) * 0.01))
+  let jobs = map(batches, (b) => pod[thread] softmax(b))
+  // each result sums to 1: print the total, rounded so tiny f32 differences don't show
+  let total = fold(jobs, 0.0, (acc, j) => acc + float(reduce(await j, (a, b) => a + b)))
+  show("4 batches of", n, "scores; probabilities sum to", int(total * 100 + 0.5) / 100)
+}

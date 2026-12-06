@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -46,6 +46,54 @@ pub struct Runtime {
     /// Functions, lambdas and structs by number, to rebuild values that
     /// come back from isolated pods.
     defs: Mutex<Arc<Defs>>,
+    /// `flock bench`: run every pod call one way, and time it.
+    bench: OnceLock<Bench>,
+}
+
+/// How `flock bench` runs every `pod[...]` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchMode {
+    /// As written (just timed).
+    AsWritten,
+    /// As a plain call, on the caller's thread.
+    Inline,
+    /// As this kind of pod (falling back to the call's own kind when the
+    /// function can't run that way).
+    Pod(PodKind),
+}
+
+/// Times per function for `flock bench`.
+pub struct Bench {
+    pub mode: BenchMode,
+    /// Why some functions can't run on the GPU, by name.
+    pub gpu_reasons: HashMap<String, String>,
+    /// By function name: (calls, total time, reason it ran its own way).
+    pub stats: Mutex<std::collections::BTreeMap<String, BenchStat>>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct BenchStat {
+    pub calls: u64,
+    pub time: std::time::Duration,
+    /// Set when the function couldn't run the bench's way.
+    pub fallback: Option<String>,
+}
+
+impl Bench {
+    fn record(&self, what: &str, calls: u64, time: std::time::Duration) {
+        let mut s = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        let e = s.entry(what.to_string()).or_default();
+        e.calls += calls;
+        e.time += time;
+    }
+
+    fn fallback(&self, what: &str, why: String) {
+        let mut s = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        s.entry(what.to_string())
+            .or_default()
+            .fallback
+            .get_or_insert(why);
+    }
 }
 
 impl Runtime {
@@ -58,7 +106,17 @@ impl Runtime {
             start: Instant::now(),
             program: Mutex::new((false, Vec::new())),
             defs: Mutex::new(Arc::new(Defs::default())),
+            bench: OnceLock::new(),
         })
+    }
+
+    /// Turn on `flock bench` mode (before running anything).
+    pub fn enable_bench(&self, bench: Bench) {
+        let _ = self.bench.set(bench);
+    }
+
+    pub fn bench(&self) -> Option<&Bench> {
+        self.bench.get()
     }
 
     /// Record a checked source (and its definitions) so isolated pods can
@@ -749,6 +807,45 @@ impl Interpreter {
             Value::Builtin(b) => b.to_string(),
             _ => "?".to_string(),
         };
+        // `flock bench`: run this call the bench's way when the function can.
+        let mut kind = kind;
+        if let Some(b) = self.rt.bench() {
+            match b.mode {
+                BenchMode::AsWritten => {}
+                BenchMode::Inline => {
+                    return self.run_inline(id, kind, f, args, &waits, &what, span)
+                }
+                BenchMode::Pod(PodKind::Gpu) => match &f {
+                    Value::Func(c)
+                        if self.gpu_fns.contains_key(&c.def.global) && c.captured.is_empty() =>
+                    {
+                        kind = PodKind::Gpu
+                    }
+                    _ => b.fallback(
+                        &what,
+                        b.gpu_reasons.get(&what).cloned().unwrap_or_else(|| {
+                            "it isn't a named function that can run on the GPU".into()
+                        }),
+                    ),
+                },
+                BenchMode::Pod(PodKind::Isolated) => {
+                    // Future arguments are sent once they're ready.
+                    let now: Vec<Value> = args
+                        .iter()
+                        .zip(&waits)
+                        .filter(|(_, w)| !**w)
+                        .map(|(v, _)| v.clone())
+                        .collect();
+                    let sendable = crate::wire::encode_values(&now, false)
+                        .and_then(|_| crate::wire::encode_values(std::slice::from_ref(&f), false));
+                    match sendable {
+                        Ok(_) => kind = PodKind::Isolated,
+                        Err(m) => b.fallback(&what, m),
+                    }
+                }
+                BenchMode::Pod(k) => kind = k,
+            }
+        }
         let cell = Arc::new(FutureCell::new(id, kind, span, what.clone()));
         let mut worker = Interpreter {
             rt: self.rt.clone(),
@@ -814,6 +911,7 @@ impl Interpreter {
         } else {
             None
         };
+        let what_for_bench = what.clone();
         let handle = std::thread::Builder::new()
             .name(format!("flock-pod-{id}"))
             .stack_size(POD_STACK_SIZE)
@@ -870,6 +968,9 @@ impl Interpreter {
                 let r = r.unwrap_or_else(|_| {
                     Err(FlockError::runtime("internal error: the pod crashed", span))
                 });
+                if let Some(b) = worker.rt.bench() {
+                    b.record(&what_for_bench, 1, start.elapsed());
+                }
                 worker.rt.trace(|| {
                     let how = if r.is_ok() { "finished" } else { "failed" };
                     format!(
@@ -887,9 +988,57 @@ impl Interpreter {
         Ok(Value::Future(cell))
     }
 
+    /// `flock bench` inline mode: run a pod call as a plain call, now.
+    fn run_inline(
+        &mut self,
+        id: u64,
+        kind: PodKind,
+        f: Value,
+        args: Vec<Value>,
+        waits: &[bool],
+        what: &str,
+        span: Span,
+    ) -> R<Value> {
+        let cell = Arc::new(FutureCell::new(id, kind, span, what.to_string()));
+        let start = Instant::now();
+        let mut values = Vec::with_capacity(args.len());
+        let mut failed = None;
+        for (v, wait) in args.into_iter().zip(waits) {
+            match v {
+                Value::Future(c) if *wait => match c.wait() {
+                    Ok(v) => values.push(v),
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                },
+                v => values.push(v),
+            }
+        }
+        let r = match failed {
+            Some(e) => Err(e),
+            None => match self.call_value(f, values, span) {
+                Ok(v) => Ok(v),
+                Err(Ctrl::Err(e)) => Err(*e),
+                Err(c) => Err(self.top_level(c)),
+            },
+        };
+        if let Some(b) = self.rt.bench() {
+            b.record(what, 1, start.elapsed());
+        }
+        cell.complete_if_empty(r);
+        Ok(Value::Future(cell))
+    }
+
     fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
         let start = Instant::now();
         let r = cell.wait();
+        // `flock bench`: time spent waiting for a GPU result is GPU time.
+        if cell.kind == PodKind::Gpu {
+            if let Some(b) = self.rt.bench() {
+                b.record(&cell.what, 0, start.elapsed());
+            }
+        }
         self.rt.forget(cell.id);
         let me = self.thread_id;
         self.rt.trace(|| {

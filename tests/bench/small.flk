@@ -1,0 +1,16 @@
+// Used by the `flock bench` tests: one GPU-able function, one that isn't.
+fn scale(xs: [f32], k: f32) -> [f32] { return map(xs, (x) => x * k) }
+
+fn count(n: int) -> int {
+  var c = 0
+  for i in 0..n { c = c + 1 }
+  return c
+}
+
+fn main() {
+  let xs: [f32] = [1, 2, 3]
+  let a = pod[thread] scale(xs, 2.0)
+  let b = pod[gpu] scale(xs, 3.0)
+  let c = pod[thread] count(1000)
+  show(await a, await b, await c)
+}
