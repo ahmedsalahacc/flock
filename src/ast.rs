@@ -1,4 +1,7 @@
 //! The syntax tree produced by the parser.
+//!
+//! The checker (`check.rs`) fills in the `res`, `slot`, `index` and
+//! `frame_size` fields, so the interpreter never looks names up by string.
 
 use std::rc::Rc;
 
@@ -49,18 +52,36 @@ pub enum LogicOp {
     Or,
 }
 
-/// A written type annotation such as `int` or `[float]`.
-/// Parsed now, checked from Phase 2.
+/// A written type: `int`, `[float]`, `fn(int, int) -> bool`, `Point`.
 #[derive(Debug, Clone)]
-pub struct TypeAnn {
-    pub text: String,
+pub enum TypeExprKind {
+    Named(String),
+    Array(Box<TypeExpr>),
+    Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
     pub span: Span,
+}
+
+/// Where a variable lives at run time. Filled in by the checker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Res {
+    Unresolved,
+    /// Slot in the current call's frame.
+    Local(u32),
+    /// Slot in the global table (functions and top-level `let` constants).
+    Global(u32),
+    /// A built-in function.
+    Builtin(&'static str),
 }
 
 #[derive(Debug, Clone)]
 pub struct Param {
     pub name: String,
-    pub ty: Option<TypeAnn>,
+    pub ty: Option<TypeExpr>,
     pub span: Span,
 }
 
@@ -69,8 +90,28 @@ pub struct Param {
 pub struct FnDef {
     pub name: Option<String>,
     pub params: Vec<Param>,
-    pub ret: Option<TypeAnn>,
+    pub ret: Option<TypeExpr>,
     pub body: Block,
+    pub span: Span,
+    /// Number of local slots a call needs (params come first). Set by the checker.
+    pub frame_size: u32,
+    /// For lambdas: (slot in the creating frame, slot in the lambda's frame).
+    pub captures: Vec<(u32, u32)>,
+    /// For named functions: the global slot that holds the function value.
+    pub global: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<FieldDef>,
     pub span: Span,
 }
 
@@ -86,7 +127,10 @@ pub enum ExprKind {
     Float(f64),
     Bool(bool),
     Str(Rc<str>),
-    Var(String),
+    Var {
+        name: String,
+        res: Res,
+    },
     Array(Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -102,6 +146,19 @@ pub enum ExprKind {
         target: Box<Expr>,
         index: Box<Expr>,
     },
+    /// `p.x`. `index` is the field's position, set by the checker.
+    Field {
+        target: Box<Expr>,
+        name: String,
+        index: u32,
+    },
+    /// `Point { x: 1.0, y: 2.0 }`. The checker sorts `fields` into
+    /// declaration order and sets `layout`.
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr, Span)>,
+        layout: Option<Rc<StructLayout>>,
+    },
     Lambda(Rc<FnDef>),
     If {
         cond: Box<Expr>,
@@ -110,6 +167,15 @@ pub enum ExprKind {
         otherwise: Option<Box<Expr>>,
     },
     Block(Block),
+    /// int -> float conversion inserted by the checker (e.g. `let x: float = 1`).
+    ToFloat(Box<Expr>),
+}
+
+/// Field names of a struct, shared by all its values at run time.
+#[derive(Debug)]
+pub struct StructLayout {
+    pub name: String,
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,18 +188,23 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum StmtKind {
     /// `let x = ...` (mutable = false) or `var x = ...` (mutable = true).
+    /// `target` is where the value is stored (set by the checker);
+    /// `Unresolved` for `let _ = ...`, which discards the value.
     Let {
         name: String,
         mutable: bool,
-        ty: Option<TypeAnn>,
+        ty: Option<TypeExpr>,
         value: Expr,
+        target: Res,
     },
-    /// `x = ...` or `xs[i] = ...`. `target` is a `Var` or an `Index` chain.
+    /// `x = ...`, `xs[i] = ...`, `p.x = ...`. `target` is a `Var`,
+    /// `Index` or `Field` chain ending in a `Var`.
     Assign {
         target: Expr,
         value: Expr,
     },
     Fn(Rc<FnDef>),
+    Struct(StructDef),
     Return(Option<Expr>),
     Break,
     Continue,
@@ -145,6 +216,8 @@ pub enum StmtKind {
         var: String,
         iter: Expr,
         body: Block,
+        /// Slot of the loop variable (set by the checker).
+        slot: u32,
     },
     Expr(Expr),
 }

@@ -1,0 +1,3 @@
+struct Point { x: float, y: float }
+let p = Point { x: 1.0, y: 2.0 }
+show(p.z)

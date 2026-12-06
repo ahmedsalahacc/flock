@@ -1,0 +1,5 @@
+error[check]: parameter `x` of `double` needs a type, e.g. `x: int`
+ --> tests/programs/err_param_type.flk:1:11
+  |
+1 | fn double(x) {
+  |           ^

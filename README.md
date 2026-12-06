@@ -4,16 +4,16 @@ A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
-**Current status: Phase 1** — the core sequential language.
+**Current status: Phase 2** — static types, structs, `flock check`.
 
 ## Build and try it
 
 ```powershell
-cargo test                                      # unit + golden tests
-cargo run -- run examples/phase1/fib.flk        # fib(25) = 75025
-cargo run -- run examples/phase1/arrays.flk     # map / filter / reduce / sorting
-cargo run -- run examples/phase1/snapshots.flk  # values, not variables
-cargo run -- run examples/phase1/bad.flk        # a clear scoping error
+cargo test                                        # unit + golden tests
+cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
+cargo run -- run examples/phase2/structs.flk      # structs are values
+cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
+cargo run -- check examples/phase2/unused.flk     # an ignored push() result
 cargo run -- repl
 ```
 
@@ -21,99 +21,76 @@ Install `flock` on your PATH so you can drop `cargo run --`:
 
 ```powershell
 cargo install --path .
-flock run examples/phase1/fizzbuzz.flk
+flock check examples/phase2/ok.flk
+flock run examples/phase2/fib.flk
 ```
 
 Syntax highlighting for `.flk` files: see [vscode-flock/README.md](vscode-flock/README.md).
 
-## The language so far
+## A quick tour
 
 ```
-// Values
-42   3.14   1_000_000   true   "text\n"   [1, 2, 3]   0..10
-
-// Bindings: `let` is immutable, `var` is mutable
-let name = "Flock"
-var count = 0
-count = count + 1
-
-// Functions (top level only). Annotations are optional for now; checked from Phase 2.
-fn add(a: int, b: int) -> int {
-  return a + b             // functions return values only with `return`
-}
-fn sign(x) {
-  if x < 0 { return -1 }
-  return 1
+struct Item {
+  name: str,
+  price: float,
+  qty: int
 }
 
-// Lambdas return their last expression automatically and capture a snapshot of the values around them
-let double = (x) => x * 2
-let shout = (s) => {
-  let loud = s + "!"
-  loud
+// Parameters need types; the return type follows `->`.
+// Functions return values only with `return`.
+fn total(items: [Item]) -> float {
+  return fold(items, 0.0, (acc, it) => acc + it.price * it.qty)
 }
 
-// Control flow. `if` is an expression; conditions must be bool (no truthiness).
-let size = if count > 5 { "big" } else { "small" }
-while count < 10 { count = count + 1 }
-for i in 0..5 { show(i) }          // ranges exclude the end
-for x in [1, 2, 3] { show(x) }
-for ch in "hey" { show(ch) }       // also: break, continue
+fn main() {
+  let cart = [                                   // types are inferred: [Item]
+    Item { name: "coffee", price: 4.5, qty: 2 },
+    Item { name: "bagel", price: 2.25, qty: 3 },
+  ]
+  var count = 0                                  // `var` is mutable, `let` isn't
+  for it in cart { count = count + it.qty }
 
-// Operators
-+ - * / %        // `/` always gives a float; int overflow is an error
-== != < <= > >=  // comparisons don't chain
-and or not       // short-circuit
-"a" + "b"        // string join;  [1] + [2] joins arrays
-xs[i]            // indexing; xs[i] = v on a `var` array
-
-// main() is called automatically after the top-level code, if it exists
-fn main() { show("hello") }
+  let label = if count > 3 { "big order" } else { "small order" }   // `if` is an expression
+  show(label, total(cart))                       // big order 15.75
+  show(map(cart, (it) => it.name))               // lambdas infer their types: ["coffee", "bagel"]
+}
 ```
 
-### Built-in functions
+What the checker guarantees before anything runs:
 
-| Function | What it does |
-|---|---|
-| `show(a, b, ...)` | Print values separated by spaces |
-| `len(x)` | Length of an array, string or range |
-| `map(xs, f)` / `filter(xs, f)` | New array; `xs` can be an array, range or string |
-| `reduce(xs, f)` | Combine elements: `reduce(xs, (a, b) => a + b)`, `reduce(xs, max)` |
-| `fold(xs, start, f)` | Like `reduce` with a starting value (works on empty arrays) |
-| `push(xs, v)` | New array with `v` added (the original is unchanged) |
-| `str(x)` `int(x)` `float(x)` | Conversions (`int` truncates; strings are parsed) |
-| `abs` `sqrt` `exp` `pow(a, b)` `min(a, b)` `max(a, b)` | Math |
-| `type_of(x)` | `"int"`, `"float"`, `"bool"`, `"str"`, `"array"`, `"range"`, `"function"` |
+- **Types match**: `area(3, "4")` → `expected int, found str`. Ints become floats where a float is expected; nothing else converts silently.
+- **Scoping rules hold**: `let` can't be reassigned, functions can't see top-level `var`s, lambdas capture *values* (a snapshot), never variables.
+- **No silently ignored values**: `push(xs, 1)` on its own line, or a line that starts with `- 3`, is an error.
+- **Functions return on every path** and never end on a forgotten value.
 
-### Scoping rules (why functions are pure from the outside)
+These are the rules `pod[...]` calls will rely on: a pod always gets a snapshot, so moving a call to a thread, a process or the GPU can't change its result.
 
-1. Parameters and `let` bindings can't be reassigned. `var` can.
-2. A `fn` sees its parameters and locals, other `fn`s, and top-level **`let`** constants.
-   It can't see top-level `var`s — pass them as arguments.
-3. A lambda captures a **snapshot** of the variables around it. Changing the variable later
-   doesn't change the lambda, and the lambda can't assign to them.
-4. Values behave as copies: `var b = a; b[0] = 9` leaves `a` unchanged
-   (copy-on-write, so it's cheap until you mutate).
+## Speed
 
-These are the same rules pods will use: a `pod[...]` call always gets a snapshot.
+Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
+On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×, about the same as CPython).
+Deep recursion is still ~3× slower than CPython; a bytecode VM and native compilation are planned (ROADMAP Phase 8).
 
 ## Layout
 
 ```
 src/
-  main.rs      CLI: run, repl, --version
-  lib.rs       run_source(): lex -> parse -> interpret
+  main.rs      CLI: run, check, repl, --version
+  lib.rs       Session: lex -> parse -> check -> interpret
   lexer.rs     source -> tokens
   parser.rs    tokens -> AST (recursive descent + Pratt precedence)
-  ast.rs       syntax tree types
-  value.rs     runtime values (copy-on-write arrays and strings)
+  ast.rs       syntax tree types (the checker fills in slots and field indexes)
+  types.rs     types and unification (inference with constraints)
+  check.rs     type checker, scoping rules, unused values, slot resolution
+  value.rs     runtime values (copy-on-write arrays, strings and structs)
   interp.rs    tree-walking interpreter (= standalone, same-thread execution)
   error.rs     errors with file:line:col and a caret snippet
 tests/
-  golden.rs    runs every tests/programs/*.flk and compares output
+  golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
-examples/phase0/  examples/phase1/
-vscode-flock/  VS Code syntax highlighting
+examples/phase0/  examples/phase1/  examples/phase2/
+docs/LANGUAGE.md  the language reference
+vscode-flock/     VS Code syntax highlighting
 ```
 
 ### Adding a golden test

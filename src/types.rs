@@ -1,0 +1,255 @@
+//! Types and unification (Hindley–Milner style, without generics in user code).
+//!
+//! Lambdas can leave parameter types out; they are inferred from how the
+//! lambda is used. A type variable can carry a constraint such as "must be
+//! a number" (e.g. the parameters of `(a, b) => a * b`).
+
+use std::rc::Rc;
+
+use crate::ast::StructLayout;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ty {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Unit,
+    Range,
+    Array(Box<Ty>),
+    Fn(Vec<Ty>, Box<Ty>),
+    Struct(u32),
+    /// An unknown type, to be inferred.
+    Var(u32),
+}
+
+// Kind bits, used to constrain type variables.
+pub const K_INT: u8 = 1;
+pub const K_FLOAT: u8 = 2;
+pub const K_STR: u8 = 4;
+pub const K_ARRAY: u8 = 8;
+pub const K_OTHER: u8 = 16;
+pub const K_ANY: u8 = 31;
+pub const K_NUM: u8 = K_INT | K_FLOAT;
+/// Types `<` works on.
+pub const K_ORD: u8 = K_NUM | K_STR;
+/// Types `+` works on.
+pub const K_ADD: u8 = K_NUM | K_STR | K_ARRAY;
+
+fn kind_of(t: &Ty) -> u8 {
+    match t {
+        Ty::Int => K_INT,
+        Ty::Float => K_FLOAT,
+        Ty::Str => K_STR,
+        Ty::Array(_) => K_ARRAY,
+        _ => K_OTHER,
+    }
+}
+
+fn describe_kinds(k: u8) -> &'static str {
+    match k {
+        K_NUM => "a number",
+        K_ORD => "a number or a string",
+        K_ADD => "a number, string or array",
+        _ => "a different type",
+    }
+}
+
+/// Two types that can't be made equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch;
+
+#[derive(Debug, Clone)]
+struct VarSlot {
+    bound: Option<Ty>,
+    allowed: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructInfo {
+    pub name: String,
+    pub fields: Vec<(String, Ty)>,
+    pub layout: Rc<StructLayout>,
+}
+
+/// All type variables and struct definitions of a program.
+#[derive(Debug, Clone, Default)]
+pub struct TypeTable {
+    vars: Vec<VarSlot>,
+    pub structs: Vec<StructInfo>,
+}
+
+impl TypeTable {
+    pub fn fresh(&mut self) -> Ty {
+        self.fresh_with(K_ANY)
+    }
+
+    pub fn fresh_with(&mut self, allowed: u8) -> Ty {
+        self.vars.push(VarSlot {
+            bound: None,
+            allowed,
+        });
+        Ty::Var(self.vars.len() as u32 - 1)
+    }
+
+    /// Follow variable bindings until reaching a concrete type or an unbound variable.
+    pub fn resolve(&self, t: &Ty) -> Ty {
+        let mut t = t.clone();
+        while let Ty::Var(v) = t {
+            match &self.vars[v as usize].bound {
+                Some(b) => t = b.clone(),
+                None => break,
+            }
+        }
+        t
+    }
+
+    /// Fully substitute every bound variable.
+    pub fn zonk(&self, t: &Ty) -> Ty {
+        match self.resolve(t) {
+            Ty::Array(e) => Ty::Array(Box::new(self.zonk(&e))),
+            Ty::Fn(ps, r) => Ty::Fn(
+                ps.iter().map(|p| self.zonk(p)).collect(),
+                Box::new(self.zonk(&r)),
+            ),
+            other => other,
+        }
+    }
+
+    fn occurs(&self, v: u32, t: &Ty) -> bool {
+        match self.resolve(t) {
+            Ty::Var(w) => v == w,
+            Ty::Array(e) => self.occurs(v, &e),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            _ => false,
+        }
+    }
+
+    /// Restrict what an unknown type may become. Fails if a known type
+    /// isn't allowed.
+    pub fn restrict(&mut self, t: &Ty, allowed: u8) -> Result<(), String> {
+        match self.resolve(t) {
+            Ty::Var(v) => {
+                let a = self.vars[v as usize].allowed & allowed;
+                if a == 0 {
+                    return Err(format!("expected {}", describe_kinds(allowed)));
+                }
+                self.vars[v as usize].allowed = a;
+                Ok(())
+            }
+            other => {
+                if kind_of(&other) & allowed != 0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {}, found {}",
+                        describe_kinds(allowed),
+                        self.show(&other)
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Make two types equal, binding variables as needed.
+    pub fn unify(&mut self, a: &Ty, b: &Ty) -> Result<(), Mismatch> {
+        let a = self.resolve(a);
+        let b = self.resolve(b);
+        match (&a, &b) {
+            (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
+            (Ty::Var(x), Ty::Var(y)) => {
+                let allowed = self.vars[*x as usize].allowed & self.vars[*y as usize].allowed;
+                if allowed == 0 {
+                    return Err(Mismatch);
+                }
+                self.vars[*y as usize].allowed = allowed;
+                self.vars[*x as usize].bound = Some(b.clone());
+                Ok(())
+            }
+            (Ty::Var(x), t) | (t, Ty::Var(x)) => {
+                if self.occurs(*x, t) || self.vars[*x as usize].allowed & kind_of(t) == 0 {
+                    return Err(Mismatch);
+                }
+                self.vars[*x as usize].bound = Some(t.clone());
+                Ok(())
+            }
+            (Ty::Array(x), Ty::Array(y)) => self.unify(x, y),
+            (Ty::Fn(ps, r), Ty::Fn(qs, s)) => {
+                if ps.len() != qs.len() {
+                    return Err(Mismatch);
+                }
+                for (p, q) in ps.iter().zip(qs.iter()) {
+                    self.unify(p, q)?;
+                }
+                self.unify(r, s)
+            }
+            (x, y) if x == y => Ok(()),
+            _ => Err(Mismatch),
+        }
+    }
+
+    pub fn is_unit(&self, t: &Ty) -> bool {
+        self.resolve(t) == Ty::Unit
+    }
+
+    /// Human-readable type, e.g. `[int]`, `fn(int) -> bool`, `Point`, `_` (unknown).
+    pub fn show(&self, t: &Ty) -> String {
+        match self.zonk(t) {
+            Ty::Int => "int".into(),
+            Ty::Float => "float".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Str => "str".into(),
+            Ty::Unit => "()".into(),
+            Ty::Range => "range".into(),
+            Ty::Array(e) => format!("[{}]", self.show(&e)),
+            Ty::Fn(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|p| self.show(p)).collect();
+                if self.is_unit(&r) {
+                    format!("fn({})", ps.join(", "))
+                } else {
+                    format!("fn({}) -> {}", ps.join(", "), self.show(&r))
+                }
+            }
+            Ty::Struct(id) => self.structs[id as usize].name.clone(),
+            Ty::Var(_) => "_".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unify_basics() {
+        let mut t = TypeTable::default();
+        let a = t.fresh();
+        assert!(t.unify(&a, &Ty::Int).is_ok());
+        assert_eq!(t.resolve(&a), Ty::Int);
+        assert!(t.unify(&a, &Ty::Str).is_err());
+
+        let b = t.fresh();
+        let arr = Ty::Array(Box::new(b.clone()));
+        assert!(t.unify(&arr, &Ty::Array(Box::new(Ty::Float))).is_ok());
+        assert_eq!(t.show(&arr), "[float]");
+    }
+
+    #[test]
+    fn constraints() {
+        let mut t = TypeTable::default();
+        let n = t.fresh_with(K_NUM);
+        assert!(t.unify(&n, &Ty::Str).is_err());
+        assert!(t.unify(&n, &Ty::Float).is_ok());
+        let m = t.fresh_with(K_ORD);
+        let k = t.fresh_with(K_ADD);
+        assert!(t.unify(&m, &k).is_ok());
+        assert!(t.unify(&m, &Ty::Array(Box::new(Ty::Int))).is_err());
+    }
+
+    #[test]
+    fn occurs_check() {
+        let mut t = TypeTable::default();
+        let a = t.fresh();
+        assert!(t.unify(&a, &Ty::Array(Box::new(a.clone()))).is_err());
+    }
+}

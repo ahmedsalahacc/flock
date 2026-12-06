@@ -1,0 +1,32 @@
+struct Point {
+  x: float,
+  y: float
+}
+struct Line { from: Point, to: Point, label: str }
+
+fn length(l: Line) -> float {
+  let dx = l.to.x - l.from.x
+  let dy = l.to.y - l.from.y
+  return sqrt(dx * dx + dy * dy)
+}
+
+let a = Point { x: 0.0, y: 0.0 }
+let b = Point { y: 4, x: 3 }            // any field order; ints become floats
+let line = Line { from: a, to: b, label: "diagonal" }
+show(b, b.x, line.label, length(line))
+show(type_of(b), a == Point { x: 0.0, y: 0.0 }, a == b)
+
+var p = a
+p.x = 10.0                              // copy-on-write: `a` is unchanged
+show(a, p)
+
+var l2 = line
+l2.to.y = 0.0
+show(l2.to, line.to)
+
+let pts = [Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 5.0 }]
+show(map(pts, (q) => q.x + q.y))
+show(fold(pts, 0.0, (acc, q) => acc + q.y))
+
+struct Empty {}
+show(Empty {})

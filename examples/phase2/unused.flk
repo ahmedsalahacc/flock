@@ -1,0 +1,7 @@
+// Two classic bugs the checker catches: a broken line continuation,
+// and ignoring the new array that `push` returns.
+var scores = [90, 85]
+push(scores, 70)              // error: the result of `push` is unused
+
+let total = 100
+            - 15              // (this one would be reported next)

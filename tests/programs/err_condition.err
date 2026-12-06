@@ -1,4 +1,4 @@
-error[runtime]: `if` condition must be a bool, found int
+error[check]: an `if` condition must be a bool, found int (Flock has no truthiness: compare explicitly, e.g. `x != 0`)
  --> tests/programs/err_condition.flk:1:4
   |
 1 | if 1 { show("no truthiness") }

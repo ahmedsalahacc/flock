@@ -1,0 +1,9 @@
+// Time this and compare with examples/phase1/fib.flk on the same machine.
+fn fib(n: int) -> int {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+  show("fib(30) =", fib(30))
+}

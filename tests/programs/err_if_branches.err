@@ -1,0 +1,5 @@
+error[check]: the branches of this `if` have different types: str and int
+ --> tests/programs/err_if_branches.flk:2:13
+  |
+2 | let label = if n > 2 { "big" } else { 0 }
+  |             ^^

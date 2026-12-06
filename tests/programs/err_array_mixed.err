@@ -1,0 +1,5 @@
+error[check]: all elements of an array must have the same type: expected int, found str
+ --> tests/programs/err_array_mixed.flk:1:14
+  |
+1 | let xs = [1, "two", 3]
+  |              ^^^^^

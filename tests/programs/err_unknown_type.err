@@ -1,0 +1,5 @@
+error[check]: unknown type `string` (did you mean `str`?)
+ --> tests/programs/err_unknown_type.flk:1:16
+  |
+1 | fn greet(name: string) -> string { return "hi " + name }
+  |                ^^^^^^

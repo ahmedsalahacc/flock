@@ -1,0 +1,5 @@
+error[check]: `sign` must return an int on every path (add a `return` at the end)
+ --> tests/programs/err_return_paths.flk:1:1
+  |
+1 | fn sign(x: int) -> int {
+  | ^^

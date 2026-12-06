@@ -1,17 +1,20 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 1)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 2)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
 - [Comments and lines](#comments-and-lines)
-- [Values and types](#values-and-types)
+- [Types](#types)
 - [Variables: `let` and `var`](#variables-let-and-var)
 - [Operators](#operators)
 - [Blocks and `if`](#blocks-and-if)
 - [Loops](#loops)
 - [Functions](#functions)
 - [Lambdas](#lambdas)
+- [Structs](#structs)
+- [Type inference and conversions](#type-inference-and-conversions)
+- [Unused values](#unused-values)
 - [Scoping rules](#scoping-rules)
 - [Arrays, strings and ranges](#arrays-strings-and-ranges)
 - [Built-in functions](#built-in-functions)
@@ -25,21 +28,24 @@ This describes **everything Flock supports today (Phase 1)**. Features planned f
 ## Running Flock
 
 ```
-flock run <file.flk>    Run a program
-flock repl              Interactive session
-flock --version         Print the version
-flock help              Show help
+flock run <file.flk>      Check, then run a program
+flock check <file.flk>    Check a program for errors without running it
+flock repl                Interactive session
+flock --version           Print the version
+flock help                Show help
 ```
 
 Source files use the `.flk` extension and UTF-8 text. (Without `cargo install --path .`, use `cargo run -- run file.flk`.)
+
+**Every program is checked before it runs.** If the checker finds a type error, a scoping mistake or an unused value, it reports it and **nothing runs**, not even the lines before the error.
 
 ---
 
 ## Program structure
 
-A program is a list of statements run **top to bottom**. Functions (`fn`) can be declared anywhere at the top level and called before their definition (they are *hoisted*).
+A program is a list of statements run **top to bottom**. Functions (`fn`) and structs (`struct`) can be declared anywhere at the top level and used before their definition.
 
-If the program defines `fn main()`, it is called **automatically after** all top-level statements have run. `main` must take no parameters.
+If the program defines `fn main()`, the runtime calls it **automatically after** all top-level statements have run. `main` must take no parameters.
 
 ```
 show("top-level code runs first")
@@ -64,34 +70,35 @@ let total = 1 +       // an operator at the end of a line
             2 +       // continues the expression
             3
 
-let xs = [            // newlines are allowed inside ( ), [ ] after commas
+let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
   1,
   2,
 ]                     // trailing commas are fine
 ```
 
 - A statement ends at a **newline** or `;`.
-- There are no block comments yet.
-- Windows (`\r\n`) line endings are fine.
+- To split a long expression, **end the line with the operator**. A line that *starts* with an operator begins a new statement, which the checker then reports as an [unused value](#unused-values).
+- There are no block comments yet. Windows (`\r\n`) line endings are fine.
 
 ---
 
-## Values and types
+## Types
 
-| Type | Examples | Notes |
-|---|---|---|
-| `int` | `42`, `-7`, `1_000_000` | 64-bit signed. `_` separators allowed. Overflow is an **error**, never a silent wrap. |
-| `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.` (`.5` and `5.` are not valid). No `1e9` notation yet. Shown with a decimal: `3.0`. |
-| `bool` | `true`, `false` | Lowercase only. |
-| `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Strings can't span lines. Immutable. |
-| array | `[1, 2, 3]`, `[]`, `[1, "a", true]` | Ordered list; elements can be of any (mixed) type for now. |
-| range | `0..10` | Integers from start up to **but not including** end. Lazy: `0..1_000_000_000` costs nothing. |
-| function | `add`, `(x) => x + 1`, `show` | Functions are values: store them, pass them, return them. |
-| unit | `()` | "No value". Returned by `show`, loops, an `if` with no `else` that didn't run, etc. Can't be written directly. |
+| Type | Written | Examples | Notes |
+|---|---|---|---|
+| integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
+| float | `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.`. No `1e9` notation yet. Shown with a decimal: `3.0`. |
+| boolean | `bool` | `true`, `false` | Lowercase only. |
+| string | `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Immutable. |
+| array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
+| range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
+| function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
+| struct | its name | `Point` | See [Structs](#structs). |
+| unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
 
-`type_of(x)` returns the type name as a string: `"int"`, `"float"`, `"bool"`, `"str"`, `"array"`, `"range"`, `"function"`, `"unit"`.
+`type_of(x)` returns the type name as a string at run time: `"int"`, `"float"`, `"bool"`, `"str"`, `"array"`, `"range"`, `"function"`, or the struct's name.
 
-**Values behave as copies.** Assigning or passing an array never lets two places change the same data:
+**Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
 ```
 var a = [1, 2, 3]
@@ -107,15 +114,17 @@ Internally this is copy-on-write, so copying is free until something is modified
 ## Variables: `let` and `var`
 
 ```
-let name = "Flock"         // immutable
-var count = 0              // mutable
+let name = "Flock"         // immutable; type inferred as str
+var count = 0              // mutable; type inferred as int
 count = count + 1          // only `var` can be reassigned
+count = "ten"              // error: expected int, found str
 
-let ratio: float = 0.5     // optional type annotation (checked from Phase 2)
+let ratio: float = 1       // with a type annotation (1 becomes 1.0)
+let _ = expensive()        // `_` discards a value on purpose
 ```
 
-- `let` bindings can't be reassigned: `name = "x"` is an error.
-- **Shadowing** is allowed: declaring the same name again creates a new binding.
+- `let` bindings can't be reassigned. A variable's **type never changes**.
+- **Shadowing** is allowed: declaring the same name again creates a new binding, which may have a different type.
   ```
   let x = 5
   let x = "five"     // new binding; the old one is hidden
@@ -139,7 +148,7 @@ From **loosest** to **tightest** binding:
 | 6 | `+` `-` | Add, subtract, join |
 | 7 | `*` `/` `%` | Multiply, divide, remainder |
 | 8 | `-` | Negation (prefix) |
-| 9 | `f(x)` `xs[i]` | Call, index |
+| 9 | `f(x)` `xs[i]` `p.x` | Call, index, field |
 
 Use parentheses to override: `(1 + 2) * 3`.
 
@@ -150,10 +159,9 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `7 + 2`, `7 - 2`, `7 * 2` | `9`, `5`, `14` | int with int stays int |
 | `10 / 4`, `9 / 3` | `2.5`, `3.0` | **`/` always gives a float** |
 | `7 % 3`, `-7 % 3` | `1`, `-1` | remainder takes the sign of the left side |
-| `7.5 % 2` | `1.5` | `%` also works on floats |
 | `2 * 1.5` | `3.0` | mixing int and float gives a float |
-| `1 / 0`, `1.0 / 0.0`, `5 % 0` | error | division by zero is always an error |
-| `9223372036854775807 + 1` | error | integer overflow is an error |
+| `1 / 0`, `5 % 0` | runtime error | division by zero is always an error |
+| `9223372036854775807 + 1` | runtime error | integer overflow is an error |
 
 To get whole-number division, use `int(a / b)`.
 
@@ -162,29 +170,27 @@ To get whole-number division, use `int(a / b)`.
 ```
 "ab" + "cd"        // "abcd"
 [1, 2] + [3]       // [1, 2, 3]
-"n = " + str(5)    // "n = 5"; "n = " + 5 is an error, convert with str()
+"n = " + str(5)    // "n = 5";  "n = " + 5 is a check error: convert with str()
 ```
 
 ### Comparison
 
-- `==` and `!=` work on **any** two values and compare deeply: `[1, [2]] == [1, [2]]` is `true`. `1 == 1.0` is `true`. Values of different types are simply not equal (`1 == "1"` is `false`).
+- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
 
 ### Logic
 
 - `and`, `or`, `not` (there is no `&&`, `||` or `!`).
-- Operands must be `bool`. **There is no "truthiness"**: `if 1 { }` and `not 0` are errors.
-- `and` / `or` short-circuit: the right side isn't evaluated if the left side decides the result.
+- Operands must be `bool`. **There is no "truthiness"**: `if 1 { }` and `if xs { }` are check errors; write `x != 0` or `len(xs) > 0`.
 
 ---
 
 ## Blocks and `if`
 
-A block `{ ... }` is a list of statements. **Its value is the value of its last statement**, if that statement is an expression; otherwise the block's value is `()`.
-(This applies to `if` branches, bare blocks and lambda bodies. A `fn` body is the exception: functions return values only with `return`.)
+A block `{ ... }` is a list of statements. **Its value is the value of its last statement**, if that statement is an expression; otherwise the block's value is `()`. This applies to `if` branches, bare blocks and lambda bodies. A `fn` body is the exception: functions return values only with `return`.
 
-`if` is an **expression**, so it produces a value:
+`if` is an **expression**:
 
 ```
 let size = if n > 100 { "big" } else { "small" }
@@ -196,19 +202,16 @@ else { "C" }
 if ready { show("go") }            // used as a statement
 ```
 
-- The condition must be a `bool`.
-- Braces are required; there are no parentheses around the condition.
-- An `if` without `else` produces `()` when the condition is false.
-
-A bare block can also be used as an expression to group work:
-
-```
-let area = {
-  let w = 3
-  let h = 4
-  w * h          // 12
-}
-```
+- The condition must be a `bool`. Braces are required; no parentheses around the condition.
+- When the `if` is used as a value, **both branches must have the same type**, and it needs an `else`.
+- A bare block can also be an expression:
+  ```
+  let area = {
+    let w = 3
+    let h = 4
+    w * h          // 12
+  }
+  ```
 
 ---
 
@@ -227,10 +230,7 @@ for ch in "héllo" { show(ch) }       // each character
 - `for` works over ranges, arrays and strings.
 - The loop variable is a fresh immutable binding on each iteration.
 - `for` loops over a **snapshot**: changing the array inside the loop doesn't change what the loop visits.
-- `break` exits the innermost loop; `continue` skips to its next iteration.
-- Loops produce `()`.
-
-There is no C-style `for (i = 0; ...)`; use a range.
+- `break` exits the innermost loop; `continue` skips to its next iteration. Using them outside a loop is a check error.
 
 ---
 
@@ -241,69 +241,65 @@ fn add(a: int, b: int) -> int {
   return a + b
 }
 
-fn sign(x) {
+fn sign(x: int) -> int {
   if x < 0 { return -1 }        // `return` can leave early
   if x == 0 { return 0 }
   return 1
 }
 
-fn greet(name) {
-  show("hi " + name)            // no `return`: the function returns () (no value)
+fn greet(name: str) {
+  show("hi " + name)            // no `-> type`, no `return`: returns ()
+}
+
+fn apply(f: fn(int) -> int, x: int) -> int {
+  return f(x)
 }
 ```
-
-**Functions return values only with `return`.** A function whose body ends without `return` returns `()`.
-If a function's last line produces a value but doesn't return it, that's an error, because it's almost
-always a forgotten `return`:
-
-```
-fn area(w, h) {
-  w * h        // error: `area` ends with a value but doesn't return it
-}
-```
-
-`return` works with any expression, including `if`:
-
-```
-fn fib(n) {
-  return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
-}
-```
-
-Lambdas, `if` expressions and blocks are different: they produce their last expression's value
-implicitly (see [Blocks and `if`](#blocks-and-if) and [Lambdas](#lambdas)).
 
 - Declared with `fn`, **at the top level only** (use a lambda inside a function).
-- Parameters are immutable inside the function. To modify one, copy it: `var n = n`.
-- Type annotations (`a: int`, `-> int`) are optional and **not checked yet**; they will be from Phase 2.
-- `return` with no value returns `()`.
-- `return` is only allowed inside a function or lambda.
-- Calling with the wrong number of arguments is an error.
-- Recursion works. More than 10,000 nested calls is reported as a stack overflow error.
-- Functions are values: `let f = add; f(1, 2)`, or `reduce(xs, max)`.
+- **Every parameter needs a type.** Parameters are immutable; to modify one, copy it: `var n = n`.
+- **Return types:** write `-> T`. If you leave it out, it is inferred from the `return` statements (or `()` if there are none).
+- **Functions return values only with `return`.** Ending a function on a value without `return` is a check error:
+  ```
+  fn area(w: int, h: int) -> int {
+    w * h        // error: `area` ends with a value but doesn't return it
+  }
+  ```
+- A function with a return type must return on **every path**:
+  ```
+  fn sign(x: int) -> int {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+  }              // error: `sign` must return an int on every path
+  ```
+- `return` works with any expression, including `if`: `return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
+- Calling with the wrong number or types of arguments is a check error.
+- Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
+- Functions are values: `let f = add`, `reduce(xs, max)`.
 
 ---
 
 ## Lambdas
 
-Anonymous functions, written with `=>`. Unlike `fn`, **a lambda returns its last expression automatically**,
-so short lambdas stay short (`return` also works inside a lambda's block body):
+Anonymous functions, written with `=>`. **A lambda returns its last expression automatically**, so short lambdas stay short:
 
 ```
 let double = (x) => x * 2
 let add = (a, b) => a + b
 let hello = () => "hello"
-let describe = (x) => {          // a block body for several statements
-  let kind = type_of(x)
-  "a " + kind
+let describe = (x: int) => {      // parameter types are optional
+  let kind = if x > 0 { "positive" } else { "not positive" }
+  kind
 }
 ```
 
-- Parentheses around the parameters are always required, even for one parameter.
-- Lambdas can be created anywhere, passed to functions, and returned from functions:
+- Parentheses around the parameters are always required.
+- Parameter types are **inferred** from how the lambda is used: in `map(nums, (x) => x * 2)`, `x` is an `int` because `nums` is `[int]`. Write them (`(x: float) => ...`) when nothing else determines them.
+- A `let`-bound lambda has **one** type once inferred: after `double(4)`, `double("a")` is a check error.
+- Lambdas can be passed to and returned from functions:
 
 ```
-fn make_adder(n) {
+fn make_adder(n: int) -> fn(int) -> int {
   return (x) => x + n
 }
 let add5 = make_adder(5)
@@ -312,7 +308,7 @@ show(add5(10))       // 15
 
 ### Captures are snapshots
 
-A lambda captures a **copy of the values** visible where it is created. Changing the variable later doesn't affect the lambda, and the lambda can't assign to captured variables:
+A lambda captures a **copy of the values** it uses from around it. Changing the variable later doesn't affect the lambda, and the lambda can't assign to captured variables:
 
 ```
 var k = 1
@@ -321,25 +317,100 @@ k = 100
 show(f(0))           // 1, not 100
 
 var total = 0
-let add = (x) => { total = total + x }   // error when called: lambdas capture values, not variables
+let add = (x) => { total = total + x }   // check error: lambdas capture values, not variables
 ```
 
 To accumulate, return the new value instead (or use `fold`).
 
 ---
 
+## Structs
+
+A struct groups named fields:
+
+```
+struct Point {
+  x: float,
+  y: float
+}
+struct Line { from: Point, to: Point, label: str }
+```
+
+- Declared at the top level; every field needs a type. Fields are separated by commas or new lines.
+- Create one with a **struct literal**. Every field must be given, in any order:
+  ```
+  let a = Point { x: 0.0, y: 0.0 }
+  let b = Point { y: 4, x: 3 }          // ints become floats
+  let line = Line { from: a, to: b, label: "diagonal" }
+  ```
+- Read fields with `.`: `line.to.x`. A missing or unknown field is a check error.
+- Change fields of a struct held in a `var`. Like arrays, structs are **values**: changing a copy doesn't change the original.
+  ```
+  var p = a
+  p.x = 10.0
+  show(a.x, p.x)     // 0.0 10.0
+  ```
+- `==` compares all fields. `show` prints `Point { x: 3.0, y: 4.0 }`. `type_of(p)` is `"Point"`.
+- Structs can contain arrays and other structs; arrays can contain structs (`[Point]`).
+
+> In an `if`/`while`/`for` header, `name {` always starts the body, so wrap a struct literal there in parentheses: `if p == (Point { x: 0.0, y: 0.0 }) { ... }`.
+
+---
+
+## Type inference and conversions
+
+You write types on **function parameters** and **struct fields**. Everywhere else they are inferred:
+
+```
+let n = 3                          // int
+let xs = map(0..5, (i) => i * 1.5) // [float]
+var names = []                     // [_] until used...
+names = push(names, "Ada")         // ...now [str]
+```
+
+The only automatic conversion is **int → float**, where a float is expected:
+
+```
+let r: float = 3                   // 3.0
+fn half(x: float) -> float { return x / 2 }
+half(5)                            // 2.5 (5 becomes 5.0)
+[1, 2.5]                           // [1.0, 2.5]
+Point { x: 1, y: 2 }               // fields become 1.0, 2.0
+```
+
+Float → int is never automatic: use `int(x)`, which drops the fraction. Anything else (e.g. str ↔ int) needs `str(x)`, `int(s)` or `float(s)`.
+
+---
+
+## Unused values
+
+A statement that computes a value and throws it away is a **check error**, unless the value is `()`. This catches two common bugs:
+
+```
+let total = 10
+            - 3        // error: this line is a separate statement (-3), and its value is unused
+
+var scores = [90, 85]
+push(scores, 70)       // error: the result of `push` is unused; it returns a new array
+                       //        (did you mean `scores = push(scores, ...)`?)
+```
+
+Values that are used are fine: assigned, passed, returned, or the last expression of a lambda / `if` / block whose value is used. To throw a value away on purpose, write `let _ = expr`.
+
+---
+
 ## Scoping rules
 
-These rules make every function **pure from the outside**, which is what will make `pod[...]` calls safe later.
+These rules make every function **pure from the outside**, which is what will make `pod[...]` calls safe later. All of them are checked before the program runs.
 
 1. Blocks `{ }` create scopes. A variable declared inside isn't visible outside.
 2. Parameters and `let` bindings are immutable. `var` bindings are mutable.
-3. A `fn` can see: its parameters and locals, all top-level `fn`s, top-level **`let`** constants, and built-ins.
+3. A `fn` can see: its parameters and locals, all top-level `fn`s and structs, top-level **`let`** constants, and built-ins.
 4. A `fn` **can't see top-level `var`s.** Pass them as arguments:
    ```
    var counter = 0
-   fn bump() { return counter + 1 }     // error: `counter` is a top-level `var`
-   fn bump(c) { return c + 1 }          // ok
+   fn bump() -> int { return counter + 1 }     // error: `counter` is a top-level `var`
+   fn bump(c: int) -> int { return c + 1 }     // ok
    counter = bump(counter)
    ```
 5. Lambdas capture snapshots (see above).
@@ -359,7 +430,7 @@ xs[0]            // 10
 ```
 
 - Indexes start at `0` and must be `int`s. Negative indexes are not supported.
-- Out-of-range indexes are an error (`index 3 is out of bounds (length is 3)`).
+- Out-of-range indexes are a runtime error (`index 3 is out of bounds (length is 3)`).
 
 ### Changing arrays
 
@@ -367,7 +438,7 @@ Only arrays held in a `var` can be changed, element by element:
 
 ```
 var grid = [[0, 0], [0, 0]]
-grid[1][0] = 5           // nested assignment works
+grid[1][0] = 5           // nested assignment works; so does `people[0].age = 37`
 ```
 
 Strings and ranges can't be modified in place. Functions like `push` and `map` return **new** arrays and never change the original.
@@ -375,39 +446,38 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 ### Ranges
 
 - `start..end` with `int`s; `end` is excluded. `5..2` is empty.
-- Ranges work with `for`, `len`, indexing, `==`, and every array built-in (`map(0..5, f)`).
+- Ranges work with `for`, `len`, indexing, and every array built-in (`map(0..5, f)`).
 
 ---
 
 ## Built-in functions
 
-| Function | Returns | Description |
-|---|---|---|
-| `show(a, b, ...)` | `()` | Prints the values separated by spaces, then a newline. `show()` prints an empty line. Strings print without quotes (but are quoted inside arrays). |
-| `len(x)` | int | Number of elements in an array, characters in a string, or numbers in a range. |
-| `map(xs, f)` | array | New array of `f(x)` for each element. |
-| `filter(xs, f)` | array | New array of the elements where `f(x)` is `true`. `f` must return a `bool`. |
-| `reduce(xs, f)` | value | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Error on an empty array. |
-| `fold(xs, start, f)` | value | Like `reduce` but starts from `start`: `fold([1,2,3], 0, f)` is `f(f(f(0, 1), 2), 3)`. Works on empty arrays (returns `start`). The result can be a different type from the elements. |
-| `push(xs, v)` | array | New array with `v` added at the end. The original is unchanged. |
-| `str(x)` | str | Text form of any value (same as `show` prints it). |
-| `int(x)` | int | From float: drops the fraction (`int(-3.9)` is `-3`). From bool: `1`/`0`. From string: parses it (`int(" 12 ")` is `12`), error if it isn't a number. |
-| `float(x)` | float | From int or float; from a string, parses it. |
-| `abs(x)` | int or float | Absolute value; keeps ints as ints. |
-| `sqrt(x)` | float | Square root. Error for negative numbers. |
-| `exp(x)` | float | e to the power x. |
-| `pow(a, b)` | int or float | `a` to the power `b`. Int to a non-negative int power gives an int (overflow is an error); anything else gives a float. |
-| `min(a, b)`, `max(a, b)` | number | The smaller / larger of two numbers. For a whole array: `reduce(xs, min)`. |
-| `type_of(x)` | str | The type name (see [Values and types](#values-and-types)). |
+`A`, `B` stand for any type; "iterable" means an array, range or string (a string's elements are its characters as `str`, a range's are `int`s).
 
-`map`, `filter`, `reduce`, `fold` and `push` accept arrays, ranges and strings (a string is treated as its characters).
+| Function | Type | Description |
+|---|---|---|
+| `show(a, b, ...)` | any values → `()` | Prints the values separated by spaces, then a newline. Strings print without quotes (but are quoted inside arrays). |
+| `len(xs)` | iterable → `int` | Number of elements, characters, or numbers in a range. |
+| `map(xs, f)` | iterable of `A`, `fn(A) -> B` → `[B]` | New array of `f(x)` for each element. |
+| `filter(xs, f)` | iterable of `A`, `fn(A) -> bool` → `[A]` | New array of the elements where `f(x)` is `true`. |
+| `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. |
+| `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
+| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. |
+| `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
+| `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |
+| `float(x)` | int, float or str → `float` | |
+| `abs(x)` | number → same type | |
+| `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
+| `pow(a, b)` | numbers → `int` if both ints, else `float` | Int power must not be negative (`pow(2.0, -1)` works). |
+| `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
+| `type_of(x)` | any → `str` | The type name (see [Types](#types)). |
+
+`show`, `map`, `filter`, `reduce`, `fold` and `push` can only be called directly. The others can also be passed as values, e.g. `reduce(xs, max)`.
 
 ### `reduce` vs `fold`
 
 ```
 reduce([3, 8, 1], max)                          // 8
-reduce([], max)                                 // error: empty array
-
 fold([1, 2, 3], 0, (acc, x) => acc + x)         // 6
 fold([], 0, (acc, x) => acc + x)                // 0
 fold(["a", "b"], "", (acc, s) => acc + s)       // "ab"
@@ -418,20 +488,23 @@ fold(nums, 0, (n, x) => if x > 2 { n + 1 } else { n })   // count of items > 2
 
 ## Errors
 
-Every error stops the program and shows the file, line, column and the offending code:
+Every error shows the file, line, column and the offending code:
 
 ```
-error[runtime]: division by zero
- --> examples/phase0/bad.flk:3:9
+error[check]: expected int, found str
+ --> examples/phase2/type_err.flk:7:20
   |
-3 | show(10 / (5 - 5))
-  |         ^
+7 | let size = area(3, "4")
+  |                    ^^^
 ```
 
-- `error[syntax]`: the code couldn't be parsed. Nothing runs.
-- `error[runtime]`: something went wrong while running. Output printed before the error stays.
+| Kind | When | Effect |
+|---|---|---|
+| `error[syntax]` | The code can't be parsed. | Nothing runs. |
+| `error[check]` | Type errors, scoping mistakes, unused values, missing returns. | Nothing runs. |
+| `error[runtime]` | Division by zero, overflow, bad index, bad conversion, runaway recursion. | The program stops; output printed before the error stays. |
 
-`flock run` exits with code `1` on an error, `0` on success.
+`flock run` and `flock check` exit with code `1` on an error, `0` on success. Only the first error is reported.
 
 There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4.
 
@@ -439,9 +512,10 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 
 ## The REPL
 
-`flock repl` runs code line by line.
+`flock repl` runs code entry by entry.
 
-- Variables and functions persist between entries.
+- Variables, functions and structs persist between entries.
+- Each entry is checked before it runs. An entry with an error changes nothing.
 - The value of an expression is printed (strings with quotes). `()` results print nothing.
 - If a line has unclosed `(`, `[` or `{`, the REPL waits for more lines (the prompt changes to `.`).
 - `main` is **not** called automatically in the REPL.
@@ -451,7 +525,7 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 
 ## Keywords
 
-`let` `var` `fn` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not`
+`let` `var` `fn` `struct` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not`
 
 `pod` and `await` will become keywords in Phase 3.
 
@@ -461,9 +535,8 @@ There is no `try`/`catch` yet; error handling for failed pods arrives in Phase 4
 
 | Feature | Planned |
 |---|---|
-| Type checking of annotations, `flock check` | Phase 2 |
-| Structs (`struct Point { x: float, y: float }`) | Phase 2 |
 | `pod[thread]`, futures, `await` | Phase 3 |
 | `pod[isolated]`, `await f else fallback` | Phase 4 |
 | `pod[gpu]`, `f32` arrays | Phase 5 |
-| Modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |
+| Native compilation (`flock build`) | Phase 8 |
+| Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |

@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/err_field_type.flk:3:9
+  |
+3 | u.age = "thirty-six"
+  |         ^^^^^^^^^^^^

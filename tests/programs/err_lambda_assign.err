@@ -1,4 +1,4 @@
-error[runtime]: cannot assign to `total` inside a lambda: lambdas capture values, not variables (return the new value instead)
+error[check]: cannot assign to `total` inside a lambda: lambdas capture values, not variables (return the new value instead)
  --> tests/programs/err_lambda_assign.flk:2:20
   |
 2 | let add = (x) => { total = total + x }

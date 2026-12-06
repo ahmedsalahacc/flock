@@ -1,0 +1,5 @@
+error[check]: `break` outside a loop
+ --> tests/programs/err_break_outside.flk:2:3
+  |
+2 |   break
+  |   ^^^^^

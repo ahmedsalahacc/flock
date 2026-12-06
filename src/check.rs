@@ -1,0 +1,1407 @@
+//! The checker: one pass over the program, before anything runs, that
+//!
+//! - type-checks every expression (with inference for `let` and lambdas),
+//! - enforces the scoping rules (`let` is immutable, functions can't see
+//!   top-level `var`s, lambdas capture values not variables),
+//! - rejects values that are computed and then thrown away,
+//! - resolves every variable to a numbered slot, so the interpreter never
+//!   looks names up by string.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::error::{FlockError, Span};
+use crate::types::*;
+
+type CResult<T> = Result<T, FlockError>;
+
+fn err<T>(msg: impl Into<String>, span: Span) -> CResult<T> {
+    Err(FlockError::check(msg, span))
+}
+
+pub const BUILTINS: &[&str] = &[
+    "show", "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt",
+    "exp", "pow", "min", "max", "type_of",
+];
+
+/// Built-ins that compute a new value and have no side effects.
+const PURE_BUILTINS: &[&str] = &[
+    "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt", "exp",
+    "pow", "min", "max", "type_of",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CtxKind {
+    Top,
+    Fn,
+    Lambda,
+}
+
+#[derive(Clone, Debug)]
+struct Local {
+    slot: u32,
+    ty: Ty,
+    mutable: bool,
+    captured: bool,
+}
+
+/// The variables of one function (or of the top level) being checked.
+#[derive(Clone, Debug)]
+struct Ctx {
+    kind: CtxKind,
+    name: Option<String>,
+    scopes: Vec<HashMap<String, Local>>,
+    next_slot: u32,
+    captures: Vec<(u32, u32)>,
+    ret: Ty,
+    loop_depth: u32,
+}
+
+impl Ctx {
+    fn new(kind: CtxKind, name: Option<String>, ret: Ty) -> Ctx {
+        Ctx {
+            kind,
+            name,
+            scopes: vec![HashMap::new()],
+            next_slot: 0,
+            captures: Vec::new(),
+            ret,
+            loop_depth: 0,
+        }
+    }
+
+    fn alloc(&mut self) -> u32 {
+        self.next_slot += 1;
+        self.next_slot - 1
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Global {
+    slot: u32,
+    ty: Ty,
+    is_fn: bool,
+}
+
+/// What a successful check tells the runner.
+pub struct CheckOutput {
+    /// Global slot of `fn main`, if this program defines one.
+    pub main: Option<u32>,
+}
+
+/// Checker state. Kept between REPL entries so earlier definitions stay visible.
+#[derive(Clone)]
+pub struct Checker {
+    pub tt: TypeTable,
+    globals: HashMap<String, Global>,
+    pub global_count: u32,
+    top_vars: HashSet<String>,
+    struct_ids: HashMap<String, u32>,
+    ctxs: Vec<Ctx>,
+    repl: bool,
+}
+
+impl Checker {
+    pub fn new(repl: bool) -> Checker {
+        Checker {
+            tt: TypeTable::default(),
+            globals: HashMap::new(),
+            global_count: 0,
+            top_vars: HashSet::new(),
+            struct_ids: HashMap::new(),
+            ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
+            repl,
+        }
+    }
+
+    /// Number of slots the top-level frame needs.
+    pub fn top_slots(&self) -> u32 {
+        self.ctxs[0].next_slot
+    }
+
+    pub fn check_program(&mut self, program: &mut Program) -> CResult<CheckOutput> {
+        // 1. Structs: register names first so fields can refer to any struct.
+        let mut new_structs = Vec::new();
+        for stmt in &program.stmts {
+            if let StmtKind::Struct(def) = &stmt.kind {
+                if self.struct_ids.contains_key(&def.name) && !self.repl {
+                    return err(format!("struct `{}` is declared twice", def.name), def.span);
+                }
+                if is_builtin_type(&def.name) {
+                    return err(format!("`{}` is a built-in type name", def.name), def.span);
+                }
+                let id = self.tt.structs.len() as u32;
+                self.tt.structs.push(StructInfo {
+                    name: def.name.clone(),
+                    fields: Vec::new(),
+                    layout: Rc::new(StructLayout {
+                        name: def.name.clone(),
+                        fields: def.fields.iter().map(|f| f.name.clone()).collect(),
+                    }),
+                });
+                self.struct_ids.insert(def.name.clone(), id);
+                new_structs.push((id, def));
+            }
+        }
+        for (id, def) in new_structs {
+            let mut fields = Vec::new();
+            for f in &def.fields {
+                fields.push((f.name.clone(), self.resolve_type(&f.ty)?));
+            }
+            self.tt.structs[id as usize].fields = fields;
+        }
+
+        // 2. Functions: compute every signature first so calls can come
+        //    before definitions.
+        let mut main = None;
+        let mut seen = HashSet::new();
+        for stmt in &mut program.stmts {
+            if let StmtKind::Fn(def) = &mut stmt.kind {
+                let def = Rc::get_mut(def).expect("unshared AST");
+                let name = def.name.clone().unwrap_or_default();
+                if !seen.insert(name.clone()) {
+                    return err(format!("function `{name}` is declared twice"), def.span);
+                }
+                let mut params = Vec::new();
+                for p in &def.params {
+                    match &p.ty {
+                        Some(t) => params.push(self.resolve_type(t)?),
+                        None => {
+                            return err(
+                                format!(
+                                    "parameter `{}` of `{name}` needs a type, e.g. `{}: int`",
+                                    p.name, p.name
+                                ),
+                                p.span,
+                            )
+                        }
+                    }
+                }
+                let ret = match &def.ret {
+                    Some(t) => self.resolve_type(t)?,
+                    None => self.tt.fresh(),
+                };
+                if name == "main" {
+                    if !def.params.is_empty() {
+                        return err("`main` must not take parameters", def.span);
+                    }
+                    main = Some(self.global_count);
+                }
+                def.global = self.global_count;
+                self.globals.insert(
+                    name,
+                    Global {
+                        slot: self.global_count,
+                        ty: Ty::Fn(params, Box::new(ret)),
+                        is_fn: true,
+                    },
+                );
+                self.global_count += 1;
+            }
+        }
+
+        // 3. Everything else, in order.
+        for stmt in &mut program.stmts {
+            self.check_stmt(stmt, true)?;
+        }
+        Ok(CheckOutput { main })
+    }
+
+    // ---------- types ----------
+
+    fn resolve_type(&mut self, t: &TypeExpr) -> CResult<Ty> {
+        Ok(match &t.kind {
+            TypeExprKind::Named(n) => match n.as_str() {
+                "int" => Ty::Int,
+                "float" => Ty::Float,
+                "bool" => Ty::Bool,
+                "str" => Ty::Str,
+                "range" => Ty::Range,
+                other => match self.struct_ids.get(other) {
+                    Some(id) => Ty::Struct(*id),
+                    None => {
+                        let hint = match other {
+                            "string" | "String" => " (did you mean `str`?)",
+                            "i64" | "integer" => " (did you mean `int`?)",
+                            "f64" | "double" => " (did you mean `float`?)",
+                            "boolean" => " (did you mean `bool`?)",
+                            _ => "",
+                        };
+                        return err(format!("unknown type `{other}`{hint}"), t.span);
+                    }
+                },
+            },
+            TypeExprKind::Array(inner) => Ty::Array(Box::new(self.resolve_type(inner)?)),
+            TypeExprKind::Fn(ps, r) => {
+                let mut params = Vec::new();
+                for p in ps {
+                    params.push(self.resolve_type(p)?);
+                }
+                let ret = match r {
+                    Some(r) => self.resolve_type(r)?,
+                    None => Ty::Unit,
+                };
+                Ty::Fn(params, Box::new(ret))
+            }
+        })
+    }
+
+    fn show(&self, t: &Ty) -> String {
+        self.tt.show(t)
+    }
+
+    /// The type with "a"/"an" in front: "an int", "a str", "a [float]".
+    fn an(&self, t: &Ty) -> String {
+        let s = self.show(t);
+        let article = if s.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {s}")
+    }
+
+    fn mismatch(&self, expected: &Ty, found: &Ty, span: Span) -> FlockError {
+        let (e, f) = (self.show(expected), self.show(found));
+        let hint = match (e.as_str(), f.as_str()) {
+            ("float", "int") => "",
+            ("int", "float") => " (use int(x) to convert)",
+            ("str", _) => " (use str(x) to convert)",
+            _ => "",
+        };
+        FlockError::check(format!("expected {e}, found {f}{hint}"), span)
+    }
+
+    /// Check `e` and require its type to be `expected`. An int where a
+    /// float is expected is converted automatically.
+    fn check_against(&mut self, e: &mut Expr, expected: &Ty) -> CResult<()> {
+        let t = self.check_expr(e, Some(expected))?;
+        if self.tt.resolve(expected) == Ty::Float && self.tt.resolve(&t) == Ty::Int {
+            wrap_to_float(e);
+            return Ok(());
+        }
+        if self.tt.unify(&t, expected).is_err() {
+            return Err(self.mismatch(expected, &t, e.span));
+        }
+        Ok(())
+    }
+
+    /// Conditions must be bools: Flock has no "truthiness".
+    fn check_cond(&mut self, e: &mut Expr, what: &str) -> CResult<()> {
+        let t = self.check_expr(e, Some(&Ty::Bool))?;
+        if self.tt.unify(&t, &Ty::Bool).is_err() {
+            let hint = match self.tt.resolve(&t) {
+                Ty::Int | Ty::Float => {
+                    " (Flock has no truthiness: compare explicitly, e.g. `x != 0`)"
+                }
+                Ty::Str | Ty::Array(_) => " (Flock has no truthiness: e.g. `len(x) > 0`)",
+                _ => "",
+            };
+            return err(
+                format!("{what} must be a bool, found {}{hint}", self.show(&t)),
+                e.span,
+            );
+        }
+        Ok(())
+    }
+
+    // ---------- names ----------
+
+    fn ctx(&mut self) -> &mut Ctx {
+        self.ctxs.last_mut().expect("ctx")
+    }
+
+    fn at_top_scope(&self) -> bool {
+        self.ctxs.len() == 1 && self.ctxs[0].scopes.len() == 1
+    }
+
+    fn declare_local(&mut self, name: &str, ty: Ty, mutable: bool) -> u32 {
+        let ctx = self.ctx();
+        let slot = ctx.alloc();
+        ctx.scopes.last_mut().expect("scope").insert(
+            name.to_string(),
+            Local {
+                slot,
+                ty,
+                mutable,
+                captured: false,
+            },
+        );
+        slot
+    }
+
+    /// Find `name` from the innermost context outwards. Lambdas capture
+    /// variables of the contexts around them.
+    fn lookup_local(&mut self, ci: usize, name: &str) -> Option<Local> {
+        for scope in self.ctxs[ci].scopes.iter().rev() {
+            if let Some(l) = scope.get(name) {
+                return Some(l.clone());
+            }
+        }
+        if self.ctxs[ci].kind == CtxKind::Lambda && ci > 0 {
+            let outer = self.lookup_local(ci - 1, name)?;
+            let ctx = &mut self.ctxs[ci];
+            let dest = ctx.alloc();
+            ctx.captures.push((outer.slot, dest));
+            let local = Local {
+                slot: dest,
+                ty: outer.ty,
+                mutable: false,
+                captured: true,
+            };
+            ctx.scopes[0].insert(name.to_string(), local.clone());
+            return Some(local);
+        }
+        None
+    }
+
+    fn lookup(&mut self, name: &str, span: Span) -> CResult<(Res, Ty, Option<Local>)> {
+        let ci = self.ctxs.len() - 1;
+        if let Some(l) = self.lookup_local(ci, name) {
+            return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
+        }
+        if let Some(g) = self.globals.get(name) {
+            return Ok((Res::Global(g.slot), g.ty.clone(), None));
+        }
+        if let Some(b) = BUILTINS.iter().find(|b| **b == name) {
+            return Ok((Res::Builtin(b), Ty::Unit, None));
+        }
+        if self.top_vars.contains(name) {
+            return err(
+                format!("`{name}` is a top-level `var`; functions can only see top-level `let` constants (pass it as an argument)"),
+                span,
+            );
+        }
+        if self.struct_ids.contains_key(name) {
+            return err(
+                format!("`{name}` is a struct; create one with `{name} {{ field: value, ... }}`"),
+                span,
+            );
+        }
+        err(format!("unknown name `{name}`"), span)
+    }
+
+    // ---------- statements ----------
+
+    fn check_stmt(&mut self, stmt: &mut Stmt, discard: bool) -> CResult<()> {
+        let span = stmt.span;
+        match &mut stmt.kind {
+            StmtKind::Let {
+                name,
+                mutable,
+                ty,
+                value,
+                target,
+            } => {
+                let t = match ty {
+                    Some(ann) => {
+                        let t = self.resolve_type(ann)?;
+                        self.check_against(value, &t)?;
+                        t
+                    }
+                    None => self.check_expr(value, None)?,
+                };
+                if name == "_" {
+                    *target = Res::Unresolved;
+                    return Ok(());
+                }
+                if self.at_top_scope() {
+                    if *mutable {
+                        self.globals.retain(|n, g| n != name || g.is_fn);
+                        self.top_vars.insert(name.clone());
+                        *target = Res::Local(self.declare_local(name, t, true));
+                    } else {
+                        self.top_vars.remove(name.as_str());
+                        self.ctxs[0].scopes[0].remove(name.as_str());
+                        let slot = self.global_count;
+                        self.global_count += 1;
+                        self.globals.insert(
+                            name.clone(),
+                            Global {
+                                slot,
+                                ty: t,
+                                is_fn: false,
+                            },
+                        );
+                        *target = Res::Global(slot);
+                    }
+                } else {
+                    *target = Res::Local(self.declare_local(name, t, *mutable));
+                }
+                Ok(())
+            }
+            StmtKind::Assign { target, value } => {
+                let t = self.check_assign_target(target)?;
+                self.check_against(value, &t)
+            }
+            StmtKind::Fn(def) => {
+                let def = Rc::get_mut(def).expect("unshared AST");
+                self.check_fn(def)
+            }
+            StmtKind::Struct(_) => Ok(()),
+            StmtKind::Return(value) => {
+                if self.ctx().kind == CtxKind::Top {
+                    return err("`return` outside a function", span);
+                }
+                let ret = self.ctx().ret.clone();
+                match value {
+                    Some(e) => {
+                        if self.tt.is_unit(&ret) {
+                            let t = self.check_expr(e, None)?;
+                            if !self.tt.is_unit(&t) {
+                                let name = self.ctx().name.clone();
+                                let what =
+                                    name.map_or("this lambda".to_string(), |n| format!("`{n}`"));
+                                return err(
+                                    format!("{what} doesn't declare a return type, so it can't return {}", self.an(&t)),
+                                    e.span,
+                                );
+                            }
+                            Ok(())
+                        } else {
+                            self.check_against(e, &ret)
+                        }
+                    }
+                    None => {
+                        if self.tt.unify(&ret, &Ty::Unit).is_err() {
+                            let r = self.an(&ret);
+                            return err(format!("this function must return {r}"), span);
+                        }
+                        Ok(())
+                    }
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.ctx().loop_depth == 0 {
+                    let kw = if matches!(stmt.kind, StmtKind::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    return err(format!("`{kw}` outside a loop"), span);
+                }
+                Ok(())
+            }
+            StmtKind::While { cond, body } => {
+                self.check_cond(cond, "a `while` condition")?;
+                self.ctx().loop_depth += 1;
+                let r = self.check_block(body, false, None, None);
+                self.ctx().loop_depth -= 1;
+                r.map(|_| ())
+            }
+            StmtKind::For {
+                var,
+                iter,
+                body,
+                slot,
+            } => {
+                let it = self.check_expr(iter, None)?;
+                let elem = self.elem_of(&it, iter.span, "loop over")?;
+                self.ctx().scopes.push(HashMap::new());
+                *slot = self.declare_local(var, elem, false);
+                self.ctx().loop_depth += 1;
+                let r = self.check_block(body, false, None, None);
+                self.ctx().loop_depth -= 1;
+                self.ctx().scopes.pop();
+                r.map(|_| ())
+            }
+            StmtKind::Expr(e) => {
+                if !discard || (self.repl && self.at_top_scope()) {
+                    self.check_expr(e, None).map(|_| ())
+                } else {
+                    self.check_discarded(e, None)
+                }
+            }
+        }
+    }
+
+    /// An expression whose value nobody uses. That's only allowed for `()`.
+    fn check_discarded(&mut self, e: &mut Expr, fn_name: Option<&str>) -> CResult<()> {
+        match &mut e.kind {
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.check_cond(cond, "an `if` condition")?;
+                self.check_block(then, false, None, fn_name)?;
+                if let Some(o) = otherwise {
+                    self.check_discarded(o, fn_name)?;
+                }
+                Ok(())
+            }
+            ExprKind::Block(b) => self.check_block(b, false, None, fn_name).map(|_| ()),
+            _ => {
+                let t = self.check_expr(e, None)?;
+                if self.tt.is_unit(&t) {
+                    return Ok(());
+                }
+                Err(self.unused_error(e, &t, fn_name))
+            }
+        }
+    }
+
+    fn unused_error(&self, e: &Expr, t: &Ty, fn_name: Option<&str>) -> FlockError {
+        if let Some(name) = fn_name {
+            return FlockError::check(
+                format!("`{name}` ends with a value but doesn't return it: functions need an explicit `return` (write `return` before this line)"),
+                e.span,
+            );
+        }
+        if let ExprKind::Call { callee, args } = &e.kind {
+            if let ExprKind::Var {
+                name,
+                res: Res::Builtin(_),
+            } = &callee.kind
+            {
+                if PURE_BUILTINS.contains(&name.as_str()) {
+                    let base = match args.first().map(|a| &a.kind) {
+                        Some(ExprKind::Var { name: v, .. }) => Some(v.clone()),
+                        _ => None,
+                    };
+                    let hint = match (name.as_str(), base) {
+                        ("push", Some(v)) => format!(" (did you mean `{v} = push({v}, ...)`?)"),
+                        ("map" | "filter", Some(v)) => format!(" (it doesn't change `{v}`; assign the result, e.g. `let result = {name}(...)`)"),
+                        _ => " (assign it, or discard it with `let _ = ...`)".to_string(),
+                    };
+                    return FlockError::check(
+                        format!("the result of `{name}` is unused: it returns a new {} and changes nothing{hint}", self.show(t)),
+                        e.span,
+                    );
+                }
+            }
+        }
+        if let ExprKind::Unary(UnOp::Neg, _) = e.kind {
+            return FlockError::check(
+                "this value is unused. If this line continues the previous one, put the operator at the end of the previous line instead",
+                e.span,
+            );
+        }
+        FlockError::check(
+            format!(
+                "this value ({}) is unused (use it, or discard it with `let _ = ...`)",
+                self.show(t)
+            ),
+            e.span,
+        )
+    }
+
+    /// Type of the place being assigned to, after checking it's assignable.
+    fn check_assign_target(&mut self, target: &mut Expr) -> CResult<Ty> {
+        let span = target.span;
+        match &mut target.kind {
+            ExprKind::Var { name, res } => {
+                let (r, t, local) = self.lookup(name, span)?;
+                match local {
+                    Some(l) if l.captured => err(
+                        format!("cannot assign to `{name}` inside a lambda: lambdas capture values, not variables (return the new value instead)"),
+                        span,
+                    ),
+                    Some(l) if !l.mutable => err(
+                        format!("cannot assign to `{name}`: it was declared with `let` (use `var` to make it mutable)"),
+                        span,
+                    ),
+                    Some(_) => {
+                        *res = r;
+                        Ok(t)
+                    }
+                    None => match r {
+                        Res::Builtin(_) => err(format!("cannot assign to built-in function `{name}`"), span),
+                        _ if self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) => {
+                            err(format!("cannot assign to `{name}`: it is a function"), span)
+                        }
+                        _ => err(
+                            format!("cannot assign to `{name}`: it was declared with `let` (use `var` to make it mutable)"),
+                            span,
+                        ),
+                    },
+                }
+            }
+            ExprKind::Index { target, index } => {
+                let t = self.check_assign_target(target)?;
+                self.check_against(index, &Ty::Int)?;
+                match self.tt.resolve(&t) {
+                    Ty::Array(e) => Ok(*e),
+                    Ty::Str => err(
+                        "strings can't be changed in place (build a new string instead)",
+                        span,
+                    ),
+                    other => err(
+                        format!(
+                            "can only assign to elements of an array, not {}",
+                            self.an(&other)
+                        ),
+                        span,
+                    ),
+                }
+            }
+            ExprKind::Field {
+                target,
+                name,
+                index,
+            } => {
+                let t = self.check_assign_target(target)?;
+                let (i, ft) = self.field_of(&t, name, span)?;
+                *index = i;
+                Ok(ft)
+            }
+            _ => err("invalid assignment target", span),
+        }
+    }
+
+    fn field_of(&self, t: &Ty, name: &str, span: Span) -> CResult<(u32, Ty)> {
+        match self.tt.resolve(t) {
+            Ty::Struct(id) => {
+                let s = &self.tt.structs[id as usize];
+                match s.fields.iter().position(|(n, _)| n == name) {
+                    Some(i) => Ok((i as u32, s.fields[i].1.clone())),
+                    None => {
+                        let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
+                        err(
+                            format!("`{}` has no field `{name}` (fields: {})", s.name, names.join(", ")),
+                            span,
+                        )
+                    }
+                }
+            }
+            Ty::Var(_) => err(
+                format!("can't tell what type this is, so `.{name}` can't be checked; add a type annotation"),
+                span,
+            ),
+            other => err(format!("{} has no fields", self.an(&other)), span),
+        }
+    }
+
+    /// Element type when looping over / mapping an array, string or range.
+    fn elem_of(&mut self, t: &Ty, span: Span, what: &str) -> CResult<Ty> {
+        match self.tt.resolve(t) {
+            Ty::Array(e) => Ok(*e),
+            Ty::Str => Ok(Ty::Str),
+            Ty::Range => Ok(Ty::Int),
+            Ty::Var(_) => {
+                let e = self.tt.fresh();
+                let arr = Ty::Array(Box::new(e.clone()));
+                self.tt
+                    .unify(t, &arr)
+                    .map_err(|_| FlockError::check("expected an array", span))?;
+                Ok(e)
+            }
+            other => err(
+                format!(
+                    "cannot {what} {} (use an array, range or string)",
+                    self.an(&other)
+                ),
+                span,
+            ),
+        }
+    }
+
+    // ---------- blocks and functions ----------
+
+    /// Check a block. If `used`, its value is the value of its last
+    /// expression; otherwise every expression in it must be `()`.
+    fn check_block(
+        &mut self,
+        block: &mut Block,
+        used: bool,
+        expected: Option<&Ty>,
+        fn_name: Option<&str>,
+    ) -> CResult<Ty> {
+        self.ctx().scopes.push(HashMap::new());
+        let r = self.check_block_inner(block, used, expected, fn_name);
+        self.ctx().scopes.pop();
+        r
+    }
+
+    fn check_block_inner(
+        &mut self,
+        block: &mut Block,
+        used: bool,
+        expected: Option<&Ty>,
+        fn_name: Option<&str>,
+    ) -> CResult<Ty> {
+        let n = block.stmts.len();
+        let mut ty = Ty::Unit;
+        for (i, stmt) in block.stmts.iter_mut().enumerate() {
+            let last = i + 1 == n;
+            match &mut stmt.kind {
+                StmtKind::Expr(e) if last && used => {
+                    ty = self.check_expr(e, expected)?;
+                }
+                StmtKind::Expr(e) if last => {
+                    self.check_discarded(e, fn_name)?;
+                }
+                _ => {
+                    self.check_stmt(stmt, true)?;
+                }
+            }
+        }
+        Ok(ty)
+    }
+
+    fn check_fn(&mut self, def: &mut FnDef) -> CResult<()> {
+        let name = def.name.clone().unwrap_or_default();
+        let Ty::Fn(params, ret) = self.globals[&name].ty.clone() else {
+            unreachable!("functions have function types")
+        };
+        let mut ctx = Ctx::new(CtxKind::Fn, Some(name.clone()), (*ret).clone());
+        for (p, t) in def.params.iter().zip(params.iter()) {
+            let slot = ctx.alloc();
+            ctx.scopes[0].insert(
+                p.name.clone(),
+                Local {
+                    slot,
+                    ty: t.clone(),
+                    mutable: false,
+                    captured: false,
+                },
+            );
+        }
+        self.ctxs.push(ctx);
+        let r = self.check_block(&mut def.body, false, None, Some(&name));
+        let ctx = self.ctxs.pop().expect("ctx");
+        r?;
+        def.frame_size = ctx.next_slot;
+
+        // No `return value` anywhere: the function returns ().
+        if let Ty::Var(_) = self.tt.resolve(&ret) {
+            let _ = self.tt.unify(&ret, &Ty::Unit);
+        }
+        if !self.tt.is_unit(&ret) && !always_returns(&def.body) {
+            return err(
+                format!(
+                    "`{name}` must return {} on every path (add a `return` at the end)",
+                    self.an(&ret)
+                ),
+                def.span,
+            );
+        }
+        Ok(())
+    }
+
+    fn check_lambda(&mut self, def: &mut FnDef, expected: Option<&Ty>, span: Span) -> CResult<Ty> {
+        let exp = expected.map(|e| self.tt.resolve(e));
+        let (exp_params, exp_ret) = match exp {
+            Some(Ty::Fn(ps, r)) => {
+                if ps.len() != def.params.len() {
+                    return err(
+                        format!(
+                            "this lambda takes {} parameter{}, but {} {} expected here",
+                            def.params.len(),
+                            plural(def.params.len()),
+                            ps.len(),
+                            if ps.len() == 1 { "is" } else { "are" }
+                        ),
+                        span,
+                    );
+                }
+                (Some(ps), Some(*r))
+            }
+            _ => (None, None),
+        };
+        let mut params = Vec::new();
+        for (i, p) in def.params.iter().enumerate() {
+            let t = match (&p.ty, &exp_params) {
+                (Some(ann), Some(ps)) => {
+                    let t = self.resolve_type(ann)?;
+                    if self.tt.unify(&t, &ps[i]).is_err() {
+                        return Err(self.mismatch(&ps[i], &t, p.span));
+                    }
+                    t
+                }
+                (Some(ann), None) => self.resolve_type(ann)?,
+                (None, Some(ps)) => ps[i].clone(),
+                (None, None) => self.tt.fresh(),
+            };
+            params.push(t);
+        }
+        let ret = exp_ret.unwrap_or_else(|| self.tt.fresh());
+        let mut ctx = Ctx::new(CtxKind::Lambda, None, ret.clone());
+        for (p, t) in def.params.iter().zip(params.iter()) {
+            let slot = ctx.alloc();
+            ctx.scopes[0].insert(
+                p.name.clone(),
+                Local {
+                    slot,
+                    ty: t.clone(),
+                    mutable: false,
+                    captured: false,
+                },
+            );
+        }
+        self.ctxs.push(ctx);
+        let r = self.check_lambda_body(def, &ret);
+        let ctx = self.ctxs.pop().expect("ctx");
+        r?;
+        def.frame_size = ctx.next_slot;
+        def.captures = ctx.captures;
+        Ok(Ty::Fn(params, Box::new(ret)))
+    }
+
+    fn check_lambda_body(&mut self, def: &mut FnDef, ret: &Ty) -> CResult<()> {
+        let body_ty = self.check_block(&mut def.body, true, Some(ret), None)?;
+        // A body ending in `return` (or a statement) has no value of its own.
+        let ends_in_expr = matches!(
+            def.body.stmts.last().map(|s| &s.kind),
+            Some(StmtKind::Expr(_))
+        );
+        if !ends_in_expr && always_returns(&def.body) {
+            return Ok(());
+        }
+        if self.tt.resolve(ret) == Ty::Float && self.tt.resolve(&body_ty) == Ty::Int {
+            if let Some(Stmt {
+                kind: StmtKind::Expr(e),
+                ..
+            }) = def.body.stmts.last_mut()
+            {
+                wrap_to_float(e);
+                return Ok(());
+            }
+        }
+        if self.tt.unify(&body_ty, ret).is_err() {
+            return Err(self.mismatch(ret, &body_ty, def.span));
+        }
+        Ok(())
+    }
+
+    // ---------- expressions ----------
+
+    fn check_expr(&mut self, e: &mut Expr, expected: Option<&Ty>) -> CResult<Ty> {
+        let span = e.span;
+        match &mut e.kind {
+            ExprKind::Int(_) => Ok(Ty::Int),
+            ExprKind::Float(_) => Ok(Ty::Float),
+            ExprKind::Bool(_) => Ok(Ty::Bool),
+            ExprKind::Str(_) => Ok(Ty::Str),
+            ExprKind::ToFloat(inner) => {
+                self.check_expr(inner, None)?;
+                Ok(Ty::Float)
+            }
+            ExprKind::Var { name, res } => {
+                let (r, t, _) = self.lookup(name, span)?;
+                *res = r;
+                if let Res::Builtin(b) = r {
+                    return self.builtin_value_type(b, span);
+                }
+                Ok(t)
+            }
+            ExprKind::Array(items) => {
+                let exp_elem = match expected.map(|t| self.tt.resolve(t)) {
+                    Some(Ty::Array(el)) => Some(*el),
+                    _ => None,
+                };
+                if let Some(el) = exp_elem {
+                    for item in items.iter_mut() {
+                        self.check_against(item, &el)?;
+                    }
+                    return Ok(Ty::Array(Box::new(el)));
+                }
+                if items.is_empty() {
+                    return Ok(Ty::Array(Box::new(self.tt.fresh())));
+                }
+                let mut types = Vec::new();
+                for item in items.iter_mut() {
+                    types.push(self.check_expr(item, None)?);
+                }
+                // Mixing ints and floats gives a float array.
+                let has_float = types.iter().any(|t| self.tt.resolve(t) == Ty::Float);
+                let elem = if has_float {
+                    Ty::Float
+                } else {
+                    types[0].clone()
+                };
+                for (item, t) in items.iter_mut().zip(types.iter()) {
+                    if has_float && self.tt.resolve(t) == Ty::Int {
+                        wrap_to_float(item);
+                        continue;
+                    }
+                    if self.tt.unify(t, &elem).is_err() {
+                        return err(
+                            format!(
+                                "all elements of an array must have the same type: expected {}, found {}",
+                                self.show(&elem),
+                                self.show(t)
+                            ),
+                            item.span,
+                        );
+                    }
+                }
+                Ok(Ty::Array(Box::new(elem)))
+            }
+            ExprKind::Unary(UnOp::Neg, inner) => {
+                let t = self.check_expr(inner, None)?;
+                self.tt.restrict(&t, K_NUM).map_err(|_| {
+                    FlockError::check(format!("cannot negate {}", self.an(&t)), span)
+                })?;
+                Ok(t)
+            }
+            ExprKind::Unary(UnOp::Not, inner) => {
+                self.check_against(inner, &Ty::Bool)?;
+                Ok(Ty::Bool)
+            }
+            ExprKind::Binary(op, a, b) => {
+                let op = *op;
+                let ta = self.check_expr(a, None)?;
+                let tb = self.check_expr(b, None)?;
+                self.binary_type(op, &ta, &tb, span)
+            }
+            ExprKind::Logical(_, a, b) => {
+                self.check_against(a, &Ty::Bool)?;
+                self.check_against(b, &Ty::Bool)?;
+                Ok(Ty::Bool)
+            }
+            ExprKind::Range(a, b) => {
+                self.check_against(a, &Ty::Int)?;
+                self.check_against(b, &Ty::Int)?;
+                Ok(Ty::Range)
+            }
+            ExprKind::Index { target, index } => {
+                let t = self.check_expr(target, None)?;
+                self.check_against(index, &Ty::Int)?;
+                match self.tt.resolve(&t) {
+                    Ty::Array(el) => Ok(*el),
+                    Ty::Str => Ok(Ty::Str),
+                    Ty::Range => Ok(Ty::Int),
+                    Ty::Var(_) => self.elem_of(&t, span, "index into"),
+                    other => err(format!("cannot index into {}", self.an(&other)), span),
+                }
+            }
+            ExprKind::Field {
+                target,
+                name,
+                index,
+            } => {
+                let t = self.check_expr(target, None)?;
+                let (i, ft) = self.field_of(&t, name, span)?;
+                *index = i;
+                Ok(ft)
+            }
+            ExprKind::StructLit {
+                name,
+                fields,
+                layout,
+            } => {
+                let Some(&id) = self.struct_ids.get(name.as_str()) else {
+                    return err(format!("unknown struct `{name}`"), span);
+                };
+                let info = self.tt.structs[id as usize].clone();
+                for (fname, _, fspan) in fields.iter() {
+                    if !info.fields.iter().any(|(n, _)| n == fname) {
+                        return err(format!("`{name}` has no field `{fname}`"), *fspan);
+                    }
+                }
+                let mut ordered = Vec::with_capacity(info.fields.len());
+                for (fname, fty) in &info.fields {
+                    let Some(pos) = fields.iter().position(|(n, _, _)| n == fname) else {
+                        return err(format!("missing field `{fname}` in `{name}`"), span);
+                    };
+                    let (n, mut v, s) = fields.remove(pos);
+                    self.check_against(&mut v, fty)?;
+                    ordered.push((n, v, s));
+                }
+                *fields = ordered;
+                *layout = Some(info.layout.clone());
+                Ok(Ty::Struct(id))
+            }
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Var { name, res } = &mut callee.kind {
+                    let (r, t, _) = self.lookup(name, callee.span)?;
+                    *res = r;
+                    if let Res::Builtin(b) = r {
+                        return self.builtin_call(b, args, span);
+                    }
+                    let what = format!("`{name}`");
+                    return self.call_type(&t, args, span, &what);
+                }
+                let t = self.check_expr(callee, None)?;
+                self.call_type(&t, args, span, "this function")
+            }
+            ExprKind::Lambda(def) => {
+                let def = Rc::get_mut(def).expect("unshared AST");
+                self.check_lambda(def, expected, span)
+            }
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.check_cond(cond, "an `if` condition")?;
+                let then_ty = self.check_block(then, true, expected, None)?;
+                match otherwise {
+                    None => {
+                        if !self.tt.is_unit(&then_ty) {
+                            return err(
+                                "an `if` without `else` has no value when the condition is false; add an `else` branch",
+                                span,
+                            );
+                        }
+                        Ok(Ty::Unit)
+                    }
+                    Some(o) => {
+                        let else_ty = self.check_expr(o, expected.or(Some(&then_ty)))?;
+                        if self.tt.unify(&then_ty, &else_ty).is_err() {
+                            return err(
+                                format!(
+                                    "the branches of this `if` have different types: {} and {}",
+                                    self.show(&then_ty),
+                                    self.show(&else_ty)
+                                ),
+                                span,
+                            );
+                        }
+                        Ok(then_ty)
+                    }
+                }
+            }
+            ExprKind::Block(b) => self.check_block(b, true, expected, None),
+        }
+    }
+
+    fn call_type(&mut self, t: &Ty, args: &mut [Expr], span: Span, what: &str) -> CResult<Ty> {
+        let ft = match self.tt.resolve(t) {
+            Ty::Fn(ps, r) => Ty::Fn(ps, r),
+            Ty::Var(_) => {
+                let ps: Vec<Ty> = args.iter().map(|_| self.tt.fresh()).collect();
+                let r = self.tt.fresh();
+                let f = Ty::Fn(ps, Box::new(r));
+                self.tt
+                    .unify(t, &f)
+                    .map_err(|_| FlockError::check("this is not a function", span))?;
+                f
+            }
+            other => return err(format!("{} is not callable", self.an(&other)), span),
+        };
+        let Ty::Fn(ps, r) = ft else { unreachable!() };
+        if ps.len() != args.len() {
+            return err(
+                format!(
+                    "{what} takes {} argument{}, but {} {} given",
+                    ps.len(),
+                    plural(ps.len()),
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" }
+                ),
+                span,
+            );
+        }
+        for (a, p) in args.iter_mut().zip(ps.iter()) {
+            self.check_against(a, p)?;
+        }
+        Ok(*r)
+    }
+
+    fn binary_type(&mut self, op: BinOp, ta: &Ty, tb: &Ty, span: Span) -> CResult<Ty> {
+        let ra = self.tt.resolve(ta);
+        let rb = self.tt.resolve(tb);
+        let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        let fail = |this: &Self| {
+            let hint = if ra == Ty::Str || rb == Ty::Str {
+                " (use str(x) to turn a value into a string)"
+            } else {
+                ""
+            };
+            FlockError::check(
+                format!(
+                    "cannot apply `{}` to {} and {}{hint}",
+                    op.symbol(),
+                    this.show(&ra),
+                    this.show(&rb)
+                ),
+                span,
+            )
+        };
+        match op {
+            BinOp::Eq | BinOp::NotEq => {
+                if is_num(&ra) && is_num(&rb) {
+                    return Ok(Ty::Bool);
+                }
+                if self.tt.unify(&ra, &rb).is_err() {
+                    return err(
+                        format!(
+                            "comparing {} with {} is always {}",
+                            self.an(&ra),
+                            self.an(&rb),
+                            op == BinOp::NotEq
+                        ),
+                        span,
+                    );
+                }
+                Ok(Ty::Bool)
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                if is_num(&ra) && is_num(&rb) {
+                    return Ok(Ty::Bool);
+                }
+                if self.tt.unify(&ra, &rb).is_err() || self.tt.restrict(&ra, K_ORD).is_err() {
+                    return err(
+                        format!(
+                            "cannot compare {} and {} with `{}`",
+                            self.show(&ra),
+                            self.show(&rb),
+                            op.symbol()
+                        ),
+                        span,
+                    );
+                }
+                Ok(Ty::Bool)
+            }
+            _ => {
+                let allowed = if op == BinOp::Add { K_ADD } else { K_NUM };
+                // Two numbers: int with int stays int (except `/`), otherwise float.
+                if is_num(&ra) && is_num(&rb) {
+                    return Ok(if op == BinOp::Div || ra == Ty::Float || rb == Ty::Float {
+                        Ty::Float
+                    } else {
+                        Ty::Int
+                    });
+                }
+                // An unknown type next to a number becomes that number type.
+                match (&ra, &rb) {
+                    (Ty::Var(_), t) | (t, Ty::Var(_)) if is_num(t) => {
+                        let (v, t) = if matches!(ra, Ty::Var(_)) {
+                            (&ra, &rb)
+                        } else {
+                            (&rb, &ra)
+                        };
+                        self.tt.unify(v, t).map_err(|_| fail(self))?;
+                        return Ok(if op == BinOp::Div {
+                            Ty::Float
+                        } else {
+                            t.clone()
+                        });
+                    }
+                    _ => {}
+                }
+                if self.tt.unify(&ra, &rb).is_err() || self.tt.restrict(&ra, allowed).is_err() {
+                    return Err(fail(self));
+                }
+                if op == BinOp::Div {
+                    return Ok(Ty::Float);
+                }
+                Ok(ra)
+            }
+        }
+    }
+
+    // ---------- built-in functions ----------
+
+    /// The type of a built-in used as a value, e.g. `reduce(xs, max)`.
+    fn builtin_value_type(&mut self, name: &str, span: Span) -> CResult<Ty> {
+        let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
+        Ok(match name {
+            "abs" => {
+                let v = self.tt.fresh_with(K_NUM);
+                f(vec![v.clone()], v)
+            }
+            "sqrt" | "exp" => {
+                let v = self.tt.fresh_with(K_NUM);
+                f(vec![v], Ty::Float)
+            }
+            "min" | "max" | "pow" => {
+                let v = self.tt.fresh_with(K_NUM);
+                f(vec![v.clone(), v.clone()], v)
+            }
+            "str" | "type_of" => {
+                let v = self.tt.fresh();
+                f(vec![v], Ty::Str)
+            }
+            "int" => {
+                let v = self.tt.fresh();
+                f(vec![v], Ty::Int)
+            }
+            "float" => {
+                let v = self.tt.fresh();
+                f(vec![v], Ty::Float)
+            }
+            "len" => {
+                let v = self.tt.fresh_with(K_STR | K_ARRAY | K_OTHER);
+                f(vec![v], Ty::Int)
+            }
+            other => {
+                return err(
+                    format!(
+                    "`{other}` can only be called directly; wrap it in a lambda to pass it around"
+                ),
+                    span,
+                )
+            }
+        })
+    }
+
+    fn builtin_call(&mut self, name: &str, args: &mut [Expr], span: Span) -> CResult<Ty> {
+        let arity = |n: usize| -> CResult<()> {
+            if args.len() == n {
+                Ok(())
+            } else {
+                err(
+                    format!(
+                        "`{name}` takes {n} argument{}, but {} {} given",
+                        plural(n),
+                        args.len(),
+                        if args.len() == 1 { "was" } else { "were" }
+                    ),
+                    span,
+                )
+            }
+        };
+        let fnty = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
+        match name {
+            "show" => {
+                for a in args.iter_mut() {
+                    self.check_expr(a, None)?;
+                }
+                Ok(Ty::Unit)
+            }
+            "len" => {
+                arity(1)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                self.elem_of(&t, args[0].span, "take the length of")?;
+                Ok(Ty::Int)
+            }
+            "map" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t, args[0].span, "map over")?;
+                let b = self.tt.fresh();
+                self.check_against(&mut args[1], &fnty(vec![a], b.clone()))?;
+                Ok(Ty::Array(Box::new(b)))
+            }
+            "filter" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t, args[0].span, "filter")?;
+                self.check_against(&mut args[1], &fnty(vec![a.clone()], Ty::Bool))?;
+                Ok(Ty::Array(Box::new(a)))
+            }
+            "reduce" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t, args[0].span, "reduce")?;
+                self.check_against(&mut args[1], &fnty(vec![a.clone(), a.clone()], a.clone()))?;
+                Ok(a)
+            }
+            "fold" => {
+                arity(3)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t, args[0].span, "fold")?;
+                let b = self.check_expr(&mut args[1], None)?;
+                self.check_against(&mut args[2], &fnty(vec![b.clone(), a], b.clone()))?;
+                Ok(b)
+            }
+            "push" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let el = match self.tt.resolve(&t) {
+                    Ty::Array(el) => *el,
+                    Ty::Var(_) => self.elem_of(&t, args[0].span, "push onto")?,
+                    other => {
+                        return err(
+                            format!("`push` needs an array, found {}", self.show(&other)),
+                            args[0].span,
+                        )
+                    }
+                };
+                self.check_against(&mut args[1], &el)?;
+                Ok(Ty::Array(Box::new(el)))
+            }
+            "str" | "type_of" => {
+                arity(1)?;
+                self.check_expr(&mut args[0], None)?;
+                Ok(Ty::Str)
+            }
+            "int" | "float" => {
+                arity(1)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let ok = match self.tt.resolve(&t) {
+                    Ty::Int | Ty::Float | Ty::Str | Ty::Var(_) => true,
+                    Ty::Bool => name == "int",
+                    _ => false,
+                };
+                if !ok {
+                    return err(
+                        format!("cannot convert {} to {name}", self.an(&t)),
+                        args[0].span,
+                    );
+                }
+                Ok(if name == "int" { Ty::Int } else { Ty::Float })
+            }
+            "abs" | "sqrt" | "exp" => {
+                arity(1)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                self.tt
+                    .restrict(&t, K_NUM)
+                    .map_err(|m| FlockError::check(format!("`{name}`: {m}"), args[0].span))?;
+                Ok(if name == "abs" { t } else { Ty::Float })
+            }
+            "min" | "max" | "pow" => {
+                arity(2)?;
+                let ta = self.check_expr(&mut args[0], None)?;
+                let tb = self.check_expr(&mut args[1], None)?;
+                for (t, a) in [(&ta, &args[0]), (&tb, &args[1])] {
+                    self.tt
+                        .restrict(t, K_NUM)
+                        .map_err(|m| FlockError::check(format!("`{name}`: {m}"), a.span))?;
+                }
+                let (ra, rb) = (self.tt.resolve(&ta), self.tt.resolve(&tb));
+                if ra == Ty::Float || rb == Ty::Float {
+                    return Ok(Ty::Float);
+                }
+                if ra == Ty::Int && rb == Ty::Int {
+                    return Ok(Ty::Int);
+                }
+                let _ = self.tt.unify(&ta, &tb);
+                Ok(ta)
+            }
+            other => err(format!("unknown function `{other}`"), span),
+        }
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+fn is_builtin_type(name: &str) -> bool {
+    matches!(name, "int" | "float" | "bool" | "str" | "range")
+}
+
+fn wrap_to_float(e: &mut Expr) {
+    let span = e.span;
+    let inner = std::mem::replace(
+        e,
+        Expr {
+            kind: ExprKind::Int(0),
+            span,
+        },
+    );
+    *e = Expr {
+        kind: ExprKind::ToFloat(Box::new(inner)),
+        span,
+    };
+}
+
+/// Does this block return a value on every path?
+fn always_returns(block: &Block) -> bool {
+    match block.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_)) => true,
+        Some(StmtKind::Expr(e)) => expr_always_returns(e),
+        _ => false,
+    }
+}
+
+fn expr_always_returns(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If {
+            then,
+            otherwise: Some(o),
+            ..
+        } => always_returns(then) && expr_always_returns(o),
+        ExprKind::Block(b) => always_returns(b),
+        _ => false,
+    }
+}

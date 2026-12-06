@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/err_arg_type.flk:2:13
+  |
+2 | show(add(1, "2"))
+  |             ^^^

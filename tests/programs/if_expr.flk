@@ -5,4 +5,5 @@ let grade = if x > 9 { "A" }
 else if x > 6 { "B" }
 else { "C" }
 show(grade)
-show(if false { 1 })
+if false { show("never") }
+show(if x > 100 { "huge" } else { "fine" })

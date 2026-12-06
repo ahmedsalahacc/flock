@@ -1,0 +1,9 @@
+// Values that are used, or explicitly discarded, are fine.
+var xs = [1, 2]
+xs = push(xs, 3)
+let _ = push(xs, 4)
+let total = if len(xs) > 2 { "long" } else { "short" }
+if total == "long" { show("long list") }
+fn log(msg: str) { show("log: " + msg) }
+log("ok")
+show(xs)

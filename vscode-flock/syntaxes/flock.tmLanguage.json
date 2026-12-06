@@ -6,6 +6,7 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#pods" },
+    { "include": "#struct-def" },
     { "include": "#function-def" },
     { "include": "#declarations" },
     { "include": "#keywords" },
@@ -13,7 +14,9 @@
     { "include": "#numbers" },
     { "include": "#types" },
     { "include": "#builtins" },
+    { "include": "#struct-lit" },
     { "include": "#calls" },
+    { "include": "#fields" },
     { "include": "#operators" }
   ],
   "repository": {
@@ -38,6 +41,21 @@
         { "name": "keyword.control.await.flock", "match": "\\bawait\\b" }
       ]
     },
+    "struct-def": {
+      "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.struct.flock" },
+        "2": { "name": "entity.name.type.struct.flock" }
+      }
+    },
+    "struct-lit": {
+      "match": "\\b([A-Z][A-Za-z0-9_]*)\\s*(?=\\{)",
+      "captures": { "1": { "name": "entity.name.type.struct.flock" } }
+    },
+    "fields": {
+      "match": "(?<=[^.]\\.)([A-Za-z_][A-Za-z0-9_]*)\\b(?!\\s*\\()",
+      "captures": { "1": { "name": "variable.other.property.flock" } }
+    },
     "function-def": {
       "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
@@ -56,7 +74,7 @@
       "patterns": [
         { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return)\\b" },
         { "name": "keyword.operator.logical.flock", "match": "\\b(and|or|not)\\b" },
-        { "name": "storage.type.flock", "match": "\\b(let|var|fn)\\b" }
+        { "name": "storage.type.flock", "match": "\\b(let|var|fn|struct)\\b" }
       ]
     },
     "constants": {
@@ -75,7 +93,7 @@
           "match": "(:|->)\\s*\\[*\\s*([A-Za-z_][A-Za-z0-9_]*)",
           "captures": { "2": { "name": "entity.name.type.flock" } }
         },
-        { "name": "support.type.primitive.flock", "match": "\\b(int|float|bool|str|f32|i32|u32)\\b(?!\\s*\\()" }
+        { "name": "support.type.primitive.flock", "match": "\\b(int|float|bool|str|range|f32|i32|u32)\\b(?!\\s*\\()" }
       ]
     },
     "builtins": {

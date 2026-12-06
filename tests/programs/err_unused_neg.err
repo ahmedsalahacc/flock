@@ -1,0 +1,5 @@
+error[check]: this value is unused. If this line continues the previous one, put the operator at the end of the previous line instead
+ --> tests/programs/err_unused_neg.flk:2:13
+  |
+2 |             - 3
+  |             ^

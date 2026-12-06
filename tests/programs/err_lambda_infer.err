@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/err_lambda_infer.flk:3:13
+  |
+3 | show(double("four"))
+  |             ^^^^^^

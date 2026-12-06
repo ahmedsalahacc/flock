@@ -14,13 +14,20 @@ use crate::error::{FlockError, Span};
 use crate::lexer::{Keyword, Token, TokenKind};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
-    let mut p = Parser { tokens, pos: 0 };
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        no_struct: false,
+    };
     p.program()
 }
 
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// True while parsing an `if`/`while`/`for` header, where `name {`
+    /// starts the body, not a struct literal.
+    no_struct: bool,
 }
 
 // Binding powers.
@@ -194,6 +201,7 @@ impl Parser {
                     mutable,
                     ty,
                     value,
+                    target: Res::Unresolved,
                 }
             }
             TokenKind::Kw(Keyword::Fn) => {
@@ -207,6 +215,16 @@ impl Parser {
                 let (name, _) = self.expect_ident("a function name")?;
                 let def = self.fn_rest(Some(name), start)?;
                 StmtKind::Fn(Rc::new(def))
+            }
+            TokenKind::Kw(Keyword::Struct) => {
+                if !top_level {
+                    return Err(FlockError::syntax(
+                        "structs can only be declared at the top level",
+                        start,
+                    ));
+                }
+                self.advance();
+                StmtKind::Struct(self.struct_def(start)?)
             }
             TokenKind::Kw(Keyword::Return) => {
                 self.advance();
@@ -230,7 +248,7 @@ impl Parser {
             }
             TokenKind::Kw(Keyword::While) => {
                 self.advance();
-                let cond = self.expr(0)?;
+                let cond = self.header_expr()?;
                 let body = self.block()?;
                 StmtKind::While { cond, body }
             }
@@ -241,9 +259,14 @@ impl Parser {
                     return Err(self.error_here("`in`"));
                 }
                 self.advance();
-                let iter = self.expr(0)?;
+                let iter = self.header_expr()?;
                 let body = self.block()?;
-                StmtKind::For { var, iter, body }
+                StmtKind::For {
+                    var,
+                    iter,
+                    body,
+                    slot: 0,
+                }
             }
             _ => {
                 let e = self.expr(0)?;
@@ -251,7 +274,7 @@ impl Parser {
                     let eq = self.advance();
                     if !is_assignable(&e) {
                         return Err(FlockError::syntax(
-                            "can only assign to a variable or an element like `xs[i]`",
+                            "can only assign to a variable, an element like `xs[i]` or a field like `p.x`",
                             eq.span,
                         ));
                     }
@@ -283,7 +306,52 @@ impl Parser {
             ret,
             body,
             span,
+            frame_size: 0,
+            captures: Vec::new(),
+            global: 0,
         })
+    }
+
+    /// `Name { field: type, ... }` after `struct`.
+    fn struct_def(&mut self, span: Span) -> Result<StructDef, FlockError> {
+        let (name, _) = self.expect_ident("a struct name")?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut fields: Vec<FieldDef> = Vec::new();
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) {
+            let (fname, fspan) = self.expect_ident("a field name")?;
+            if fields.iter().any(|f| f.name == fname) {
+                return Err(FlockError::syntax(
+                    format!("field `{fname}` appears twice"),
+                    fspan,
+                ));
+            }
+            self.expect(TokenKind::Colon, "`:` and a type (e.g. `x: float`)")?;
+            let ty = self.type_ann()?;
+            fields.push(FieldDef {
+                name: fname,
+                ty,
+                span: fspan,
+            });
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else if !self.at(&TokenKind::Newline) && !self.at(&TokenKind::RBrace) {
+                return Err(self.error_here("`,`, a new line or `}`"));
+            }
+            self.skip_newlines();
+        }
+        self.advance(); // `}`
+        Ok(StructDef { name, fields, span })
+    }
+
+    /// The condition of `if`/`while` or the iterable of `for`: no struct
+    /// literals at the top level, so `if x {` opens the body.
+    fn header_expr(&mut self) -> Result<Expr, FlockError> {
+        let saved = self.no_struct;
+        self.no_struct = true;
+        let r = self.expr(0);
+        self.no_struct = saved;
+        r
     }
 
     /// Parameter list after `(`, through `)`.
@@ -317,28 +385,43 @@ impl Parser {
         Ok(params)
     }
 
-    /// `int`, `float`, `[int]`, `[[float]]`, `Future[int]`.
-    fn type_ann(&mut self) -> Result<TypeAnn, FlockError> {
+    /// `int`, `[float]`, `[[int]]`, `fn(int, int) -> bool`, `Point`.
+    fn type_ann(&mut self) -> Result<TypeExpr, FlockError> {
         let span = self.peek().span;
-        let text = self.type_text()?;
-        Ok(TypeAnn { text, span })
-    }
-
-    fn type_text(&mut self) -> Result<String, FlockError> {
-        if self.at(&TokenKind::LBracket) {
-            self.advance();
-            let inner = self.type_text()?;
-            self.expect(TokenKind::RBracket, "`]`")?;
-            return Ok(format!("[{inner}]"));
-        }
-        let (name, _) = self.expect_ident("a type")?;
-        if self.at(&TokenKind::LBracket) {
-            self.advance();
-            let inner = self.type_text()?;
-            self.expect(TokenKind::RBracket, "`]`")?;
-            return Ok(format!("{name}[{inner}]"));
-        }
-        Ok(name)
+        let kind = match self.peek_kind() {
+            TokenKind::LBracket => {
+                self.advance();
+                let inner = self.type_ann()?;
+                self.expect(TokenKind::RBracket, "`]`")?;
+                TypeExprKind::Array(Box::new(inner))
+            }
+            TokenKind::Kw(Keyword::Fn) => {
+                self.advance();
+                self.expect(TokenKind::LParen, "`(`")?;
+                let mut params = Vec::new();
+                while !self.at(&TokenKind::RParen) {
+                    params.push(self.type_ann()?);
+                    if self.at(&TokenKind::Comma) {
+                        self.advance();
+                    } else if !self.at(&TokenKind::RParen) {
+                        return Err(self.error_here("`,` or `)`"));
+                    }
+                }
+                self.advance();
+                let ret = if self.at(&TokenKind::Arrow) {
+                    self.advance();
+                    Some(Box::new(self.type_ann()?))
+                } else {
+                    None
+                };
+                TypeExprKind::Fn(params, ret)
+            }
+            _ => {
+                let (name, _) = self.expect_ident("a type")?;
+                TypeExprKind::Named(name)
+            }
+        };
+        Ok(TypeExpr { kind, span })
     }
 
     // ---------- expressions ----------
@@ -414,7 +497,7 @@ impl Parser {
                 TokenKind::LParen => {
                     let open = self.advance();
                     let args = self.list(TokenKind::RParen, "`)`")?;
-                    let span = if let ExprKind::Var(_) = e.kind {
+                    let span = if let ExprKind::Var { .. } = e.kind {
                         e.span
                     } else {
                         open.span
@@ -427,10 +510,26 @@ impl Parser {
                         span,
                     };
                 }
+                TokenKind::Dot => {
+                    let dot = self.advance();
+                    let (name, _) = self.expect_ident("a field name after `.`")?;
+                    e = Expr {
+                        kind: ExprKind::Field {
+                            target: Box::new(e),
+                            name,
+                            index: 0,
+                        },
+                        span: dot.span,
+                    };
+                }
                 TokenKind::LBracket => {
                     let open = self.advance();
                     self.skip_newlines();
-                    let index = self.expr(0)?;
+                    let saved = self.no_struct;
+                    self.no_struct = false;
+                    let index = self.expr(0);
+                    self.no_struct = saved;
+                    let index = index?;
                     self.skip_newlines();
                     self.expect(TokenKind::RBracket, "`]`")?;
                     e = Expr {
@@ -472,7 +571,13 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                ExprKind::Var(name)
+                if !self.no_struct && self.is_struct_lit_ahead() {
+                    return self.struct_lit(name, span);
+                }
+                ExprKind::Var {
+                    name,
+                    res: Res::Unresolved,
+                }
             }
             TokenKind::LBracket => {
                 self.advance();
@@ -484,7 +589,11 @@ impl Parser {
                 }
                 self.advance();
                 self.skip_newlines();
-                let inner = self.expr(0)?;
+                let saved = self.no_struct;
+                self.no_struct = false;
+                let inner = self.expr(0);
+                self.no_struct = saved;
+                let inner = inner?;
                 self.skip_newlines();
                 self.expect(TokenKind::RParen, "`)`")?;
                 return Ok(inner);
@@ -510,6 +619,14 @@ impl Parser {
 
     /// Comma-separated expressions up to `close` (newlines allowed, trailing comma allowed).
     fn list(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
+        let saved = self.no_struct;
+        self.no_struct = false;
+        let r = self.list_inner(close, what);
+        self.no_struct = saved;
+        r
+    }
+
+    fn list_inner(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
         let mut items = Vec::new();
         self.skip_newlines();
         while !self.at(&close) {
@@ -524,6 +641,63 @@ impl Parser {
         }
         self.advance();
         Ok(items)
+    }
+
+    /// After a name: is this `Name { field: ...` or `Name {}`?
+    fn is_struct_lit_ahead(&self) -> bool {
+        if self.peek_kind() != &TokenKind::LBrace {
+            return false;
+        }
+        let mut i = 1;
+        while self.peek_at(i) == &TokenKind::Newline {
+            i += 1;
+        }
+        match self.peek_at(i) {
+            TokenKind::RBrace => true,
+            TokenKind::Ident(_) => self.peek_at(i + 1) == &TokenKind::Colon,
+            _ => false,
+        }
+    }
+
+    /// `{ field: expr, ... }` after a struct name.
+    fn struct_lit(&mut self, name: String, span: Span) -> Result<Expr, FlockError> {
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let saved = self.no_struct;
+        self.no_struct = false;
+        let mut fields: Vec<(String, Expr, Span)> = Vec::new();
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) {
+            let (fname, fspan) = self.expect_ident("a field name")?;
+            if fields.iter().any(|(n, _, _)| *n == fname) {
+                self.no_struct = saved;
+                return Err(FlockError::syntax(
+                    format!("field `{fname}` is given twice"),
+                    fspan,
+                ));
+            }
+            self.expect(TokenKind::Colon, "`:`")?;
+            self.skip_newlines();
+            let value = self.expr(0)?;
+            fields.push((fname, value, fspan));
+            self.skip_newlines();
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+                self.skip_newlines();
+            } else if !self.at(&TokenKind::RBrace) {
+                self.no_struct = saved;
+                return Err(self.error_here("`,` or `}`"));
+            }
+        }
+        self.advance();
+        self.no_struct = saved;
+        Ok(Expr {
+            kind: ExprKind::StructLit {
+                name,
+                fields,
+                layout: None,
+            },
+            span,
+        })
     }
 
     /// At `(`: is this `( ... ) =>`?
@@ -571,6 +745,9 @@ impl Parser {
             ret: None,
             body,
             span: open.span,
+            frame_size: 0,
+            captures: Vec::new(),
+            global: 0,
         };
         Ok(Expr {
             kind: ExprKind::Lambda(Rc::new(def)),
@@ -581,7 +758,7 @@ impl Parser {
     /// `if cond { ... } else if cond { ... } else { ... }`
     fn if_expr(&mut self) -> Result<Expr, FlockError> {
         let if_tok = self.advance();
-        let cond = self.expr(0)?;
+        let cond = self.header_expr()?;
         let then = self.block()?;
         // `else` may sit on the next line after `}`.
         let save = self.pos;
@@ -615,8 +792,8 @@ impl Parser {
 
 fn is_assignable(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Var(_) => true,
-        ExprKind::Index { target, .. } => is_assignable(target),
+        ExprKind::Var { .. } => true,
+        ExprKind::Index { target, .. } | ExprKind::Field { target, .. } => is_assignable(target),
         _ => false,
     }
 }
@@ -636,7 +813,10 @@ mod tests {
             ExprKind::Float(n) => format!("{n:?}"),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Str(s) => format!("{s:?}"),
-            ExprKind::Var(v) => v.clone(),
+            ExprKind::Var { name, .. } => name.clone(),
+            ExprKind::Field { target, name, .. } => format!("(. {} {name})", sexpr(target)),
+            ExprKind::StructLit { name, fields, .. } => format!("({name} {})", fields.len()),
+            ExprKind::ToFloat(x) => format!("(float {})", sexpr(x)),
             ExprKind::Unary(UnOp::Neg, x) => format!("(neg {})", sexpr(x)),
             ExprKind::Unary(UnOp::Not, x) => format!("(not {})", sexpr(x)),
             ExprKind::Binary(op, a, b) => format!("({} {} {})", op.symbol(), sexpr(a), sexpr(b)),
@@ -685,6 +865,22 @@ mod tests {
         assert_eq!(e("map(xs, (x) => x * 2)"), "(call map xs (lambda 1))");
         assert_eq!(e("(a, b) => a + b"), "(lambda 2)");
         assert_eq!(e("(1 + 2)"), "(+ 1 2)");
+        assert_eq!(e("p.x + ps[0].y"), "(+ (. p x) (. ([] ps 0) y))");
+        assert_eq!(e("Point { x: 1, y: 2 }"), "(Point 2)");
+    }
+
+    #[test]
+    fn struct_literal_vs_block() {
+        // In an `if` header, `x {` starts the body.
+        assert!(matches!(
+            first("if done { show(1) }").kind,
+            StmtKind::Expr(_)
+        ));
+        assert!(matches!(
+            first("struct P {\n x: float,\n y: float\n}").kind,
+            StmtKind::Struct(_)
+        ));
+        assert!(matches!(first("p.x = 2").kind, StmtKind::Assign { .. }));
     }
 
     #[test]
