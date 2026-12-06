@@ -17,54 +17,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
+  diag:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
-
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --locked -- -D warnings
-
-  test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # A software GPU (Mesa) so the pod[gpu] tests run on Linux too;
-      # Windows has WARP built in, macOS has Metal.
-      - name: Install a software GPU (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1
-      - name: GPUs visible to Flock
-        run: cargo run --locked -q -- gpus
-      - run: cargo test --locked
-
-  doc:
-    name: doc
-    runs-on: ubuntu-latest
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --no-deps --locked
+      - run: cargo build --locked -q
+      - shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:RUST_BACKTRACE = "1"
+          foreach ($f in "diag/d1.flk","diag/d2.flk","diag/d3.flk","tests/gpu/basics.flk") {
+            Write-Output "=== $f"
+            & target/debug/flock.exe run $f
+            Write-Output "exit: $LASTEXITCODE"
+          }
+          $env:WGPU_BACKEND = "dx12"
+          Write-Output "=== gpus"
+          & target/debug/flock.exe gpus

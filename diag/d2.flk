@@ -1,0 +1,3 @@
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+let xs: [f32] = [1, 2, 3]
+show(await pod[gpu] total(xs))

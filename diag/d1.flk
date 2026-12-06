@@ -1,0 +1,3 @@
+fn dbl(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
+let xs: [f32] = [1, 2, 3]
+show(await pod[gpu] dbl(xs))
