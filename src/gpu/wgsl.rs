@@ -121,11 +121,11 @@ pub fn reduce_kernel(op: RedOp) -> String {
     s.push_str("@group(0) @binding(3) var<storage, read_write> fk_scalars: array<f32>;\n");
     s.push_str(&format!("var<workgroup> tmp: array<f32, {WORKGROUP}>;\n"));
     s.push_str(&format!(
-        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  // A 2-D dispatch can launch more workgroups than there are partial results.\n  if (wg >= (fk_meta.n + {}u) / {WORKGROUP}u) {{ return; }}\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  if (lid.x == 0u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
-        WORKGROUP - 1,
+        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  // A 2-D dispatch can launch more workgroups than there are partial\n  // results; those don't write. (Every thread still reaches each barrier:\n  // returning early before one crashes some drivers, e.g. WARP.)\n  if (lid.x == 0u && wg < (fk_meta.n + {}u) / {WORKGROUP}u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
         identity(op),
         WORKGROUP / 2,
-        combine(op, "tmp[lid.x]", "tmp[lid.x + s]")
+        combine(op, "tmp[lid.x]", "tmp[lid.x + s]"),
+        WORKGROUP - 1
     ));
     s
 }
@@ -212,15 +212,20 @@ mod tests {
     }
 
     /// Above 65,535 × 256 elements the dispatch is 2-D and launches more
-    /// workgroups than there are partial results; the extra ones must stop
-    /// before writing past the partial buffer.
+    /// workgroups than there are partial results; the extra ones must not
+    /// write past the partial buffer. They must not return before a barrier
+    /// either: WARP crashes on that.
     #[test]
-    fn extra_reduce_workgroups_stop_early() {
+    fn extra_reduce_workgroups_dont_write() {
         let src = reduce_kernel(RedOp::Sum);
         let guard = src
-            .find("if (wg >= (fk_meta.n + 255u) / 256u) { return; }")
+            .find("if (lid.x == 0u && wg < (fk_meta.n + 255u) / 256u) {")
             .expect("guard");
         assert!(guard < src.find("fk_partial[wg]").unwrap());
-        assert!(guard < src.find("workgroupBarrier").unwrap());
+        assert!(guard > src.rfind("workgroupBarrier").unwrap());
+        assert!(
+            !src.contains("return;"),
+            "no early return in a kernel with barriers"
+        );
     }
 }
