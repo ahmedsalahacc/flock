@@ -301,3 +301,87 @@ exit
     assert!(stdout.contains("> 42\n"), "stdout: {stdout}");
     assert!(stdout.contains("> 22\n"), "stdout: {stdout}");
 }
+
+/// Is the process with this id still running (and not just a zombie)?
+fn is_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z')),
+            Err(_) => false,
+        }
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
+}
+
+// Review #7: if the parent program is killed, its isolated pods must stop
+// too instead of running on with nobody to read their result.
+#[test]
+fn fix_orphaned_isolated_pod_stops() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("flock-orphan-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("orphan.flk");
+    fs::write(
+        &file,
+        "fn spin() -> int {\n  show(pod_id())\n  var n = 0\n  while true { n = n + 1 }\n  return n\n}\nshow(await pod[isolated] spin())\n",
+    )
+    .unwrap();
+    let mut parent = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", file.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run flock");
+
+    // The pod prints its own process id first (forwarded by the parent).
+    let mut line = String::new();
+    std::io::BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let worker: u32 = line.trim().parse().expect("worker pid");
+    assert!(is_alive(worker));
+
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+
+    let start = std::time::Instant::now();
+    while is_alive(worker) && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let still_running = is_alive(worker);
+    if still_running {
+        kill_pid(worker); // don't leave it burning CPU
+    }
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        !still_running,
+        "the isolated pod kept running after its parent was killed"
+    );
+}

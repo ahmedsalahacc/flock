@@ -508,6 +508,7 @@ for r in [4, -1, 7] {
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
+- If the program itself is killed or crashes, its isolated pods notice and stop too; they don't keep running in the background.
 - `pod_id()` returns the process id: different inside an isolated pod, the same as the main program inside a thread pod.
 
 See `examples/phase4/`: `two_pods.flk`, `crash.flk` and `heavy.flk` (4 thread pods vs 4 isolated pods).
@@ -613,7 +614,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |
 | `clock()` | → `float` | Seconds since the program started. |
 | `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
-| `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code: the whole program, or just the pod inside `pod[isolated]`. |
+| `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code (0 to 255; anything else is a runtime error, because some systems would wrap it around to 0 = success): the whole program, or just the pod inside `pod[isolated]`. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.

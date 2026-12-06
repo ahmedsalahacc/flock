@@ -855,10 +855,18 @@ impl Interpreter {
                     Value::Int(n) => *n,
                     _ => 1,
                 };
+                // Linux and macOS keep only 8 bits of an exit status, so a
+                // larger code could wrap around to 0 and look like success.
+                if !(0..=255).contains(&code) {
+                    return Err(rt(
+                        format!("an exit code must be between 0 and 255, got {code}"),
+                        span,
+                    ));
+                }
                 // Ends the process this code runs in: the whole program,
                 // or just the pod for `pod[isolated]`.
                 self.rt.flush();
-                std::process::exit(code.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+                std::process::exit(code as i32)
             }
             "thread_id" => Ok(Value::Int(self.thread_id as i64)),
             "clock" => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
@@ -1028,9 +1036,14 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
         })?;
     rt.trace(|| format!("pod #{id} runs in process {}", child.id()));
 
+    // The request is length-prefixed. The pipe then stays open while the pod
+    // runs: if this process dies, the OS closes it, and the worker stops.
     let mut stdin = child.stdin.take().expect("piped");
-    let written = stdin.write_all(&req.encode());
-    drop(stdin); // the worker reads until end of input
+    let bytes = req.encode();
+    let written = stdin
+        .write_all(&(bytes.len() as u64).to_le_bytes())
+        .and_then(|_| stdin.write_all(&bytes))
+        .and_then(|_| stdin.flush());
     let mut stdout = child.stdout.take().expect("piped");
 
     let mut result = None;
@@ -1050,6 +1063,7 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
             }
         }
     }
+    drop(stdin); // tells the worker we're done with it
     let status = child.wait();
     match result {
         Some(r) => r,

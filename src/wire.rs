@@ -1,7 +1,9 @@
 //! The bytes exchanged with an isolated pod's process.
 //!
-//! The parent starts `flock __worker`, writes one [`Request`] to its stdin,
-//! and reads frames from its stdout:
+//! The parent starts `flock __worker`, writes one [`Request`] to its stdin
+//! (prefixed with its length as a little-endian `u64`), keeps stdin open
+//! while the pod runs (if the parent dies, the worker sees end-of-input and
+//! stops), and reads frames from its stdout:
 //!
 //! - `O` + text: one line printed by `show` inside the pod;
 //! - `R` + result: the call's value or error (always the last frame).

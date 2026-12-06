@@ -116,11 +116,36 @@ pub fn run_worker() -> std::process::ExitCode {
     };
     let fail = |msg: String| Err(FlockError::runtime(msg, error::Span::new(1, 1, 1)));
 
+    // The request is length-prefixed; after it, stdin stays open for as long
+    // as the parent is alive.
+    let mut stdin = std::io::stdin().lock();
+    let mut len = [0u8; 8];
     let mut input = Vec::new();
-    if std::io::stdin().read_to_end(&mut input).is_err() {
+    let read = stdin.read_exact(&mut len).and_then(|_| {
+        let n = u64::from_le_bytes(len);
+        (&mut stdin).take(n).read_to_end(&mut input)?;
+        if input.len() as u64 == n {
+            Ok(())
+        } else {
+            Err(std::io::ErrorKind::UnexpectedEof.into())
+        }
+    });
+    drop(stdin);
+    if read.is_err() {
         send_result(&fail("the isolated pod couldn't read its request".into()));
         return std::process::ExitCode::FAILURE;
     }
+    // If the parent goes away (killed or crashed), the OS closes our stdin:
+    // stop instead of running on with nobody to read the result.
+    std::thread::spawn(|| {
+        let mut rest = [0u8; 64];
+        loop {
+            match std::io::stdin().read(&mut rest) {
+                Ok(0) | Err(_) => std::process::exit(1),
+                Ok(_) => {}
+            }
+        }
+    });
     let req = match wire::Request::decode(&input) {
         Ok(r) => r,
         Err(m) => {
