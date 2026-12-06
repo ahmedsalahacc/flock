@@ -1,0 +1,13 @@
+// Lambdas and if/blocks still produce values implicitly; fns use `return`.
+let double = (x) => x * 2
+let size = if double(3) > 5 { "big" } else { "small" }
+let total = {
+  let a = 1
+  a + 2
+}
+fn nothing() { show("side effect only") }
+fn early(x) {
+  if x > 0 { return "positive" }
+  return "not positive"
+}
+show(double(4), size, total, nothing(), early(1))

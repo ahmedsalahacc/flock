@@ -2,7 +2,7 @@
 var counter = 0
 
 fn bump() {
-  counter + 1
+  return counter + 1
 }
 
 show("before")

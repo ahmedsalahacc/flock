@@ -95,12 +95,24 @@ flock run examples/phase1/bad.flk          # nice error pointing at the line
 - Type annotations on functions: `fn add(a: int, b: int) -> int`; local inference for `let`.
 - `struct Point { x: float, y: float }`, field access, struct literals.
 - `flock check <file>` reports type errors **before** running.
+- **Variable-slot resolution**: during the same pass as the type checker, turn every variable name into a numbered slot so the interpreter no longer looks up strings in hash maps. Target: roughly Python speed (`fib(30)` from ~1.0 s to ~0.2–0.3 s).
 - (Needed for phases 4–5: pods must serialize typed values; GPU needs exact types.)
+- **Unused-value check**: an expression statement whose value is thrown away is a compile error, unless its type is `()`.
+  Catches the line-break trap and ignored results of pure functions:
+  ```
+  let total = 1
+              - 2          // error: value `-2` is unused (put the operator at the end of the previous line)
+  push(xs, 4)              // error: `push` returns a new array that is unused (did you mean `xs = push(xs, 4)`?)
+  ```
+  Values that are used are fine: the last expression of a function or of an `if`/block used as a value.
+  Explicit discard: `let _ = expr`.
 
 **Done when / try it yourself**
 ```
 flock check examples/phase2/ok.flk         # no errors
 flock check examples/phase2/type_err.flk   # "expected int, found str" at line N
+flock check examples/phase2/unused.flk     # "value is unused" for a `- 2` line and an ignored push()
+flock run   examples/phase2/fib.flk        # time it: should be ~3-5x faster than Phase 1
 flock run   examples/phase2/structs.flk
 ```
 
@@ -166,12 +178,12 @@ flock check examples/phase5/bad_gpu.flk      # "show is not allowed in pod[gpu]"
   }
   ```
 - `flock bench <file>` times each kind (standalone / thread / cpu / gpu) of the same function.
-- Demo: one program that uses standalone calls, pod[thread], pod[isolated] and pod[gpu] together, with a timing report.
+- Demo: a **pipeline** that uses all placements together, with a timing report. For example: generate/read frames → `pod[gpu]` filter → `pod[isolated]` detector (a crash doesn't stop the pipeline) → `pod[thread]` aggregation → results. This is where Flock's model clearly beats the alternatives.
 
 **Done when / try it yourself**
 ```
 flock bench examples/phase6/softmax.flk      # inline vs thread vs pod vs gpu table
-flock run   examples/phase6/demo.flk         # the "pitch" program
+flock run   examples/phase6/pipeline.flk     # the "pitch" program: a mixed-placement pipeline
 ```
 
 ### Phase 7 — GPU-side loops  *(~2–3 weekends, after Phase 6 is proven)*
@@ -186,11 +198,23 @@ flock bench examples/phase7/train_loop.flk   # per-iteration host loop vs batche
 flock gpu-plan examples/phase7/train_loop.flk # shows the batched loop + stop-flag kernel
 ```
 
+### Phase 8 — Native compiler (`flock build`)  *(~3–4 weekends, once the language design is stable)*
+- Same front end (lexer, parser, type checker); new back end that turns typed code into machine code with **Cranelift** (the Rust-native code generator used by Wasmtime; much simpler than LLVM).
+- Step A: a bytecode VM as an intermediate step (~2–3× over the slot-resolved interpreter).
+- Step B: Cranelift JIT for `flock run` (near-native CPU speed).
+- Step C: `flock build main.flk` produces a standalone executable, with the pod runtime linked in.
+- The interpreter stays for the REPL and as the reference implementation that the compiler's output is tested against.
+
+**Done when / try it yourself**
+```
+flock build examples/phase8/fib.flk -o fib.exe && ./fib.exe   # same output as `flock run`
+flock bench examples/phase8/fib.flk                              # interpreter vs JIT vs native
+```
+
 ---
 
 ## Later (not planned yet)
 - **Mailboxes / channels between pods** — Ahmed's design.
-- Faster CPU execution: bytecode VM, then Cranelift JIT.
 - GPU autotuning: try several workgroup sizes per device and cache the fastest.
 - Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 7.
 - Optional vendor fast paths (CUDA/Metal/HIP) behind the same GPU IR.

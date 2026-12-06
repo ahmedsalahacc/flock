@@ -576,7 +576,20 @@ impl<W: Write> Interpreter<W> {
         let r = self.block_stmts(&def.body);
         self.frames.pop();
         match r {
-            Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
+            Err(Ctrl::Return(v)) => Ok(v),
+            // Lambdas return their last expression implicitly: `(x) => x * 2`.
+            Ok(v) if def.name.is_none() => Ok(v),
+            Ok(Value::Unit) => Ok(Value::Unit),
+            // A named `fn` must say `return`. Ending on a value is almost
+            // certainly a forgotten `return`, so it's an error, not a silent ().
+            Ok(_) => {
+                let name = def.name.as_deref().unwrap_or("function");
+                let span = def.body.stmts.last().map_or(def.span, |s| s.span);
+                Err(rt(
+                    format!("`{name}` ends with a value but doesn't return it: functions need an explicit `return` (write `return` before this line)"),
+                    span,
+                ))
+            }
             Err(Ctrl::Break(s)) => Err(rt("`break` outside a loop", s)),
             Err(Ctrl::Continue(s)) => Err(rt("`continue` outside a loop", s)),
             Err(e) => Err(e),
@@ -1002,7 +1015,8 @@ mod tests {
 
     #[test]
     fn functions_and_recursion() {
-        let src = "fn fib(n) { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }\nshow(fib(15))";
+        let src =
+            "fn fib(n) { return if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }\nshow(fib(15))";
         assert_eq!(run(src).unwrap(), "610\n");
     }
 

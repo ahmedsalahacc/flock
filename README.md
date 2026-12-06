@@ -2,7 +2,7 @@
 
 A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
-See [ROADMAP.md](ROADMAP.md) for the full plan.
+See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
 **Current status: Phase 1** — the core sequential language.
 
@@ -39,14 +39,14 @@ count = count + 1
 
 // Functions (top level only). Annotations are optional for now; checked from Phase 2.
 fn add(a: int, b: int) -> int {
-  a + b                    // the last expression is the return value
+  return a + b             // functions return values only with `return`
 }
 fn sign(x) {
-  if x < 0 { return -1 }   // or return early
-  1
+  if x < 0 { return -1 }
+  return 1
 }
 
-// Lambdas capture a snapshot of the values around them
+// Lambdas return their last expression automatically and capture a snapshot of the values around them
 let double = (x) => x * 2
 let shout = (s) => {
   let loud = s + "!"

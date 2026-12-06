@@ -1,2 +1,2 @@
-fn forever(n) { forever(n + 1) }
+fn forever(n) { return forever(n + 1) }
 forever(0)

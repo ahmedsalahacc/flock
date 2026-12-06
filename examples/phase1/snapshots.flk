@@ -2,7 +2,7 @@
 let RATE = 3                        // top-level `let` constants are visible in functions
 
 fn scale(x: int) -> int {
-  x * RATE
+  return x * RATE
 }
 
 fn main() {

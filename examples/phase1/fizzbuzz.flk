@@ -1,9 +1,9 @@
 // Loops, conditions and string building.
 fn fizzbuzz(n: int) -> str {
-  if n % 15 == 0 { "FizzBuzz" }
-  else if n % 3 == 0 { "Fizz" }
-  else if n % 5 == 0 { "Buzz" }
-  else { str(n) }
+  if n % 15 == 0 { return "FizzBuzz" }
+  if n % 3 == 0 { return "Fizz" }
+  if n % 5 == 0 { return "Buzz" }
+  return str(n)
 }
 
 fn main() {
