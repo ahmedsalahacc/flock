@@ -1,0 +1,4 @@
+show(abs(-3), abs(-2.5), sqrt(16), pow(2, 10), pow(2.0, 0.5))
+show(min(3, 7), max(3, 7), min(1.5, 1), exp(0))
+show(int(3.9), int(-3.9), float(2), type_of(1), type_of(1.0), type_of([1]), type_of(0..2))
+show(1 == 1.0, 2 < 2.5, 10 % 3, -7 % 3)

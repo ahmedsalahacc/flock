@@ -1,0 +1,14 @@
+let nums = [1, 2, 3, 4, 5]
+show(map(nums, (x) => x * x))
+show(filter(nums, (x) => x % 2 == 1))
+show(reduce(nums, (a, b) => a + b), reduce(nums, max), reduce(nums, min))
+show(fold(nums, 100, (acc, x) => acc - x))
+fn twice(f, x) { f(f(x)) }
+show(twice((x) => x + 10, 1))
+fn make_adder(n) { (x) => x + n }
+let add5 = make_adder(5)
+show(add5(1), make_adder(2)(2))
+show(map(0..4, (i) => {
+  let sq = i * i
+  sq + 1
+}))

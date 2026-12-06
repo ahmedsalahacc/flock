@@ -1,0 +1,5 @@
+error[runtime]: cannot apply `+` to str and int (use str(x) to turn a value into a string)
+ --> tests/programs/err_type_mismatch.flk:2:14
+  |
+2 | show("age: " + age)
+  |              ^

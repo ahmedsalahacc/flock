@@ -1,0 +1,9 @@
+var xs = [1, 2, 3]
+xs[1] = 20
+show(xs, len(xs), xs[2])
+show(xs + [4, 5], push(xs, 9), xs)
+var grid = [[0, 0], [0, 0]]
+grid[1][0] = 5
+show(grid)
+show([1, "two", 3.0, true, [4]])
+show([1, 2] == [1, 2], 0..3 == [0, 1, 2], [] == [])

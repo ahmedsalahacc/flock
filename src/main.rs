@@ -3,8 +3,9 @@
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use flock::interp::{Interpreter, Value};
-use flock::{lexer, parser, run_source};
+use flock::interp::Interpreter;
+use flock::value::Value;
+use flock::{lexer, parser, run_source, STACK_SIZE};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -19,6 +20,17 @@ USAGE:
 ";
 
 fn main() -> ExitCode {
+    // Run on a thread with a big stack so deep recursion reports a clean
+    // error instead of crashing.
+    std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(cli)
+        .expect("start interpreter thread")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn cli() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
@@ -53,7 +65,9 @@ fn run_file(path: &str) -> ExitCode {
         }
     };
     let stdout = io::stdout();
-    match run_source(&source, stdout.lock()) {
+    let result = run_source(&source, stdout.lock());
+    let _ = io::stdout().flush();
+    match result {
         Ok(_) => ExitCode::SUCCESS,
         Err(err) => {
             eprint!("{}", err.render(path, &source));
@@ -62,12 +76,29 @@ fn run_file(path: &str) -> ExitCode {
     }
 }
 
+/// Net count of open brackets, to know when a multi-line entry is complete.
+fn open_brackets(text: &str) -> i64 {
+    match lexer::lex(text) {
+        Ok(tokens) => tokens.iter().fold(0, |n, t| match t.kind {
+            lexer::TokenKind::LParen | lexer::TokenKind::LBracket | lexer::TokenKind::LBrace => {
+                n + 1
+            }
+            lexer::TokenKind::RParen | lexer::TokenKind::RBracket | lexer::TokenKind::RBrace => {
+                n - 1
+            }
+            _ => n,
+        }),
+        Err(_) => 0,
+    }
+}
+
 fn repl() -> ExitCode {
-    println!("flock {VERSION} repl — type an expression, or `exit` to quit");
+    println!("flock {VERSION} repl — enter code, `exit` to quit. Open brackets continue onto the next line.");
     let stdin = io::stdin();
     let mut interp = Interpreter::new(io::stdout());
+    let mut buffer = String::new();
     loop {
-        print!("> ");
+        print!("{}", if buffer.is_empty() { "> " } else { ". " });
         let _ = io::stdout().flush();
         let mut line = String::new();
         match stdin.lock().read_line(&mut line) {
@@ -78,20 +109,27 @@ fn repl() -> ExitCode {
                 break;
             }
         }
-        let input = line.trim();
-        if input.is_empty() {
+        if buffer.is_empty() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t == "exit" || t == "quit" {
+                break;
+            }
+        }
+        buffer.push_str(&line);
+        if open_brackets(&buffer) > 0 {
             continue;
         }
-        if input == "exit" || input == "quit" {
-            break;
-        }
-        let result = lexer::lex(input)
+        let input = std::mem::take(&mut buffer);
+        let result = lexer::lex(&input)
             .and_then(parser::parse)
-            .and_then(|prog| interp.run(&prog));
+            .and_then(|prog| interp.run_repl(&prog));
         match result {
             Ok(Some(Value::Unit)) | Ok(None) => {}
-            Ok(Some(v)) => println!("{v}"),
-            Err(err) => eprint!("{}", err.render("<repl>", input)),
+            Ok(Some(v)) => println!("{}", v.repr()),
+            Err(err) => eprint!("{}", err.render("<repl>", &input)),
         }
     }
     ExitCode::SUCCESS

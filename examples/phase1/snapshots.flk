@@ -1,0 +1,15 @@
+// Values, not variables: the rule pods will use later.
+let RATE = 3                        // top-level `let` constants are visible in functions
+
+fn scale(x: int) -> int {
+  x * RATE
+}
+
+fn main() {
+  var count = 10
+  let add_count = (x) => x + count  // captures a snapshot: count = 10
+  count = 99
+  show(add_count(1))                // 11, not 100
+
+  show(scale(count))                // pass values in, get values out
+}

@@ -1,0 +1,8 @@
+// Recursion and if-as-an-expression.
+fn fib(n: int) -> int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main() {
+  show("fib(25) =", fib(25))
+}

@@ -1,0 +1,5 @@
+error[runtime]: index 3 is out of bounds (length is 3)
+ --> tests/programs/err_index.flk:2:8
+  |
+2 | show(xs[3])
+  |        ^

@@ -55,6 +55,7 @@ planguage/          (repo folder; language = Flock)
       ir.rs  wgsl.rs  device.rs
   examples/phase1/ ... phase6/
   tests/programs/    // golden tests: *.flk + expected *.out
+  vscode-flock/      // VS Code syntax highlighting
 ```
 
 ---
@@ -63,7 +64,7 @@ planguage/          (repo folder; language = Flock)
 
 Every phase ends with a working `flock` binary, example programs, and golden tests. Nothing in a phase depends on a later phase.
 
-### Phase 0 — Toolchain + calculator  *(~1 evening)*
+### Phase 0 — Toolchain + calculator  *(~1 evening)*  ✅ done
 - Cargo project, `flock run <file>`, `flock repl`, `flock --version`.
 - Lexer + parser + interpreter for integer/float arithmetic and `show`.
 - Golden-test runner wired into `cargo test`.
@@ -75,7 +76,7 @@ flock repl                             # > 10 / 4  ->  2.5
 cargo test                           # all green
 ```
 
-### Phase 1 — Core sequential language  *(~1–2 weekends)*
+### Phase 1 — Core sequential language  *(~1–2 weekends)*  ✅ done
 - Types at runtime: `int`, `float`, `bool`, `str`, arrays `[T]`.
 - `let`, `var`, `fn`, `return`, `if/else`, `while`, `for i in 0..n`, recursion.
 - Lambdas `(x) => x * 2`; built-ins `len`, `map`, `filter`, `reduce`, `range`, `show`.

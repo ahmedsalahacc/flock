@@ -1,0 +1,5 @@
+error[runtime]: cannot assign to `x`: it was declared with `let` (use `var` to make it mutable)
+ --> tests/programs/err_let_assign.flk:2:1
+  |
+2 | x = 2
+  | ^

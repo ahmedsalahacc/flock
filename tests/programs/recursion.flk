@@ -1,0 +1,3 @@
+fn fact(n) { if n <= 1 { 1 } else { n * fact(n - 1) } }
+fn fib(n) { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+show(fact(20), fib(20))

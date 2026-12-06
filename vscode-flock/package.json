@@ -1,0 +1,27 @@
+{
+  "name": "flock-lang",
+  "displayName": "Flock",
+  "description": "Syntax highlighting for the Flock language (.flk)",
+  "version": "0.0.1",
+  "publisher": "flock-lang",
+  "license": "MIT",
+  "engines": { "vscode": "^1.60.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "flock",
+        "aliases": ["Flock", "flock"],
+        "extensions": [".flk"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "flock",
+        "scopeName": "source.flock",
+        "path": "./syntaxes/flock.tmLanguage.json"
+      }
+    ]
+  }
+}
