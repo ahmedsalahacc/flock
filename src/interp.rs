@@ -813,7 +813,8 @@ impl Interpreter {
             match b.mode {
                 BenchMode::AsWritten => {}
                 BenchMode::Inline => {
-                    return self.run_inline(id, kind, f, args, &waits, &what, span)
+                    let cell = Arc::new(FutureCell::new(id, kind, span, what));
+                    return self.run_inline(cell, f, args, &waits, span);
                 }
                 BenchMode::Pod(PodKind::Gpu) => match &f {
                     Value::Func(c)
@@ -991,15 +992,12 @@ impl Interpreter {
     /// `flock bench` inline mode: run a pod call as a plain call, now.
     fn run_inline(
         &mut self,
-        id: u64,
-        kind: PodKind,
+        cell: Arc<FutureCell>,
         f: Value,
         args: Vec<Value>,
         waits: &[bool],
-        what: &str,
         span: Span,
     ) -> R<Value> {
-        let cell = Arc::new(FutureCell::new(id, kind, span, what.to_string()));
         let start = Instant::now();
         let mut values = Vec::with_capacity(args.len());
         let mut failed = None;
@@ -1024,7 +1022,7 @@ impl Interpreter {
             },
         };
         if let Some(b) = self.rt.bench() {
-            b.record(what, 1, start.elapsed());
+            b.record(&cell.what, 1, start.elapsed());
         }
         cell.complete_if_empty(r);
         Ok(Value::Future(cell))
