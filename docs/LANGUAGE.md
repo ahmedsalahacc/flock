@@ -33,7 +33,7 @@ This describes **everything Flock supports today (Phase 5)**. Features planned f
 flock run <file.flk>      Check, then run a program
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
-flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses
+flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)
 flock repl                Interactive session
@@ -609,6 +609,38 @@ show(diff < 0.000001)
 ```
 
 Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error.
+
+### Choosing a GPU
+
+`flock gpus` lists each card once, with a number for every graphics API that can reach it:
+
+```
+NVIDIA GeForce RTX 3080 Ti — discrete GPU
+   1  Vulkan  <- pod[gpu]
+   2  DX12
+   3  OpenGL
+Microsoft Basic Render Driver — software (runs on the CPU)
+   4  DX12
+
+pod[gpu] uses: #1 NVIDIA GeForce RTX 3080 Ti through Vulkan
+```
+
+By default `pod[gpu]` uses the best one that works: real GPUs before software ones, and Vulkan or Metal before DX12 and OpenGL. To pick another, set `FLOCK_GPU` before running:
+
+| `FLOCK_GPU=` | Uses |
+|---|---|
+| `2` | entry 2 of `flock gpus` |
+| `vulkan`, `metal`, `dx12` or `gl` | the best GPU through that API |
+| part of a name, any case: `nvidia`, `basic` | the best GPU whose name contains it |
+| `off` (or `0`) | no GPU at all (see below) |
+
+```
+set FLOCK_GPU=basic          (Windows cmd; PowerShell: $env:FLOCK_GPU="basic"; macOS/Linux: export FLOCK_GPU=basic)
+flock gpus                   the arrow shows the entry pod[gpu] will use
+flock run bench.flk
+```
+
+A value that matches nothing (`FLOCK_GPU=amd` on a machine without one, or a number past the end of the list) is an error at `await`, just like having no GPU.
 
 ### When there's no GPU
 

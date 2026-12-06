@@ -13,6 +13,8 @@ use crate::value::Value;
 /// The device every `pod[gpu]` in this process uses.
 pub struct Gpu {
     pub info: wgpu::AdapterInfo,
+    /// Its number in `flock gpus` (from 1).
+    pub number: usize,
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// Compiled pipelines, by shader source.
@@ -21,24 +23,86 @@ pub struct Gpu {
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
 
+/// Which GPU the `FLOCK_GPU` environment variable asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    /// Not set: the best one that works.
+    Auto,
+    /// `off` or `0`: behave as if there were no GPU.
+    Off,
+    /// A number from `flock gpus` (from 1).
+    Number(usize),
+    /// A graphics API: `vulkan`, `metal`, `dx12` or `gl`.
+    Api(wgpu::Backend),
+    /// Part of a GPU's name (any case), e.g. `nvidia` or `basic`.
+    Name(String),
+}
+
+impl Choice {
+    pub fn parse(value: Option<&str>) -> Choice {
+        let v = match value {
+            Some(v) => v.trim().to_lowercase(),
+            None => return Choice::Auto,
+        };
+        match v.as_str() {
+            "" | "auto" => Choice::Auto,
+            "off" | "0" | "none" => Choice::Off,
+            "vulkan" | "vk" => Choice::Api(wgpu::Backend::Vulkan),
+            "metal" => Choice::Api(wgpu::Backend::Metal),
+            "dx12" | "d3d12" | "directx" => Choice::Api(wgpu::Backend::Dx12),
+            "gl" | "opengl" | "gles" => Choice::Api(wgpu::Backend::Gl),
+            _ => match v.parse::<usize>() {
+                Ok(n) => Choice::Number(n),
+                Err(_) => Choice::Name(v),
+            },
+        }
+    }
+
+    pub fn from_env() -> Choice {
+        Choice::parse(std::env::var("FLOCK_GPU").ok().as_deref())
+    }
+
+    /// The numbers (indexes into `list`, which is in `flock gpus` order)
+    /// this choice allows, best first.
+    pub fn candidates(&self, list: &[wgpu::AdapterInfo]) -> Result<Vec<usize>, String> {
+        let all = 0..list.len();
+        let found: Vec<usize> = match self {
+            Choice::Off => return Err("no GPU available: disabled by FLOCK_GPU=off".into()),
+            Choice::Auto => all.collect(),
+            Choice::Number(n) => {
+                if *n > list.len() {
+                    return Err(format!(
+                        "FLOCK_GPU={n}, but there {} only {} GPU entr{}",
+                        if list.len() == 1 { "is" } else { "are" },
+                        list.len(),
+                        if list.len() == 1 { "y" } else { "ies" }
+                    ));
+                }
+                vec![n - 1]
+            }
+            Choice::Api(b) => all.filter(|&i| list[i].backend == *b).collect(),
+            Choice::Name(s) => all
+                .filter(|&i| list[i].name.to_lowercase().contains(s.as_str()))
+                .collect(),
+        };
+        if found.is_empty() {
+            return Err(match self {
+                Choice::Api(b) => format!("FLOCK_GPU={} matches no GPU", api_name(*b)),
+                Choice::Name(n) => format!("FLOCK_GPU={n} matches no GPU"),
+                _ => "no GPU adapters found".to_string(),
+            });
+        }
+        Ok(found)
+    }
+}
+
 /// `FLOCK_GPU=off` makes Flock behave as if there were no GPU.
 pub fn disabled() -> bool {
-    std::env::var("FLOCK_GPU").is_ok_and(|v| v == "off" || v == "0")
+    Choice::from_env() == Choice::Off
 }
 
 fn instance() -> wgpu::Instance {
     wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default())
-}
-
-/// Every adapter `wgpu` can see, best first.
-pub fn adapters() -> Vec<wgpu::AdapterInfo> {
-    let mut list: Vec<wgpu::AdapterInfo> = instance()
-        .enumerate_adapters(wgpu::Backends::all())
-        .iter()
-        .map(|a| a.get_info())
-        .collect();
-    list.sort_by_key(|i| rank(i.device_type));
-    list
 }
 
 fn rank(t: wgpu::DeviceType) -> u8 {
@@ -51,15 +115,121 @@ fn rank(t: wgpu::DeviceType) -> u8 {
     }
 }
 
-pub fn describe(info: &wgpu::AdapterInfo) -> String {
-    let kind = match info.device_type {
+fn api_rank(b: wgpu::Backend) -> u8 {
+    match b {
+        wgpu::Backend::Vulkan => 0,
+        wgpu::Backend::Metal => 1,
+        wgpu::Backend::Dx12 => 2,
+        wgpu::Backend::Gl => 3,
+        _ => 4,
+    }
+}
+
+/// The name of a graphics API, as `flock gpus` shows it.
+pub fn api_name(b: wgpu::Backend) -> &'static str {
+    match b {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DX12",
+        wgpu::Backend::Gl => "OpenGL",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        _ => "other",
+    }
+}
+
+pub fn kind_name(t: wgpu::DeviceType) -> &'static str {
+    match t {
         wgpu::DeviceType::DiscreteGpu => "discrete GPU",
         wgpu::DeviceType::IntegratedGpu => "integrated GPU",
         wgpu::DeviceType::VirtualGpu => "virtual GPU",
         wgpu::DeviceType::Cpu => "software (runs on the CPU)",
         wgpu::DeviceType::Other => "other",
+    }
+}
+
+/// The physical card behind an adapter. OpenGL adds driver details after a
+/// `/` ("NVIDIA GeForce RTX 3080 Ti/PCIe/SSE2"), so they're left out.
+fn card_key(info: &wgpu::AdapterInfo) -> String {
+    let name = info.name.split('/').next().unwrap_or("");
+    name.trim().to_lowercase()
+}
+
+/// One physical card and the ways (graphics APIs) to reach it.
+pub struct Card {
+    pub name: String,
+    pub kind: wgpu::DeviceType,
+    /// Indexes into the ordered adapter list.
+    pub entries: Vec<usize>,
+}
+
+/// Puts adapters in `flock gpus` order: cards best first (discrete, then
+/// integrated, virtual, software), and each card's APIs together (Vulkan,
+/// Metal, DX12, then OpenGL). Returns the new order and the cards.
+pub fn arrange(infos: &[wgpu::AdapterInfo]) -> (Vec<usize>, Vec<Card>) {
+    let mut cards: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, info) in infos.iter().enumerate() {
+        let key = card_key(info);
+        match cards.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, list)) => list.push(i),
+            None => cards.push((key, vec![i])),
+        }
+    }
+    // OpenGL can't tell what kind of device it is ("other"), so a card's
+    // kind is the best one any of its APIs reports.
+    let kind_of = |list: &[usize]| {
+        let known: Vec<wgpu::DeviceType> = list
+            .iter()
+            .map(|&i| infos[i].device_type)
+            .filter(|t| *t != wgpu::DeviceType::Other)
+            .collect();
+        known
+            .into_iter()
+            .min_by_key(|t| rank(*t))
+            .unwrap_or(wgpu::DeviceType::Other)
     };
-    format!("{} — {:?}, {kind}", info.name, info.backend)
+    cards.sort_by_key(|(_, list)| rank(kind_of(list)));
+    let mut order = Vec::new();
+    let mut out = Vec::new();
+    for (_, mut list) in cards {
+        list.sort_by_key(|&i| api_rank(infos[i].backend));
+        let kind = kind_of(&list);
+        let name = infos[list[0]]
+            .name
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let start = order.len();
+        order.extend(list.iter().copied());
+        out.push(Card {
+            name,
+            kind,
+            entries: (start..order.len()).collect(),
+        });
+    }
+    (order, out)
+}
+
+/// Every adapter `wgpu` can see, in `flock gpus` order, and the cards.
+fn listed(inst: &wgpu::Instance) -> (Vec<wgpu::Adapter>, Vec<Card>) {
+    let adapters = inst.enumerate_adapters(wgpu::Backends::all());
+    let infos: Vec<wgpu::AdapterInfo> = adapters.iter().map(|a| a.get_info()).collect();
+    let (order, cards) = arrange(&infos);
+    let mut slots: Vec<Option<wgpu::Adapter>> = adapters.into_iter().map(Some).collect();
+    let sorted = order.iter().map(|&i| slots[i].take().unwrap()).collect();
+    (sorted, cards)
+}
+
+/// Every adapter, in `flock gpus` order, grouped by card.
+pub fn adapters() -> (Vec<wgpu::AdapterInfo>, Vec<Card>) {
+    let (list, cards) = listed(&instance());
+    (list.iter().map(|a| a.get_info()).collect(), cards)
+}
+
+pub fn describe(info: &wgpu::AdapterInfo) -> String {
+    let name = info.name.split('/').next().unwrap_or("").trim();
+    format!("{name} through {}", api_name(info.backend))
 }
 
 /// The GPU, set up on first use.
@@ -71,14 +241,18 @@ pub fn gpu() -> Result<&'static Gpu, String> {
 }
 
 fn init() -> Result<Gpu, String> {
-    let inst = instance();
-    let mut list = inst.enumerate_adapters(wgpu::Backends::all());
-    list.sort_by_key(|a| rank(a.get_info().device_type));
+    let (list, _) = listed(&instance());
+    let infos: Vec<wgpu::AdapterInfo> = list.iter().map(|a| a.get_info()).collect();
+    let choice = Choice::from_env();
+    let candidates = choice
+        .candidates(&infos)
+        .map_err(|e| format!("no GPU available ({e}); `flock gpus` shows what Flock can see"))?;
     let mut last_error = String::from("no GPU adapters found");
-    for adapter in list {
+    for i in candidates {
+        let adapter = &list[i];
         let caps = adapter.get_downlevel_capabilities();
         if !caps.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
-            last_error = format!("{} can't run compute shaders", adapter.get_info().name);
+            last_error = format!("{} can't run compute shaders", describe(&infos[i]));
             continue;
         }
         let desc = wgpu::DeviceDescriptor {
@@ -89,13 +263,14 @@ fn init() -> Result<Gpu, String> {
         match pollster::block_on(adapter.request_device(&desc)) {
             Ok((device, queue)) => {
                 return Ok(Gpu {
-                    info: adapter.get_info(),
+                    info: infos[i].clone(),
+                    number: i + 1,
                     device,
                     queue,
                     pipelines: Mutex::new(HashMap::new()),
                 })
             }
-            Err(e) => last_error = format!("{}: {e}", adapter.get_info().name),
+            Err(e) => last_error = format!("{}: {e}", describe(&infos[i])),
         }
     }
     Err(format!(
@@ -366,4 +541,102 @@ pub fn run(gf: &GpuFn, args: &[Value]) -> Result<Value, String> {
     };
     drop(temps);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::{Backend, DeviceType};
+
+    fn info(name: &str, kind: DeviceType, backend: Backend) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.into(),
+            vendor: 0,
+            device: 0,
+            device_type: kind,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+        }
+    }
+
+    /// What `wgpu` reports on a Windows PC with an NVIDIA card, in the
+    /// order it reports it.
+    fn windows_pc() -> Vec<wgpu::AdapterInfo> {
+        vec![
+            info(
+                "Microsoft Basic Render Driver",
+                DeviceType::Cpu,
+                Backend::Dx12,
+            ),
+            info(
+                "NVIDIA GeForce RTX 3080 Ti/PCIe/SSE2",
+                DeviceType::Other,
+                Backend::Gl,
+            ),
+            info(
+                "NVIDIA GeForce RTX 3080 Ti",
+                DeviceType::DiscreteGpu,
+                Backend::Dx12,
+            ),
+            info(
+                "NVIDIA GeForce RTX 3080 Ti",
+                DeviceType::DiscreteGpu,
+                Backend::Vulkan,
+            ),
+        ]
+    }
+
+    fn ordered() -> Vec<wgpu::AdapterInfo> {
+        let infos = windows_pc();
+        let (order, _) = arrange(&infos);
+        order.iter().map(|&i| infos[i].clone()).collect()
+    }
+
+    #[test]
+    fn one_card_reached_through_several_apis_is_listed_once() {
+        let infos = windows_pc();
+        let (order, cards) = arrange(&infos);
+        assert_eq!(order, vec![3, 2, 1, 0]);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].name, "NVIDIA GeForce RTX 3080 Ti");
+        assert_eq!(cards[0].kind, DeviceType::DiscreteGpu);
+        assert_eq!(cards[0].entries, vec![0, 1, 2]);
+        assert_eq!(cards[1].name, "Microsoft Basic Render Driver");
+        assert_eq!(cards[1].kind, DeviceType::Cpu);
+        assert_eq!(cards[1].entries, vec![3]);
+    }
+
+    #[test]
+    fn flock_gpu_values() {
+        assert_eq!(Choice::parse(None), Choice::Auto);
+        assert_eq!(Choice::parse(Some(" ")), Choice::Auto);
+        assert_eq!(Choice::parse(Some("off")), Choice::Off);
+        assert_eq!(Choice::parse(Some("0")), Choice::Off);
+        assert_eq!(Choice::parse(Some("2")), Choice::Number(2));
+        assert_eq!(Choice::parse(Some("DX12")), Choice::Api(Backend::Dx12));
+        assert_eq!(Choice::parse(Some("opengl")), Choice::Api(Backend::Gl));
+        assert_eq!(Choice::parse(Some("Basic")), Choice::Name("basic".into()));
+    }
+
+    #[test]
+    fn flock_gpu_picks_among_the_listed_entries() {
+        let list = ordered();
+        assert_eq!(Choice::Auto.candidates(&list), Ok(vec![0, 1, 2, 3]));
+        assert_eq!(Choice::Number(4).candidates(&list), Ok(vec![3]));
+        assert_eq!(Choice::Api(Backend::Dx12).candidates(&list), Ok(vec![1, 3]));
+        assert_eq!(Choice::Name("basic".into()).candidates(&list), Ok(vec![3]));
+        assert_eq!(
+            Choice::Name("rtx".into()).candidates(&list),
+            Ok(vec![0, 1, 2])
+        );
+        let err = Choice::Number(5).candidates(&list).unwrap_err();
+        assert!(err.contains("only 4 GPU entries"), "{err}");
+        assert!(Choice::Api(Backend::Metal).candidates(&list).is_err());
+        assert_eq!(
+            Choice::Name("amd".into()).candidates(&list),
+            Err("FLOCK_GPU=amd matches no GPU".into())
+        );
+        assert!(Choice::Off.candidates(&list).is_err());
+    }
 }

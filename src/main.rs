@@ -133,17 +133,35 @@ fn check_file(path: &str) -> ExitCode {
 
 fn gpus() -> ExitCode {
     use flock::gpu::device;
-    let list = device::adapters();
+    let (list, cards) = device::adapters();
+    let chosen = device::gpu();
+    let used = chosen.as_ref().ok().map(|g| g.number);
     if list.is_empty() {
         println!("no GPUs found");
     }
-    for info in &list {
-        println!("  {}", device::describe(info));
+    for card in &cards {
+        println!("{} — {}", card.name, device::kind_name(card.kind));
+        for &i in &card.entries {
+            let mark = if used == Some(i + 1) {
+                "  <- pod[gpu]"
+            } else {
+                ""
+            };
+            println!(
+                "  {:>2}  {}{mark}",
+                i + 1,
+                device::api_name(list[i].backend)
+            );
+        }
     }
-    match device::gpu() {
-        Ok(g) => println!("pod[gpu] uses: {}", device::describe(&g.info)),
+    println!();
+    match chosen {
+        Ok(g) => println!("pod[gpu] uses: #{} {}", g.number, device::describe(&g.info)),
         Err(e) => println!("pod[gpu] can't run here: {e}"),
     }
+    println!(
+        "Choose with FLOCK_GPU=<number>, an API (vulkan, metal, dx12, gl) or part of a name; FLOCK_GPU=off turns pod[gpu] off."
+    );
     ExitCode::SUCCESS
 }
 

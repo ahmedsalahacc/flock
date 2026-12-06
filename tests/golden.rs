@@ -467,6 +467,67 @@ fn gpu_unavailable_is_an_error_at_await() {
     );
 }
 
+// A FLOCK_GPU value that matches no GPU is an error at `await` (no GPU needed).
+#[test]
+fn gpu_choice_that_matches_nothing_is_an_error_at_await() {
+    let dir = std::env::temp_dir().join(format!("flock-gpuchoice-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("choice.flk");
+    fs::write(
+        &file,
+        "fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }\nlet a: [f32] = [1, 2]\nshow(await pod[gpu] double(a) else [])\nshow(await pod[gpu] double(a))\n",
+    )
+    .unwrap();
+    for (value, message) in [
+        ("no-such-gpu", "FLOCK_GPU=no-such-gpu matches no GPU"),
+        ("99", "FLOCK_GPU=99, but there"),
+    ] {
+        let (ok, stdout, stderr) =
+            flock_env(&["run", file.to_str().unwrap()], &[("FLOCK_GPU", value)]);
+        assert!(!ok, "{value}");
+        assert_eq!(stdout, "[]\n", "{value}");
+        assert!(stderr.contains(message), "{value}: {stderr}");
+        let (_, stdout, _) = flock_env(&["gpus"], &[("FLOCK_GPU", value)]);
+        assert!(stdout.contains("pod[gpu] can't run here"), "{stdout}");
+        assert!(stdout.contains(message), "{stdout}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// FLOCK_GPU=<number> picks that entry of `flock gpus`, and every entry that
+// can run compute shaders gives the same results.
+#[test]
+fn gpu_choice_by_number() {
+    if !gpu_available() {
+        eprintln!("note: no usable GPU here, skipping");
+        return;
+    }
+    let (_, listing, _) = flock_env(&["gpus"], &[]);
+    let numbers: Vec<String> = listing
+        .lines()
+        .filter(|l| l.starts_with("  "))
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+    assert!(!numbers.is_empty(), "{listing}");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected = normalize(&fs::read_to_string(root.join("tests/gpu/basics.out")).unwrap());
+    for n in numbers {
+        let (_, stdout, _) = flock_env(&["gpus"], &[("FLOCK_GPU", &n)]);
+        if !stdout.contains("pod[gpu] uses:") {
+            eprintln!("note: GPU entry {n} can't run compute shaders, skipping it");
+            continue;
+        }
+        assert!(
+            stdout.contains(&format!("pod[gpu] uses: #{n} ")),
+            "{stdout}"
+        );
+        assert!(stdout.contains("<- pod[gpu]"), "{stdout}");
+        let (ok, out, err) = flock_env(&["run", "tests/gpu/basics.flk"], &[("FLOCK_GPU", &n)]);
+        assert!(ok, "entry {n}: {err}");
+        assert_eq!(out, expected, "entry {n}");
+    }
+}
+
 // Runtime errors inside a GPU pod are reported at `await`, like any pod.
 #[test]
 fn gpu_runtime_errors() {

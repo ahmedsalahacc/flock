@@ -16,7 +16,7 @@ cargo run -- run examples/phase3/thread_error.flk           # an error inside a 
 cargo run -- run examples/phase4/crash.flk                  # an isolated pod crashes, main carries on
 cargo run -- run examples/phase4/two_pods.flk               # separate processes, separate pod_id()s
 cargo run --release -- run examples/phase4/heavy.flk        # 4 thread pods vs 4 isolated pods
-cargo run -- gpus                                           # the GPUs Flock can use
+cargo run -- gpus                                           # the GPUs Flock can use; FLOCK_GPU=<n> picks one
 cargo run -- run examples/phase5/saxpy.flk                  # the same function inline and on the GPU
 cargo run -- gpu-plan examples/phase5/softmax.flk           # how softmax becomes 4 GPU kernels
 cargo run --release -- run examples/phase5/bench.flk        # inline vs GPU timings
