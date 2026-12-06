@@ -57,6 +57,7 @@ impl<W: Write> Session<W> {
             &program,
             self.checker.global_count,
             self.checker.top_slots(),
+            self.checker.type_names(),
             main,
         )
     }

@@ -1,0 +1,11 @@
+int float bool str range
+[int] [[float]] [[int]]
+Point [Point]
+fn(int) -> int fn(str, str) -> str
+[str] [bool]
+side effect
+fn(int, int) -> int fn(str) ()
+fn(float) -> float
+1.5
+["int", "int", "int"]
+[_]

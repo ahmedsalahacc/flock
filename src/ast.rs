@@ -169,6 +169,12 @@ pub enum ExprKind {
     Block(Block),
     /// int -> float conversion inserted by the checker (e.g. `let x: float = 1`).
     ToFloat(Box<Expr>),
+    /// `type_of(arg)`, rewritten by the checker. `id` indexes the list of
+    /// type names the checker hands to the interpreter (e.g. `"[int]"`).
+    TypeOf {
+        arg: Box<Expr>,
+        id: u32,
+    },
 }
 
 /// Field names of a struct, shared by all its values at run time.

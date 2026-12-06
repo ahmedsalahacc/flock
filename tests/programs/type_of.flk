@@ -1,0 +1,24 @@
+// type_of gives the exact static type of any expression.
+struct Point { x: float, y: float }
+
+let xs = [1, 2, 3]
+show(type_of(42), type_of(2.5), type_of(true), type_of("hi"), type_of(0..5))
+show(type_of(xs), type_of([[1.5]]), type_of([xs, xs]))
+show(type_of(Point { x: 1, y: 2 }), type_of([Point { x: 1, y: 2 }]))
+show(type_of((x) => x * 2), type_of((a, b) => a + " " + b))
+show(type_of(push([], "a")), type_of(map(xs, (x) => x > 1)))
+
+fn add(a: int, b: int) -> int { return a + b }
+fn greet(name: str) { show("hi " + name) }
+show(type_of(add), type_of(greet), type_of(show("side effect")))
+
+// A lambda's type includes what was inferred later in the program.
+let f = (x) => x
+show(type_of(f))
+show(f(1.5))
+
+// Inside a lambda it's still exact.
+show(map(xs, (x) => type_of(x)))
+
+var empty = []
+show(type_of(empty))

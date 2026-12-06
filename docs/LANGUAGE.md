@@ -96,7 +96,18 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | struct | its name | `Point` | See [Structs](#structs). |
 | unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
 
-`type_of(x)` returns the type name as a string at run time: `"int"`, `"float"`, `"bool"`, `"str"`, `"array"`, `"range"`, `"function"`, or the struct's name.
+`type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
+
+```
+type_of(42)                    // "int"
+type_of([[1.5]])               // "[[float]]"
+type_of(Point { x: 1, y: 2 })  // "Point"
+type_of((x) => x > 1)          // "fn(int) -> bool" once x's type is known
+type_of(add)                   // "fn(int, int) -> int"
+type_of([])                    // "[_]"  (`_` = not determined by anything yet)
+```
+
+The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time.
 
 **Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
@@ -470,9 +481,9 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
 | `pow(a, b)` | numbers → `int` if both ints, else `float` | Int power must not be negative (`pow(2.0, -1)` works). |
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
-| `type_of(x)` | any → `str` | The type name (see [Types](#types)). |
+| `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
-`show`, `map`, `filter`, `reduce`, `fold` and `push` can only be called directly. The others can also be passed as values, e.g. `reduce(xs, max)`.
+`show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.
 
 ### `reduce` vs `fold`
 

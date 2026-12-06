@@ -43,6 +43,8 @@ pub struct Interpreter<W: Write> {
     globals: Vec<Value>,
     /// One frame of local slots per active call; frames[0] is the top level.
     frames: Vec<Vec<Value>>,
+    /// Exact type names for `type_of(...)` calls, from the checker.
+    type_names: Vec<std::rc::Rc<str>>,
 }
 
 impl<W: Write> Interpreter<W> {
@@ -51,18 +53,22 @@ impl<W: Write> Interpreter<W> {
             out,
             globals: Vec::new(),
             frames: vec![Vec::new()],
+            type_names: Vec::new(),
         }
     }
 
-    /// Run a checked program. `global_count` and `top_slots` come from the
-    /// checker; `main` is the global slot of `fn main`, if it should be called.
+    /// Run a checked program. `global_count`, `top_slots` and `type_names`
+    /// come from the checker; `main` is the global slot of `fn main`, if it
+    /// should be called.
     pub fn run(
         &mut self,
         program: &Program,
         global_count: u32,
         top_slots: u32,
+        type_names: Vec<std::rc::Rc<str>>,
         main: Option<u32>,
     ) -> Result<Option<Value>, FlockError> {
+        self.type_names = type_names;
         self.globals.resize(global_count as usize, Value::Unit);
         self.frames.truncate(1);
         self.frames[0].resize(top_slots as usize, Value::Unit);
@@ -276,6 +282,10 @@ impl<W: Write> Interpreter<W> {
                 Res::Builtin(b) => Ok(Value::Builtin(b)),
                 Res::Unresolved => Err(rt(format!("unresolved name `{name}`"), span)),
             },
+            ExprKind::TypeOf { arg, id } => {
+                self.eval(arg)?; // still runs any side effects in the argument
+                Ok(Value::Str(self.type_names[*id as usize].clone()))
+            }
             ExprKind::ToFloat(inner) => match self.eval(inner)? {
                 Value::Int(n) => Ok(Value::Float(n as f64)),
                 other => Ok(other),
@@ -491,7 +501,6 @@ impl<W: Write> Interpreter<W> {
                 Ok(Value::array(v))
             }
             "str" => Ok(Value::str(&args[0].to_string())),
-            "type_of" => Ok(Value::str(&args[0].type_name())),
             "int" => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::Float(x) => {

@@ -817,6 +817,7 @@ mod tests {
             ExprKind::Field { target, name, .. } => format!("(. {} {name})", sexpr(target)),
             ExprKind::StructLit { name, fields, .. } => format!("({name} {})", fields.len()),
             ExprKind::ToFloat(x) => format!("(float {})", sexpr(x)),
+            ExprKind::TypeOf { arg, .. } => format!("(type_of {})", sexpr(arg)),
             ExprKind::Unary(UnOp::Neg, x) => format!("(neg {})", sexpr(x)),
             ExprKind::Unary(UnOp::Not, x) => format!("(not {})", sexpr(x)),
             ExprKind::Binary(op, a, b) => format!("({} {} {})", op.symbol(), sexpr(a), sexpr(b)),

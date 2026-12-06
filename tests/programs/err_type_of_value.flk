@@ -1,0 +1,1 @@
+let names = map([1, 2], type_of)

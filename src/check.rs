@@ -100,6 +100,8 @@ pub struct Checker {
     struct_ids: HashMap<String, u32>,
     ctxs: Vec<Ctx>,
     repl: bool,
+    /// Types asked for by `type_of(...)`, in order; turned into names after checking.
+    type_of_types: Vec<Ty>,
 }
 
 impl Checker {
@@ -112,7 +114,56 @@ impl Checker {
             struct_ids: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
+            type_of_types: Vec::new(),
         }
+    }
+
+    /// The exact type name for each `type_of(...)` call, e.g. `"[int]"` or
+    /// "fn(int) -> bool". Computed after the whole program is checked, so
+    /// types inferred later in the program are included.
+    pub fn type_names(&self) -> Vec<Rc<str>> {
+        self.type_of_types
+            .iter()
+            .map(|t| Rc::from(self.tt.show(t)))
+            .collect()
+    }
+
+    /// Is `e` a call to the built-in `name` (not shadowed by a user definition)?
+    fn is_builtin_call(&mut self, e: &Expr, name: &str) -> bool {
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return false;
+        };
+        let ExprKind::Var { name: n, .. } = &callee.kind else {
+            return false;
+        };
+        if n != name {
+            return false;
+        }
+        let ci = self.ctxs.len() - 1;
+        self.lookup_local(ci, name).is_none() && !self.globals.contains_key(name)
+    }
+
+    /// `type_of(x)` becomes a `TypeOf` node holding the static type of `x`.
+    fn check_type_of(&mut self, e: &mut Expr) -> CResult<Ty> {
+        let span = e.span;
+        let kind = std::mem::replace(&mut e.kind, ExprKind::Int(0));
+        let ExprKind::Call { mut args, .. } = kind else {
+            unreachable!()
+        };
+        if args.len() != 1 {
+            return err(
+                format!("`type_of` takes 1 argument, but {} were given", args.len()),
+                span,
+            );
+        }
+        let mut arg = args.pop().expect("one argument");
+        let t = self.check_expr(&mut arg, None)?;
+        self.type_of_types.push(t);
+        e.kind = ExprKind::TypeOf {
+            arg: Box::new(arg),
+            id: self.type_of_types.len() as u32 - 1,
+        };
+        Ok(Ty::Str)
     }
 
     /// Number of slots the top-level frame needs.
@@ -868,6 +919,9 @@ impl Checker {
     // ---------- expressions ----------
 
     fn check_expr(&mut self, e: &mut Expr, expected: Option<&Ty>) -> CResult<Ty> {
+        if self.is_builtin_call(e, "type_of") {
+            return self.check_type_of(e);
+        }
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) => Ok(Ty::Int),
@@ -878,6 +932,7 @@ impl Checker {
                 self.check_expr(inner, None)?;
                 Ok(Ty::Float)
             }
+            ExprKind::TypeOf { .. } => Ok(Ty::Str),
             ExprKind::Var { name, res } => {
                 let (r, t, _) = self.lookup(name, span)?;
                 *res = r;
@@ -1202,7 +1257,7 @@ impl Checker {
                 let v = self.tt.fresh_with(K_NUM);
                 f(vec![v.clone(), v.clone()], v)
             }
-            "str" | "type_of" => {
+            "str" => {
                 let v = self.tt.fresh();
                 f(vec![v], Ty::Str)
             }
@@ -1256,7 +1311,14 @@ impl Checker {
             "len" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
-                self.elem_of(&t, args[0].span, "take the length of")?;
+                if let Ty::Var(_) = self.tt.resolve(&t) {
+                    // Could still be an array, a string or a range.
+                    self.tt
+                        .restrict(&t, K_STR | K_ARRAY | K_OTHER)
+                        .map_err(|m| FlockError::check(format!("`len`: {m}"), args[0].span))?;
+                } else {
+                    self.elem_of(&t, args[0].span, "take the length of")?;
+                }
                 Ok(Ty::Int)
             }
             "map" => {
@@ -1305,7 +1367,7 @@ impl Checker {
                 self.check_against(&mut args[1], &el)?;
                 Ok(Ty::Array(Box::new(el)))
             }
-            "str" | "type_of" => {
+            "str" => {
                 arity(1)?;
                 self.check_expr(&mut args[0], None)?;
                 Ok(Ty::Str)
