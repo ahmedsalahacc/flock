@@ -46,14 +46,21 @@ fn same_input(xs: [f32]) -> [f32] {
   return zip_with(a, xs, (p, x) => p - x)
 }
 
+// GPUs may round sqrt and division differently in the last digit (Metal
+// does), so those results are compared with a tolerance.
+fn near(a: f32, b: f32) -> bool { return abs(a - b) <= 0.000001 * max(abs(b), 1) }
+fn all_near(a: [f32], b: [f32]) -> bool {
+  return len(a) == len(b) and fold(zip_with(a, b, near), true, (acc, ok) => acc and ok)
+}
+
 fn main() {
   let xs: [f32] = [1, 2, 3, 4, 5]
   let ys: [f32] = [10, 20, 30, 40, 50]
   show(await pod[gpu] chain(xs), chain(xs))
   show(await pod[gpu] mixed(xs, ys, 0.5), mixed(xs, ys, 0.5))
-  show(await pod[gpu] norm(xs), norm(xs))
+  show(near(await pod[gpu] norm(xs), norm(xs)))
   show(await pod[gpu] dot_mean(xs, ys), dot_mean(xs, ys))
-  show(await pod[gpu] twice(xs), twice(xs))
+  show(all_near(await pod[gpu] twice(xs), twice(xs)))
   show(await pod[gpu] unused(xs), unused(xs))
   show(await pod[gpu] same_input(xs), same_input(xs))
 }
