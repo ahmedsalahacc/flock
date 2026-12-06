@@ -679,5 +679,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 | Feature | Planned |
 |---|---|
 | `pod[gpu]`, `f32` arrays | Phase 5 |
-| Native compilation (`flock build`) | Phase 8 |
-| Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |
+| Generics, enums + `match`, `Option`/`Result`, tuples, maps and sets, modules / imports, string interpolation, `1e9` notation, standard library (strings, lists, math, files, time, random, JSON) | Phase 7 |
+| Window, input, 2D drawing and sound for games | Phase 8 |
+| Native compilation (`flock build`) | Phase 10 |
+| Methods on structs, block comments, negative indexes | Not scheduled yet |
