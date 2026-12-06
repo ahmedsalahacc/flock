@@ -13,6 +13,7 @@ Flock — a small functional language
 
 USAGE:
     flock run <file.flk>    Check and run a program
+    flock run --trace <f>   ...and log when pods start, finish and are awaited
     flock check <file.flk>  Check a program for errors without running it
     flock repl              Start an interactive session
     flock --version         Print the version
@@ -31,10 +32,12 @@ fn main() -> ExitCode {
 }
 
 fn cli() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let trace = all.iter().any(|a| a == "--trace");
+    let args: Vec<String> = all.into_iter().filter(|a| a != "--trace").collect();
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
-            Some(path) => run_file(path),
+            Some(path) => run_file(path, trace),
             None => {
                 eprintln!("error: `flock run` needs a file, e.g. `flock run main.flk`");
                 ExitCode::from(2)
@@ -63,7 +66,7 @@ fn cli() -> ExitCode {
     }
 }
 
-fn run_file(path: &str) -> ExitCode {
+fn run_file(path: &str, trace: bool) -> ExitCode {
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -71,8 +74,7 @@ fn run_file(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let stdout = io::stdout();
-    let result = run_source(&source, stdout.lock());
+    let result = run_source(&source, Box::new(io::stdout()), trace);
     let _ = io::stdout().flush();
     match result {
         Ok(_) => ExitCode::SUCCESS,
@@ -122,7 +124,7 @@ fn open_brackets(text: &str) -> i64 {
 fn repl() -> ExitCode {
     println!("flock {VERSION} repl — enter code, `exit` to quit. Open brackets continue onto the next line.");
     let stdin = io::stdin();
-    let mut session = Session::new(io::stdout(), true);
+    let mut session = Session::new(Box::new(io::stdout()), true, false);
     let mut buffer = String::new();
     loop {
         print!("{}", if buffer.is_empty() { "> " } else { ". " });

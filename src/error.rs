@@ -33,6 +33,8 @@ pub struct FlockError {
     pub kind: ErrorKind,
     pub message: String,
     pub span: Span,
+    /// Extra context, e.g. which pod an error came from.
+    pub notes: Vec<String>,
 }
 
 impl FlockError {
@@ -41,6 +43,7 @@ impl FlockError {
             kind: ErrorKind::Syntax,
             message: message.into(),
             span,
+            notes: Vec::new(),
         }
     }
     pub fn check(message: impl Into<String>, span: Span) -> Self {
@@ -48,6 +51,7 @@ impl FlockError {
             kind: ErrorKind::Check,
             message: message.into(),
             span,
+            notes: Vec::new(),
         }
     }
     pub fn runtime(message: impl Into<String>, span: Span) -> Self {
@@ -55,6 +59,7 @@ impl FlockError {
             kind: ErrorKind::Runtime,
             message: message.into(),
             span,
+            notes: Vec::new(),
         }
     }
 
@@ -81,12 +86,16 @@ impl FlockError {
         let pad = " ".repeat(num.len());
         let caret_pad = " ".repeat(self.span.col.saturating_sub(1));
         let carets = "^".repeat(self.span.len);
-        format!(
+        let mut out = format!(
             "error[{kind}]: {msg}\n{pad}--> {file}:{line}:{col}\n{pad} |\n{num} | {line_text}\n{pad} | {caret_pad}{carets}\n",
             msg = self.message,
             line = self.span.line,
             col = self.span.col,
-        )
+        );
+        for note in &self.notes {
+            out.push_str(&format!("{pad} = note: {note}\n"));
+        }
+        out
     }
 }
 

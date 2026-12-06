@@ -1,0 +1,3 @@
+fn work() -> int { return 42 }
+let f = pod[thread] work()
+show(f + 1)

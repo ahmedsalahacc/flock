@@ -1,0 +1,6 @@
+error[runtime]: division by zero
+ --> tests/programs/err_pod_error.flk:2:12
+  |
+2 |   return a % b
+  |            ^
+  = note: this happened inside `pod[thread]` #2 (`safe_div`), started at line 7 and awaited at line 8

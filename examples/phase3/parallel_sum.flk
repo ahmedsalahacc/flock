@@ -1,0 +1,31 @@
+// The same work, inline and split across pods. On a machine with N cores,
+// the pod version should be up to ~N times faster (try it on your CPU).
+fn work(a: int, b: int) -> int {
+  var s = 0
+  for i in a..b {
+    s = s + (i * i) % 7
+  }
+  return s
+}
+
+fn main() {
+  let n = 8_000_000
+  let parts = 4
+
+  // 1. inline: one thread does everything
+  let t0 = clock()
+  let inline = work(0, n)
+  let t_inline = clock() - t0
+
+  // 2. pods: each pod sums one slice, then we await them all
+  let t1 = clock()
+  let size = int(n / parts)          // `/` gives a float; int() makes it whole
+  let jobs = map(0..parts, (p) => pod[thread] work(p * size, (p + 1) * size))
+  let total = fold(jobs, 0, (acc, job) => acc + await job)
+  let t_pods = clock() - t1
+
+  show("inline:", inline, "in", int(t_inline * 1000), "ms")
+  show("pods:  ", total, "in", int(t_pods * 1000), "ms")
+  show("same result:", inline == total)
+  show("speed-up:", int(t_inline / t_pods * 10) / 10, "x")
+}

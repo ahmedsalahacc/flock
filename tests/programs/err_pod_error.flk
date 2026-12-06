@@ -1,0 +1,8 @@
+fn safe_div(a: int, b: int) -> int {
+  return a % b
+}
+
+let ok = pod[thread] safe_div(10, 3)
+show(await ok)
+let bad = pod[thread] safe_div(10, 0)
+show(await bad)

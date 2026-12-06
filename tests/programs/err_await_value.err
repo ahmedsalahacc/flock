@@ -1,0 +1,5 @@
+error[check]: `await` needs a future (the result of `pod[...]`), found an int
+ --> tests/programs/err_await_value.flk:2:12
+  |
+2 | show(await n)
+  |            ^

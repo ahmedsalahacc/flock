@@ -100,3 +100,34 @@ fn check_command() {
         normalize(&expected)
     );
 }
+
+#[test]
+fn unawaited_pod_failure_is_a_warning() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("flock-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("background_fail.flk");
+    fs::write(
+        &file,
+        "fn bad() -> int { return 1 % 0 }\nlet _ = pod[thread] bad()\nshow(\"main done\")\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", file.to_str().unwrap()])
+        .current_dir(root)
+        .output()
+        .expect("run flock");
+    let _ = fs::remove_dir_all(&dir);
+
+    // The main program succeeds; the lost error is still reported.
+    assert!(out.status.success());
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        "main done\n"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning: pod[thread] #1 (`bad`, started at line 2) failed and was never awaited: division by zero"),
+        "stderr was: {stderr}"
+    );
+}

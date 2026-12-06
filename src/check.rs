@@ -8,7 +8,7 @@
 //!   looks names up by string.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
@@ -21,8 +21,25 @@ fn err<T>(msg: impl Into<String>, span: Span) -> CResult<T> {
 }
 
 pub const BUILTINS: &[&str] = &[
-    "show", "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt",
-    "exp", "pow", "min", "max", "type_of",
+    "show",
+    "len",
+    "map",
+    "filter",
+    "reduce",
+    "fold",
+    "push",
+    "str",
+    "int",
+    "float",
+    "abs",
+    "sqrt",
+    "exp",
+    "pow",
+    "min",
+    "max",
+    "type_of",
+    "thread_id",
+    "clock",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -121,10 +138,10 @@ impl Checker {
     /// The exact type name for each `type_of(...)` call, e.g. `"[int]"` or
     /// "fn(int) -> bool". Computed after the whole program is checked, so
     /// types inferred later in the program are included.
-    pub fn type_names(&self) -> Vec<Rc<str>> {
+    pub fn type_names(&self) -> Vec<Arc<str>> {
         self.type_of_types
             .iter()
-            .map(|t| Rc::from(self.tt.show(t)))
+            .map(|t| Arc::from(self.tt.show(t)))
             .collect()
     }
 
@@ -186,7 +203,7 @@ impl Checker {
                 self.tt.structs.push(StructInfo {
                     name: def.name.clone(),
                     fields: Vec::new(),
-                    layout: Rc::new(StructLayout {
+                    layout: Arc::new(StructLayout {
                         name: def.name.clone(),
                         fields: def.fields.iter().map(|f| f.name.clone()).collect(),
                     }),
@@ -209,7 +226,7 @@ impl Checker {
         let mut seen = HashSet::new();
         for stmt in &mut program.stmts {
             if let StmtKind::Fn(def) = &mut stmt.kind {
-                let def = Rc::get_mut(def).expect("unshared AST");
+                let def = Arc::get_mut(def).expect("unshared AST");
                 let name = def.name.clone().unwrap_or_default();
                 if !seen.insert(name.clone()) {
                     return err(format!("function `{name}` is declared twice"), def.span);
@@ -283,6 +300,11 @@ impl Checker {
                     }
                 },
             },
+            TypeExprKind::Generic(name, args) => match (name.as_str(), args.as_slice()) {
+                ("Future", [inner]) => Ty::Future(Box::new(self.resolve_type(inner)?)),
+                ("Future", _) => return err("`Future` takes one type, e.g. `Future[int]`", t.span),
+                (other, _) => return err(format!("unknown type `{other}[...]`"), t.span),
+            },
             TypeExprKind::Array(inner) => Ty::Array(Box::new(self.resolve_type(inner)?)),
             TypeExprKind::Fn(ps, r) => {
                 let mut params = Vec::new();
@@ -316,6 +338,7 @@ impl Checker {
     fn mismatch(&self, expected: &Ty, found: &Ty, span: Span) -> FlockError {
         let (e, f) = (self.show(expected), self.show(found));
         let hint = match (e.as_str(), f.as_str()) {
+            (_, f) if f.starts_with("Future[") => " (did you forget `await`?)",
             ("float", "int") => "",
             ("int", "float") => " (use int(x) to convert)",
             ("str", _) => " (use str(x) to convert)",
@@ -487,7 +510,7 @@ impl Checker {
                 self.check_against(value, &t)
             }
             StmtKind::Fn(def) => {
-                let def = Rc::get_mut(def).expect("unshared AST");
+                let def = Arc::get_mut(def).expect("unshared AST");
                 self.check_fn(def)
             }
             StmtKind::Struct(_) => Ok(()),
@@ -622,6 +645,15 @@ impl Checker {
                     );
                 }
             }
+        }
+        if let ExprKind::Pod { kind, .. } = e.kind {
+            return FlockError::check(
+                format!(
+                    "the result of this `pod[{}]` is never awaited; `await` it, or run it in the background with `let _ = pod[...] ...`",
+                    kind.name()
+                ),
+                e.span,
+            );
         }
         if let ExprKind::Unary(UnOp::Neg, _) = e.kind {
             return FlockError::check(
@@ -1059,21 +1091,43 @@ impl Checker {
                 *layout = Some(info.layout.clone());
                 Ok(Ty::Struct(id))
             }
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Var { name, res } = &mut callee.kind {
-                    let (r, t, _) = self.lookup(name, callee.span)?;
-                    *res = r;
-                    if let Res::Builtin(b) = r {
-                        return self.builtin_call(b, args, span);
-                    }
-                    let what = format!("`{name}`");
-                    return self.call_type(&t, args, span, &what);
+            ExprKind::Call { callee, args } => self.check_call(callee, args, span),
+            ExprKind::Pod { kind, callee, args } => {
+                if *kind != PodKind::Thread {
+                    let phase = if *kind == PodKind::Isolated { 4 } else { 5 };
+                    return err(
+                        format!(
+                            "`pod[{}]` arrives in Phase {phase}; only `pod[thread]` works so far",
+                            kind.name()
+                        ),
+                        span,
+                    );
                 }
-                let t = self.check_expr(callee, None)?;
-                self.call_type(&t, args, span, "this function")
+                let t = self.check_call(callee, args, span)?;
+                Ok(Ty::Future(Box::new(t)))
+            }
+            ExprKind::Await(inner) => {
+                let t = self.check_expr(inner, None)?;
+                match self.tt.resolve(&t) {
+                    Ty::Future(v) => Ok(*v),
+                    Ty::Var(_) => {
+                        let v = self.tt.fresh();
+                        self.tt
+                            .unify(&t, &Ty::Future(Box::new(v.clone())))
+                            .map_err(|_| FlockError::check("`await` needs a future", span))?;
+                        Ok(v)
+                    }
+                    other => err(
+                        format!(
+                            "`await` needs a future (the result of `pod[...]`), found {}",
+                            self.an(&other)
+                        ),
+                        inner.span,
+                    ),
+                }
             }
             ExprKind::Lambda(def) => {
-                let def = Rc::get_mut(def).expect("unshared AST");
+                let def = Arc::get_mut(def).expect("unshared AST");
                 self.check_lambda(def, expected, span)
             }
             ExprKind::If {
@@ -1111,6 +1165,20 @@ impl Checker {
             }
             ExprKind::Block(b) => self.check_block(b, true, expected, None),
         }
+    }
+
+    fn check_call(&mut self, callee: &mut Expr, args: &mut [Expr], span: Span) -> CResult<Ty> {
+        if let ExprKind::Var { name, res } = &mut callee.kind {
+            let (r, t, _) = self.lookup(name, callee.span)?;
+            *res = r;
+            if let Res::Builtin(b) = r {
+                return self.builtin_call(b, args, span);
+            }
+            let what = format!("`{name}`");
+            return self.call_type(&t, args, span, &what);
+        }
+        let t = self.check_expr(callee, None)?;
+        self.call_type(&t, args, span, "this function")
     }
 
     fn call_type(&mut self, t: &Ty, args: &mut [Expr], span: Span, what: &str) -> CResult<Ty> {
@@ -1151,7 +1219,9 @@ impl Checker {
         let rb = self.tt.resolve(tb);
         let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
         let fail = |this: &Self| {
-            let hint = if ra == Ty::Str || rb == Ty::Str {
+            let hint = if matches!(ra, Ty::Future(_)) || matches!(rb, Ty::Future(_)) {
+                " (did you forget `await`?)"
+            } else if ra == Ty::Str || rb == Ty::Str {
                 " (use str(x) to turn a value into a string)"
             } else {
                 ""
@@ -1273,6 +1343,8 @@ impl Checker {
                 let v = self.tt.fresh_with(K_STR | K_ARRAY | K_OTHER);
                 f(vec![v], Ty::Int)
             }
+            "thread_id" => f(vec![], Ty::Int),
+            "clock" => f(vec![], Ty::Float),
             other => {
                 return err(
                     format!(
@@ -1307,6 +1379,14 @@ impl Checker {
                     self.check_expr(a, None)?;
                 }
                 Ok(Ty::Unit)
+            }
+            "thread_id" => {
+                arity(0)?;
+                Ok(Ty::Int)
+            }
+            "clock" => {
+                arity(0)?;
+                Ok(Ty::Float)
             }
             "len" => {
                 arity(1)?;

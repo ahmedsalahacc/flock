@@ -1,0 +1,42 @@
+struct Job { name: str, n: int }
+
+fn square(x: int) -> int { return x * x }
+fn describe(j: Job) -> str { return j.name + "=" + str(j.n) }
+fn total(xs: [int]) -> int { return fold(xs, 0, (a, b) => a + b) }
+fn wait_for(f: Future[int]) -> int { return await f }
+
+// A pod that starts its own pods.
+fn tree_sum(lo: int, hi: int) -> int {
+  if hi - lo <= 4 { return total(map(lo..hi, (i) => i)) }
+  let mid = lo + int((hi - lo) / 2)
+  let left = pod[thread] tree_sum(lo, mid)
+  let right = pod[thread] tree_sum(mid, hi)
+  return await left + await right
+}
+
+fn main() {
+  let a = pod[thread] square(7)
+  show(type_of(a), await a, await a)               // awaiting twice gives the same value
+
+  // values cross into pods as copies: structs, arrays, lambdas
+  show(await pod[thread] describe(Job { name: "build", n: 3 }))
+  show(await pod[thread] total([1, 2, 3, 4]))
+  show(await pod[thread] ((s) => s + "!")("hi"))
+
+  // a snapshot at launch: later changes don't reach the pod
+  var k = 1
+  let f = pod[thread] ((x) => x + k)(10)
+  k = 100
+  show(await f, k)
+
+  // futures are values: store them, pass them, await later
+  let jobs = map(1..5, (i) => pod[thread] square(i))
+  show(map(jobs, (j) => await j))
+  show(wait_for(pod[thread] square(9)))
+
+  // pods inside pods
+  show(await pod[thread] tree_sum(0, 100), total(map(0..100, (i) => i)))
+
+  // the main program is thread 0
+  show(thread_id())
+}

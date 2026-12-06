@@ -1,0 +1,15 @@
+// A pod gets a snapshot of its arguments when it starts.
+// Changing the variable afterwards can't affect it: no data races.
+fn slow_sum(xs: [int]) -> int {
+  var s = 0
+  for i in 0..200_000 { s = s + 1 }   // give main time to change `data`
+  return fold(xs, 0, (a, b) => a + b) + s - 200_000
+}
+
+fn main() {
+  var data = [1, 2, 3]
+  let job = pod[thread] slow_sum(data)
+  data[0] = 1000                        // main's copy changes...
+  show("pod saw:", await job)           // ...but the pod still sees 1 + 2 + 3 = 6
+  show("main has:", data)
+}
