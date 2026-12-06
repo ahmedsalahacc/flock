@@ -1,0 +1,5 @@
+error[check]: expected an array, string or range, found bool
+ --> tests/programs/fix_len_unknown_type.flk:3:8
+  |
+3 | show(f(true))
+  |        ^^^^

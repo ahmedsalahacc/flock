@@ -1,0 +1,5 @@
+// Review #4: a function reading a top-level `let` before that line ran got a
+// confusing "unit" error. It must say the constant isn't set yet.
+show(g() + 1)
+let K = 1
+fn g() -> int { return K }

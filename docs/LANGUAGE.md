@@ -143,6 +143,8 @@ let _ = expensive()        // `_` discards a value on purpose
   let x = 5
   let x = "five"     // new binding; the old one is hidden
   ```
+- A top-level `let`/`var` can't reuse the name of a function.
+- A function can read a top-level `let` constant only after that `let` has run; reading it earlier is a runtime error (`K is used before let K = ... has run`).
 - Names: letters, digits and `_`, not starting with a digit. Unicode letters are allowed. Keywords can't be names.
 - A variable is visible from its declaration to the end of the enclosing block `{ }`.
 
@@ -217,7 +219,7 @@ if ready { show("go") }            // used as a statement
 ```
 
 - The condition must be a `bool`. Braces are required; no parentheses around the condition.
-- When the `if` is used as a value, **both branches must have the same type**, and it needs an `else`.
+- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always `return`s doesn't count: `if x > 10 { return 10 } else { x }` is fine.
 - A bare block can also be an expression:
   ```
   let area = {
@@ -351,7 +353,7 @@ struct Line { from: Point, to: Point, label: str }
 ```
 
 - Declared at the top level; every field needs a type. Fields are separated by commas or new lines.
-- Create one with a **struct literal**. Every field must be given, in any order:
+- Create one with a **struct literal**. Every field must be given, in any order (they are evaluated in the order written):
   ```
   let a = Point { x: 0.0, y: 0.0 }
   let b = Point { y: 4, x: 3 }          // ints become floats
@@ -476,17 +478,17 @@ pod[thread] work()          // error: the result of this `pod[thread]` is never 
 let _ = pod[thread] work()  // ok: run it in the background on purpose
 ```
 
-The program waits for all background pods to finish before it exits. If one of them fails, the program prints a warning saying which pod failed and where.
+The program waits for all background pods to finish before it exits, even when the main program stopped with an error, so their output isn't lost. If a background pod fails, the program prints a warning saying which pod failed and where. (A pod that another pod awaits isn't reported.)
 
 ### Seeing what happens
 
 - `thread_id()` returns `0` in the main program and the pod's number inside a pod.
 - `clock()` returns the seconds since the program started, for timing.
-- `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr.
+- `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr. (`--trace` only works with `flock run`.)
 
 ### Under the hood (Phase 3)
 
-Each pod gets its own operating-system thread, so even a pod that waits for another pod never blocks the rest. Starting thousands of pods at once works but isn't efficient; a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+Each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient, and a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
 ---
 
@@ -559,7 +561,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `float(x)` | int, float or str → `float` | |
 | `abs(x)` | number → same type | |
 | `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
-| `pow(a, b)` | numbers → `int` if both ints, else `float` | Int power must not be negative (`pow(2.0, -1)` works). |
+| `pow(a, b)` | numbers → `int` if both ints, else `float` | An int power must not be negative: `pow(2, -1)` is a check error, a negative int exponent computed at run time is a runtime error; `pow(2.0, -1)` works. |
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |
 | `clock()` | → `float` | Seconds since the program started. |
@@ -608,7 +610,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 `flock repl` runs code entry by entry.
 
 - Variables, functions and structs persist between entries.
-- Each entry is checked before it runs. An entry with an error changes nothing.
+- Each entry is checked before it runs. An entry that fails (at check time or while running) defines nothing: its names are forgotten.
 - The value of an expression is printed (strings with quotes). `()` results print nothing.
 - If a line has unclosed `(`, `[` or `{`, the REPL waits for more lines (the prompt changes to `.`).
 - `main` is **not** called automatically in the REPL.

@@ -60,8 +60,17 @@ impl Session {
             self.checker.type_names(),
             main,
         );
-        // A program isn't finished until its pods are (the REPL keeps them running).
-        if result.is_ok() && !self.repl {
+        // A program isn't finished until its pods are, even when it failed:
+        // their output and warnings must not be lost. The REPL keeps pods
+        // running between entries, but frees finished ones.
+        if self.repl {
+            self.interp.runtime().reap();
+            // An entry that failed while running defines nothing: forget its
+            // names so they can't be used half-set.
+            if result.is_err() {
+                self.checker = saved;
+            }
+        } else {
             self.interp.runtime().wait_for_pods();
         }
         result

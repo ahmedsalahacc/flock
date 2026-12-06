@@ -27,6 +27,8 @@ pub enum Value {
     Builtin(&'static str),
     /// The result of something that produces no value, like `show(...)`.
     Unit,
+    /// A top-level constant whose `let` hasn't run yet.
+    Uninit,
 }
 
 /// A function value: a named `fn` or a lambda plus the values it captured.
@@ -64,10 +66,12 @@ impl FutureCell {
         }
     }
 
-    /// Called once by the pod when it finishes.
-    pub fn complete(&self, r: Result<Value, FlockError>) {
+    /// Called by the pod when it finishes. Only the first result counts.
+    pub fn complete_if_empty(&self, r: Result<Value, FlockError>) {
         let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(r);
+        if slot.is_none() {
+            *slot = Some(r);
+        }
         self.ready.notify_all();
     }
 
@@ -122,6 +126,7 @@ impl Value {
             Value::Range(..) => "range",
             Value::Func(_) | Value::Builtin(_) => "function",
             Value::Unit => "unit",
+            Value::Uninit => "uninitialized",
         }
     }
 
@@ -232,6 +237,7 @@ impl fmt::Display for Value {
             Value::Builtin(n) => write!(f, "<builtin {n}>"),
             Value::Future(c) => write!(f, "<future of pod #{}>", c.id),
             Value::Unit => write!(f, "()"),
+            Value::Uninit => write!(f, "<uninitialized>"),
         }
     }
 }

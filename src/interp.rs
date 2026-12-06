@@ -17,16 +17,25 @@ use crate::ast::*;
 use crate::error::{FlockError, Span};
 use crate::value::{Closure, FutureCell, StructValue, Value};
 
-/// Native stack reserved for each pod thread (reserved, not committed).
-pub const POD_STACK_SIZE: usize = 512 * 1024 * 1024;
+/// Native stack reserved for each pod thread: the same as the main
+/// interpreter thread, so the same recursion depth works inline and in a pod.
+pub const POD_STACK_SIZE: usize = crate::STACK_SIZE;
+
+/// A started pod, as tracked by the runtime.
+struct PodEntry {
+    cell: Arc<FutureCell>,
+    /// `None` once the thread has been joined.
+    handle: Option<JoinHandle<()>>,
+}
 
 /// State shared by the main interpreter and every pod it starts.
 pub struct Runtime {
     /// Where `show` writes. Locked per line, so lines from pods never mix.
     out: Mutex<Box<dyn Write + Send>>,
     next_pod: AtomicU64,
-    /// Pods that have been started, so the program can wait for them at the end.
-    running: Mutex<Vec<(Arc<FutureCell>, JoinHandle<()>)>>,
+    /// Pods whose thread hasn't been joined yet, plus failed pods that
+    /// nobody has awaited (yet). Awaited pods are removed right away.
+    pods: Mutex<Vec<PodEntry>>,
     /// `flock run --trace`: log when pods start, finish and are awaited.
     trace: bool,
     start: Instant,
@@ -37,46 +46,125 @@ impl Runtime {
         Arc::new(Runtime {
             out: Mutex::new(out),
             next_pod: AtomicU64::new(1),
-            running: Mutex::new(Vec::new()),
+            pods: Mutex::new(Vec::new()),
             trace,
             start: Instant::now(),
         })
     }
 
+    fn pods(&self) -> std::sync::MutexGuard<'_, Vec<PodEntry>> {
+        self.pods.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Never panics, even if stderr can't be written.
     fn trace(&self, msg: impl FnOnce() -> String) {
         if self.trace {
             let ms = self.start.elapsed().as_secs_f64() * 1000.0;
-            eprintln!("[trace {ms:8.1} ms] {}", msg());
+            let _ = writeln!(std::io::stderr(), "[trace {ms:8.1} ms] {}", msg());
+        }
+    }
+
+    fn warn_unawaited(cell: &FutureCell) {
+        if let Some(e) = cell.error() {
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: pod[{}] #{} (`{}`, started at line {}) failed and was never awaited: {} (at line {}, column {})",
+                cell.kind.name(),
+                cell.id,
+                cell.what,
+                cell.span.line,
+                e.message,
+                e.span.line,
+                e.span.col
+            );
+        }
+    }
+
+    /// A pod was awaited: join its thread and stop tracking it.
+    fn forget(&self, id: u64) {
+        let entry = {
+            let mut pods = self.pods();
+            pods.iter()
+                .position(|p| p.cell.id == id)
+                .map(|i| pods.swap_remove(i))
+        };
+        if let Some(PodEntry {
+            handle: Some(h), ..
+        }) = entry
+        {
+            let _ = h.join(); // the thread is already finishing
+        }
+    }
+
+    /// Join the threads of pods that have finished, so their resources are
+    /// freed. A failed pod that nobody can await any more (no future left)
+    /// is reported right away; other failed pods are kept for later.
+    pub fn reap(&self) {
+        let mut pods = self.pods();
+        let mut i = 0;
+        while i < pods.len() {
+            let finished = pods[i].handle.as_ref().is_none_or(|h| h.is_finished());
+            if !finished {
+                i += 1;
+                continue;
+            }
+            if let Some(h) = pods[i].handle.take() {
+                let _ = h.join();
+            }
+            let cell = &pods[i].cell;
+            let keep = !cell.was_awaited() && cell.error().is_some();
+            if keep && Arc::strong_count(cell) == 1 {
+                Self::warn_unawaited(cell);
+                pods.swap_remove(i);
+            } else if keep {
+                i += 1;
+            } else {
+                pods.swap_remove(i);
+            }
         }
     }
 
     /// Wait for every pod that is still running (including pods started by
-    /// pods). Errors from pods nobody awaited are reported as warnings.
+    /// pods). Only after all of them have finished are errors from pods that
+    /// nobody awaited reported as warnings, so a pod that is awaited late by
+    /// another pod isn't reported by mistake.
     pub fn wait_for_pods(&self) {
         loop {
-            let batch =
-                std::mem::take(&mut *self.running.lock().unwrap_or_else(|e| e.into_inner()));
-            if batch.is_empty() {
-                return;
+            let handles: Vec<JoinHandle<()>> = self
+                .pods()
+                .iter_mut()
+                .filter_map(|p| p.handle.take())
+                .collect();
+            if handles.is_empty() {
+                break;
             }
-            for (cell, handle) in batch {
-                let _ = handle.join();
-                if !cell.was_awaited() {
-                    if let Some(e) = cell.error() {
-                        eprintln!(
-                            "warning: pod[{}] #{} (`{}`, started at line {}) failed and was never awaited: {} (at line {}, column {})",
-                            cell.kind.name(),
-                            cell.id,
-                            cell.what,
-                            cell.span.line,
-                            e.message,
-                            e.span.line,
-                            e.span.col
-                        );
-                    }
-                }
+            for h in handles {
+                let _ = h.join();
             }
         }
+        let mut pods = std::mem::take(&mut *self.pods());
+        pods.sort_by_key(|p| p.cell.id);
+        for p in pods {
+            if !p.cell.was_awaited() {
+                Self::warn_unawaited(&p.cell);
+            }
+        }
+    }
+}
+
+/// Makes sure a pod's future is always completed, even if the pod's thread
+/// panics somewhere unexpected, so `await` can never hang.
+struct CompleteOnDrop {
+    cell: Arc<FutureCell>,
+    span: Span,
+}
+
+impl Drop for CompleteOnDrop {
+    fn drop(&mut self) {
+        self.cell.complete_if_empty(Err(FlockError::runtime(
+            "internal error: the pod crashed",
+            self.span,
+        )));
     }
 }
 
@@ -144,7 +232,8 @@ impl Interpreter {
         main: Option<u32>,
     ) -> Result<Option<Value>, FlockError> {
         self.type_names = Arc::new(type_names);
-        self.globals.resize(global_count as usize, Value::Unit);
+        // Top-level constants don't exist until their `let` runs.
+        self.globals.resize(global_count as usize, Value::Uninit);
         self.frames.truncate(1);
         self.frames[0].resize(top_slots as usize, Value::Unit);
 
@@ -353,7 +442,13 @@ impl Interpreter {
             ExprKind::Str(s) => Ok(Value::Str(s.clone())),
             ExprKind::Var { res, name } => match res {
                 Res::Local(s) => Ok(self.frame()[*s as usize].clone()),
-                Res::Global(g) => Ok(self.globals[*g as usize].clone()),
+                Res::Global(g) => match &self.globals[*g as usize] {
+                    Value::Uninit => Err(rt(
+                        format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
+                        span,
+                    )),
+                    v => Ok(v.clone()),
+                },
                 Res::Builtin(b) => Ok(Value::Builtin(b)),
                 Res::Unresolved => Err(rt(format!("unresolved name `{name}`"), span)),
             },
@@ -422,10 +517,16 @@ impl Interpreter {
                 Value::Struct(s) => Ok(s.fields[*index as usize].clone()),
                 other => Err(rt(format!("a {} has no fields", other.type_name()), span)),
             },
-            ExprKind::StructLit { fields, layout, .. } => {
-                let mut values = Vec::with_capacity(fields.len());
-                for (_, e, _) in fields {
-                    values.push(self.eval(e)?);
+            ExprKind::StructLit {
+                fields,
+                positions,
+                layout,
+                ..
+            } => {
+                // Evaluate in the order written, store in declaration order.
+                let mut values = vec![Value::Unit; fields.len()];
+                for ((_, e, _), pos) in fields.iter().zip(positions) {
+                    values[*pos as usize] = self.eval(e)?;
                 }
                 Ok(Value::Struct(Arc::new(StructValue {
                     layout: layout.clone().expect("checked struct literal"),
@@ -502,18 +603,26 @@ impl Interpreter {
                 span.line
             )
         });
-        let result_cell = cell.clone();
+        // Free the threads of pods that have already finished.
+        self.rt.reap();
+        let guard = CompleteOnDrop {
+            cell: cell.clone(),
+            span,
+        };
         let handle = std::thread::Builder::new()
             .name(format!("flock-pod-{id}"))
             .stack_size(POD_STACK_SIZE)
             .spawn(move || {
                 let start = Instant::now();
-                let r = catch_unwind(AssertUnwindSafe(|| worker.call_value(f, args, span)));
-                let r = match r {
-                    Ok(Ok(v)) => Ok(v),
-                    Ok(Err(c)) => Err(worker.top_level(c)),
-                    Err(_) => Err(FlockError::runtime("internal error: the pod crashed", span)),
-                };
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    match worker.call_value(f, args, span) {
+                        Ok(v) => Ok(v),
+                        Err(c) => Err(worker.top_level(c)),
+                    }
+                }));
+                let r = r.unwrap_or_else(|_| {
+                    Err(FlockError::runtime("internal error: the pod crashed", span))
+                });
                 worker.rt.trace(|| {
                     let how = if r.is_ok() { "finished" } else { "failed" };
                     format!(
@@ -521,20 +630,20 @@ impl Interpreter {
                         start.elapsed().as_secs_f64() * 1000.0
                     )
                 });
-                result_cell.complete(r);
+                guard.cell.complete_if_empty(r);
             })
             .map_err(|e| rt(format!("could not start a thread for the pod: {e}"), span))?;
-        self.rt
-            .running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((cell.clone(), handle));
+        self.rt.pods().push(PodEntry {
+            cell: cell.clone(),
+            handle: Some(handle),
+        });
         Ok(Value::Future(cell))
     }
 
     fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
         let start = Instant::now();
         let r = cell.wait();
+        self.rt.forget(cell.id);
         let me = self.thread_id;
         self.rt.trace(|| {
             format!(
@@ -912,4 +1021,40 @@ fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
         BinOp::Rem => x % y,
         _ => unreachable!(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Review #5: if a pod's thread dies before completing its future,
+    // `await` must get an error instead of waiting forever.
+    #[test]
+    fn crashed_pod_still_completes_its_future() {
+        let cell = Arc::new(FutureCell::new(
+            1,
+            PodKind::Thread,
+            Span::new(1, 1, 1),
+            "f".into(),
+        ));
+        let guard = CompleteOnDrop {
+            cell: cell.clone(),
+            span: Span::new(1, 1, 1),
+        };
+        let t = std::thread::spawn(move || {
+            let _guard = guard;
+            panic!("simulated crash outside the interpreter");
+        });
+        assert!(t.join().is_err());
+        let r = cell.wait(); // would block forever without the guard
+        assert!(r.unwrap_err().message.contains("the pod crashed"));
+    }
+
+    #[test]
+    fn first_result_wins() {
+        let cell = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
+        cell.complete_if_empty(Ok(Value::Int(1)));
+        cell.complete_if_empty(Ok(Value::Int(2)));
+        assert!(cell.wait().unwrap().equals(&Value::Int(1)));
+    }
 }

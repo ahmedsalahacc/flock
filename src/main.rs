@@ -32,9 +32,18 @@ fn main() -> ExitCode {
 }
 
 fn cli() -> ExitCode {
-    let all: Vec<String> = std::env::args().skip(1).collect();
-    let trace = all.iter().any(|a| a == "--trace");
-    let args: Vec<String> = all.into_iter().filter(|a| a != "--trace").collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--trace` is an option of `flock run` only.
+    let mut trace = false;
+    if args.first().map(String::as_str) == Some("run") {
+        trace = args.iter().any(|a| a == "--trace");
+        args.retain(|a| a != "--trace");
+    } else if args.iter().any(|a| a == "--trace") {
+        eprintln!(
+            "error: `--trace` only works with `flock run`, e.g. `flock run --trace main.flk`"
+        );
+        return ExitCode::from(2);
+    }
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
             Some(path) => run_file(path, trace),

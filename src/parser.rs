@@ -758,6 +758,7 @@ impl Parser {
             kind: ExprKind::StructLit {
                 name,
                 fields,
+                positions: Vec::new(),
                 layout: None,
             },
             span,

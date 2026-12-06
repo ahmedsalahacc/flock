@@ -175,11 +175,13 @@ pub enum ExprKind {
         name: String,
         index: u32,
     },
-    /// `Point { x: 1.0, y: 2.0 }`. The checker sorts `fields` into
-    /// declaration order and sets `layout`.
+    /// `Point { x: 1.0, y: 2.0 }`. Fields stay in the order written (and
+    /// are evaluated in that order); the checker sets `positions` (each
+    /// field's place in the declaration) and `layout`.
     StructLit {
         name: String,
         fields: Vec<(String, Expr, Span)>,
+        positions: Vec<u32>,
         layout: Option<Arc<StructLayout>>,
     },
     Lambda(Arc<FnDef>),

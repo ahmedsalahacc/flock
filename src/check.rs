@@ -119,6 +119,21 @@ pub struct Checker {
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
+    /// Signature of each named function, by its global slot.
+    fn_sigs: HashMap<u32, Ty>,
+    /// Discarded values whose type wasn't known yet (e.g. a call to a
+    /// function that is checked later). Checked at the end of the program.
+    deferred_unused: Vec<DeferredUnused>,
+}
+
+#[derive(Clone)]
+struct DeferredUnused {
+    ty: Ty,
+    span: Span,
+    /// The function whose body ends with this value, if any.
+    fn_name: Option<String>,
+    /// The function being called, if the value is a call's result.
+    callee: Option<String>,
 }
 
 impl Checker {
@@ -132,6 +147,8 @@ impl Checker {
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
+            fn_sigs: HashMap::new(),
+            deferred_unused: Vec::new(),
         }
     }
 
@@ -153,9 +170,11 @@ impl Checker {
         let ExprKind::Var { name: n, .. } = &callee.kind else {
             return false;
         };
-        if n != name {
-            return false;
-        }
+        n == name && self.is_builtin_name(name)
+    }
+
+    /// Does `name` refer to the built-in (no local or global shadows it)?
+    fn is_builtin_name(&mut self, name: &str) -> bool {
         let ci = self.ctxs.len() - 1;
         self.lookup_local(ci, name).is_none() && !self.globals.contains_key(name)
     }
@@ -257,11 +276,13 @@ impl Checker {
                     main = Some(self.global_count);
                 }
                 def.global = self.global_count;
+                let sig = Ty::Fn(params, Box::new(ret));
+                self.fn_sigs.insert(self.global_count, sig.clone());
                 self.globals.insert(
                     name,
                     Global {
                         slot: self.global_count,
-                        ty: Ty::Fn(params, Box::new(ret)),
+                        ty: sig,
                         is_fn: true,
                     },
                 );
@@ -272,6 +293,22 @@ impl Checker {
         // 3. Everything else, in order.
         for stmt in &mut program.stmts {
             self.check_stmt(stmt, true)?;
+        }
+
+        // 4. Values discarded before their type was known.
+        for d in std::mem::take(&mut self.deferred_unused) {
+            if let Ty::Var(_) = self.tt.resolve(&d.ty) {
+                let _ = self.tt.unify(&d.ty, &Ty::Unit);
+            }
+            if self.tt.is_unit(&d.ty) {
+                continue;
+            }
+            let msg = match (&d.fn_name, &d.callee) {
+                (Some(f), _) => format!("`{f}` ends with a value but doesn't return it: functions need an explicit `return` (write `return` before this line)"),
+                (None, Some(c)) => format!("the result of `{c}` ({}) is unused (use it, or discard it with `let _ = ...`)", self.show(&d.ty)),
+                (None, None) => format!("this value ({}) is unused (use it, or discard it with `let _ = ...`)", self.show(&d.ty)),
+            };
+            return err(msg, d.span);
         }
         Ok(CheckOutput { main })
     }
@@ -336,7 +373,12 @@ impl Checker {
     }
 
     fn mismatch(&self, expected: &Ty, found: &Ty, span: Span) -> FlockError {
-        let (e, f) = (self.show(expected), self.show(found));
+        let (mut e, f) = (self.show(expected), self.show(found));
+        if let Some(k) = self.tt.allowed(expected) {
+            if k != K_ANY {
+                e = describe_kinds(k).to_string();
+            }
+        }
         let hint = match (e.as_str(), f.as_str()) {
             (_, f) if f.starts_with("Future[") => " (did you forget `await`?)",
             ("float", "int") => "",
@@ -480,6 +522,12 @@ impl Checker {
                     *target = Res::Unresolved;
                     return Ok(());
                 }
+                if self.at_top_scope() && self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) {
+                    return err(
+                        format!("`{name}` is already a function; a top-level `let`/`var` can't reuse its name"),
+                        span,
+                    );
+                }
                 if self.at_top_scope() {
                     if *mutable {
                         self.globals.retain(|n, g| n != name || g.is_fn);
@@ -609,6 +657,23 @@ impl Checker {
             _ => {
                 let t = self.check_expr(e, None)?;
                 if self.tt.is_unit(&t) {
+                    return Ok(());
+                }
+                if let Ty::Var(_) = self.tt.resolve(&t) {
+                    // E.g. a call to a function checked later: decide at the end.
+                    let callee = match &e.kind {
+                        ExprKind::Call { callee, .. } => match &callee.kind {
+                            ExprKind::Var { name, .. } => Some(name.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    self.deferred_unused.push(DeferredUnused {
+                        ty: t,
+                        span: e.span,
+                        fn_name: fn_name.map(str::to_string),
+                        callee,
+                    });
                     return Ok(());
                 }
                 Err(self.unused_error(e, &t, fn_name))
@@ -794,6 +859,11 @@ impl Checker {
         self.ctx().scopes.push(HashMap::new());
         let r = self.check_block_inner(block, used, expected, fn_name);
         self.ctx().scopes.pop();
+        // A block that always returns never produces a value, so it fits
+        // whatever type is expected (like `if c { return 1 } else { x }`).
+        if r.is_ok() && used && always_returns(block) {
+            return Ok(self.tt.fresh());
+        }
         r
     }
 
@@ -825,8 +895,8 @@ impl Checker {
 
     fn check_fn(&mut self, def: &mut FnDef) -> CResult<()> {
         let name = def.name.clone().unwrap_or_default();
-        let Ty::Fn(params, ret) = self.globals[&name].ty.clone() else {
-            unreachable!("functions have function types")
+        let Some(Ty::Fn(params, ret)) = self.fn_sigs.get(&def.global).cloned() else {
+            unreachable!("every function's signature is computed before its body")
         };
         let mut ctx = Ctx::new(CtxKind::Fn, Some(name.clone()), (*ret).clone());
         for (p, t) in def.params.iter().zip(params.iter()) {
@@ -1067,6 +1137,7 @@ impl Checker {
             ExprKind::StructLit {
                 name,
                 fields,
+                positions,
                 layout,
             } => {
                 let Some(&id) = self.struct_ids.get(name.as_str()) else {
@@ -1078,16 +1149,23 @@ impl Checker {
                         return err(format!("`{name}` has no field `{fname}`"), *fspan);
                     }
                 }
-                let mut ordered = Vec::with_capacity(info.fields.len());
-                for (fname, fty) in &info.fields {
-                    let Some(pos) = fields.iter().position(|(n, _, _)| n == fname) else {
+                for (fname, _) in &info.fields {
+                    if !fields.iter().any(|(n, _, _)| n == fname) {
                         return err(format!("missing field `{fname}` in `{name}`"), span);
-                    };
-                    let (n, mut v, s) = fields.remove(pos);
-                    self.check_against(&mut v, fty)?;
-                    ordered.push((n, v, s));
+                    }
                 }
-                *fields = ordered;
+                // Fields are evaluated in the order written; `positions`
+                // says where each one goes in the struct.
+                positions.clear();
+                for (fname, value, _) in fields.iter_mut() {
+                    let pos = info
+                        .fields
+                        .iter()
+                        .position(|(n, _)| n == fname)
+                        .expect("checked");
+                    self.check_against(value, &info.fields[pos].1)?;
+                    positions.push(pos as u32);
+                }
                 *layout = Some(info.layout.clone());
                 Ok(Ty::Struct(id))
             }
@@ -1102,6 +1180,35 @@ impl Checker {
                         ),
                         span,
                     );
+                }
+                // `pod[thread] type_of(x)`: the exact type name is known now,
+                // so compute it here and let the pod return it via `str`.
+                if let ExprKind::Var { name, res } = &mut callee.kind {
+                    if name == "type_of" && self.is_builtin_name("type_of") {
+                        if args.len() != 1 {
+                            return err(
+                                format!(
+                                    "`type_of` takes 1 argument, but {} were given",
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        }
+                        let mut arg = args.pop().expect("one argument");
+                        let t = self.check_expr(&mut arg, None)?;
+                        self.type_of_types.push(t);
+                        let arg_span = arg.span;
+                        args.push(Expr {
+                            kind: ExprKind::TypeOf {
+                                arg: Box::new(arg),
+                                id: self.type_of_types.len() as u32 - 1,
+                            },
+                            span: arg_span,
+                        });
+                        *name = "str".to_string();
+                        *res = Res::Builtin("str");
+                        return Ok(Ty::Future(Box::new(Ty::Str)));
+                    }
                 }
                 let t = self.check_call(callee, args, span)?;
                 Ok(Ty::Future(Box::new(t)))
@@ -1139,7 +1246,7 @@ impl Checker {
                 let then_ty = self.check_block(then, true, expected, None)?;
                 match otherwise {
                     None => {
-                        if !self.tt.is_unit(&then_ty) {
+                        if self.tt.unify(&then_ty, &Ty::Unit).is_err() {
                             return err(
                                 "an `if` without `else` has no value when the condition is false; add an `else` branch",
                                 span,
@@ -1149,6 +1256,24 @@ impl Checker {
                     }
                     Some(o) => {
                         let else_ty = self.check_expr(o, expected.or(Some(&then_ty)))?;
+                        // An int branch next to a float branch becomes a float.
+                        match (self.tt.resolve(&then_ty), self.tt.resolve(&else_ty)) {
+                            (Ty::Int, Ty::Float) => {
+                                if let Some(Stmt {
+                                    kind: StmtKind::Expr(last),
+                                    ..
+                                }) = then.stmts.last_mut()
+                                {
+                                    wrap_to_float(last);
+                                    return Ok(Ty::Float);
+                                }
+                            }
+                            (Ty::Float, Ty::Int) => {
+                                wrap_to_float(o);
+                                return Ok(Ty::Float);
+                            }
+                            _ => {}
+                        }
                         if self.tt.unify(&then_ty, &else_ty).is_err() {
                             return err(
                                 format!(
@@ -1332,15 +1457,15 @@ impl Checker {
                 f(vec![v], Ty::Str)
             }
             "int" => {
-                let v = self.tt.fresh();
+                let v = self.tt.fresh_with(K_TO_INT);
                 f(vec![v], Ty::Int)
             }
             "float" => {
-                let v = self.tt.fresh();
+                let v = self.tt.fresh_with(K_TO_FLOAT);
                 f(vec![v], Ty::Float)
             }
             "len" => {
-                let v = self.tt.fresh_with(K_STR | K_ARRAY | K_OTHER);
+                let v = self.tt.fresh_with(K_ITER);
                 f(vec![v], Ty::Int)
             }
             "thread_id" => f(vec![], Ty::Int),
@@ -1394,7 +1519,7 @@ impl Checker {
                 if let Ty::Var(_) = self.tt.resolve(&t) {
                     // Could still be an array, a string or a range.
                     self.tt
-                        .restrict(&t, K_STR | K_ARRAY | K_OTHER)
+                        .restrict(&t, K_ITER)
                         .map_err(|m| FlockError::check(format!("`len`: {m}"), args[0].span))?;
                 } else {
                     self.elem_of(&t, args[0].span, "take the length of")?;
@@ -1455,12 +1580,8 @@ impl Checker {
             "int" | "float" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
-                let ok = match self.tt.resolve(&t) {
-                    Ty::Int | Ty::Float | Ty::Str | Ty::Var(_) => true,
-                    Ty::Bool => name == "int",
-                    _ => false,
-                };
-                if !ok {
+                let allowed = if name == "int" { K_TO_INT } else { K_TO_FLOAT };
+                if self.tt.restrict(&t, allowed).is_err() {
                     return err(
                         format!("cannot convert {} to {name}", self.an(&t)),
                         args[0].span,
@@ -1478,6 +1599,10 @@ impl Checker {
             }
             "min" | "max" | "pow" => {
                 arity(2)?;
+                let negative_literal = matches!(
+                    &args[1].kind,
+                    ExprKind::Unary(UnOp::Neg, inner) if matches!(inner.kind, ExprKind::Int(n) if n > 0)
+                );
                 let ta = self.check_expr(&mut args[0], None)?;
                 let tb = self.check_expr(&mut args[1], None)?;
                 for (t, a) in [(&ta, &args[0]), (&tb, &args[1])] {
@@ -1490,6 +1615,12 @@ impl Checker {
                     return Ok(Ty::Float);
                 }
                 if ra == Ty::Int && rb == Ty::Int {
+                    if name == "pow" && negative_literal {
+                        return err(
+                            "a negative power of an int isn't a whole number; use floats, e.g. pow(2.0, -1)",
+                            args[1].span,
+                        );
+                    }
                     return Ok(Ty::Int);
                 }
                 let _ = self.tt.unify(&ta, &tb);

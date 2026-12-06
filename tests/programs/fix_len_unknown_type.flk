@@ -1,0 +1,3 @@
+// Review #4: `len` on a not-yet-known type accepted bool/struct/fn, then failed at run time.
+let f = (x) => len(x)
+show(f(true))

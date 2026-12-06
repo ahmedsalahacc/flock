@@ -31,7 +31,9 @@ pub const K_FLOAT: u8 = 2;
 pub const K_STR: u8 = 4;
 pub const K_ARRAY: u8 = 8;
 pub const K_OTHER: u8 = 16;
-pub const K_ANY: u8 = 31;
+pub const K_RANGE: u8 = 32;
+pub const K_BOOL: u8 = 64;
+pub const K_ANY: u8 = 127;
 pub const K_NUM: u8 = K_INT | K_FLOAT;
 /// Types `<` works on.
 pub const K_ORD: u8 = K_NUM | K_STR;
@@ -44,18 +46,30 @@ fn kind_of(t: &Ty) -> u8 {
         Ty::Float => K_FLOAT,
         Ty::Str => K_STR,
         Ty::Array(_) => K_ARRAY,
+        Ty::Range => K_RANGE,
+        Ty::Bool => K_BOOL,
         _ => K_OTHER,
     }
 }
 
-fn describe_kinds(k: u8) -> &'static str {
+/// Words for what a constrained type variable may become.
+pub fn describe_kinds(k: u8) -> &'static str {
     match k {
         K_NUM => "a number",
         K_ORD => "a number or a string",
         K_ADD => "a number, string or array",
+        K_ITER => "an array, string or range",
+        K_TO_INT => "a number, string or bool",
         _ => "a different type",
     }
 }
+
+/// Types `len`, `for`, `map`... accept.
+pub const K_ITER: u8 = K_STR | K_ARRAY | K_RANGE;
+/// Types `int(x)` accepts.
+pub const K_TO_INT: u8 = K_NUM | K_STR | K_BOOL;
+/// Types `float(x)` accepts.
+pub const K_TO_FLOAT: u8 = K_NUM | K_STR;
 
 /// Two types that can't be made equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +203,14 @@ impl TypeTable {
             }
             (x, y) if x == y => Ok(()),
             _ => Err(Mismatch),
+        }
+    }
+
+    /// If `t` is still unknown, the kinds it may become.
+    pub fn allowed(&self, t: &Ty) -> Option<u8> {
+        match self.resolve(t) {
+            Ty::Var(v) => Some(self.vars[v as usize].allowed),
+            _ => None,
         }
     }
 
