@@ -1,0 +1,13 @@
+// `await f else value`: use `value` if the pod failed or crashed.
+fn div(a: int, b: int) -> int { return a % b }
+fn crash() -> float {
+  exit(3)                     // ends the isolated pod's process
+  return 1.5
+}
+
+show(await pod[thread] div(7, 4) else -1)       // succeeded: 3
+show(await pod[thread] div(7, 0) else -1)       // runtime error in a thread pod
+show(await pod[isolated] div(7, 0) else -2)     // runtime error in an isolated pod
+show(await pod[isolated] crash() else 0)        // crash: 0 becomes 0.0
+let f = pod[isolated] div(9, 5)
+show((await f else 0) + 1)                      // parentheses for a bigger expression

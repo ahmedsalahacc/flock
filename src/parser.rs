@@ -309,6 +309,7 @@ impl Parser {
             frame_size: 0,
             captures: Vec::new(),
             global: 0,
+            lambda_id: 0,
         })
     }
 
@@ -489,8 +490,19 @@ impl Parser {
             TokenKind::Kw(Keyword::Await) => {
                 self.advance();
                 let operand = self.expr(P_NEG)?;
+                // `await f else fallback`: the fallback binds as tightly as
+                // the future (use parentheses for a bigger expression).
+                let fallback = if self.at_kw(Keyword::Else) {
+                    self.advance();
+                    Some(Box::new(self.expr(P_NEG)?))
+                } else {
+                    None
+                };
                 Ok(Expr {
-                    kind: ExprKind::Await(Box::new(operand)),
+                    kind: ExprKind::Await {
+                        future: Box::new(operand),
+                        fallback,
+                    },
                     span,
                 })
             }
@@ -813,6 +825,7 @@ impl Parser {
             frame_size: 0,
             captures: Vec::new(),
             global: 0,
+            lambda_id: 0,
         };
         Ok(Expr {
             kind: ExprKind::Lambda(Arc::new(def)),
@@ -886,7 +899,10 @@ mod tests {
             ExprKind::Pod { kind, callee, args } => {
                 format!("(pod[{}] {} {})", kind.name(), sexpr(callee), args.len())
             }
-            ExprKind::Await(x) => format!("(await {})", sexpr(x)),
+            ExprKind::Await { future, fallback } => match fallback {
+                Some(f) => format!("(await {} else {})", sexpr(future), sexpr(f)),
+                None => format!("(await {})", sexpr(future)),
+            },
             ExprKind::Unary(UnOp::Neg, x) => format!("(neg {})", sexpr(x)),
             ExprKind::Unary(UnOp::Not, x) => format!("(not {})", sexpr(x)),
             ExprKind::Binary(op, a, b) => format!("({} {} {})", op.symbol(), sexpr(a), sexpr(b)),
@@ -939,6 +955,9 @@ mod tests {
         assert_eq!(e("Point { x: 1, y: 2 }"), "(Point 2)");
         assert_eq!(e("await pod[thread] f(1, 2)"), "(await (pod[thread] f 2))");
         assert_eq!(e("await a + await b"), "(+ (await a) (await b))");
+        assert_eq!(e("await f else -1"), "(await f else (neg 1))");
+        assert_eq!(e("await f else 0 + 1"), "(+ (await f else 0) 1)");
+        assert_eq!(e("pod[isolated] f(1)"), "(pod[isolated] f 1)");
         assert!(parse(lex("pod[thread] x").unwrap()).is_err());
         assert!(parse(lex("pod[cpu] f()").unwrap()).is_err());
     }

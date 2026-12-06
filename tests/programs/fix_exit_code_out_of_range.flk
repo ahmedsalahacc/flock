@@ -1,0 +1,4 @@
+// Review #7: exit codes outside 0..255 wrapped on Linux/macOS, so
+// `exit(256)` ended the program with status 0 ("success").
+show("before")
+exit(256)

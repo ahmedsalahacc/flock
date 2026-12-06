@@ -1,0 +1,21 @@
+// A crash inside pod[isolated] only ends that pod's process. The caller
+// gets an error at `await`, or the `else` value, and keeps going.
+fn flaky_sensor(reading: int) -> int {
+  if reading < 0 {
+    show("sensor: bad reading, giving up")
+    exit(1)                      // ends this process: the pod, not the program
+  }
+  return reading * 2
+}
+
+fn main() {
+  let readings = [4, -1, 7]
+  for r in readings {
+    let value = await pod[isolated] flaky_sensor(r) else 0
+    show("reading", r, "->", value)
+  }
+  show("main is still running")
+
+  // The same crash in a pod[thread] would end the whole program,
+  // because a thread shares the process. That's what isolation buys.
+}

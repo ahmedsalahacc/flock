@@ -39,6 +39,12 @@ pub struct Runtime {
     /// `flock run --trace`: log when pods start, finish and are awaited.
     trace: bool,
     start: Instant,
+    /// The program's source(s), to send to isolated pods: one for a file,
+    /// every accepted entry for the REPL (`true` = REPL).
+    program: Mutex<(bool, Vec<String>)>,
+    /// Functions, lambdas and structs by number, to rebuild values that
+    /// come back from isolated pods.
+    defs: Mutex<Arc<Defs>>,
 }
 
 impl Runtime {
@@ -49,7 +55,49 @@ impl Runtime {
             pods: Mutex::new(Vec::new()),
             trace,
             start: Instant::now(),
+            program: Mutex::new((false, Vec::new())),
+            defs: Mutex::new(Arc::new(Defs::default())),
         })
+    }
+
+    /// Record a checked source (and its definitions) so isolated pods can
+    /// be given the same program.
+    pub fn add_source(&self, repl: bool, source: &str, defs: Defs) {
+        let mut p = self.program.lock().unwrap_or_else(|e| e.into_inner());
+        p.0 = repl;
+        p.1.push(source.to_string());
+        *self.defs.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(defs);
+    }
+
+    /// Forget the last source (a REPL entry that failed while running).
+    pub fn drop_last_source(&self) {
+        self.program
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .pop();
+    }
+
+    fn program(&self) -> (bool, Vec<String>) {
+        self.program
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn defs(&self) -> Arc<Defs> {
+        self.defs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Write one line of program output.
+    fn show_line(&self, line: &str) -> std::io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(out, "{line}")
+    }
+
+    /// Flush program output (before the process exits).
+    pub fn flush(&self) {
+        let _ = self.out.lock().unwrap_or_else(|e| e.into_inner()).flush();
     }
 
     fn pods(&self) -> std::sync::MutexGuard<'_, Vec<PodEntry>> {
@@ -231,21 +279,12 @@ impl Interpreter {
         type_names: Vec<Arc<str>>,
         main: Option<u32>,
     ) -> Result<Option<Value>, FlockError> {
-        self.type_names = Arc::new(type_names);
-        // Top-level constants don't exist until their `let` runs.
-        self.globals.resize(global_count as usize, Value::Uninit);
-        self.frames.truncate(1);
-        self.frames[0].resize(top_slots as usize, Value::Unit);
-
-        // Functions exist before any code runs, so they can be called early.
-        for stmt in &program.stmts {
-            if let StmtKind::Fn(def) = &stmt.kind {
-                self.globals[def.global as usize] = Value::Func(Arc::new(Closure {
-                    def: def.clone(),
-                    captured: Vec::new(),
-                }));
-            }
-        }
+        self.prepare(
+            std::slice::from_ref(program),
+            global_count,
+            top_slots,
+            type_names,
+        );
 
         let mut last = None;
         for stmt in &program.stmts {
@@ -262,6 +301,53 @@ impl Interpreter {
             last = None;
         }
         Ok(last)
+    }
+
+    /// Size the globals and frames for checked `programs` and create their
+    /// functions, without running any statement.
+    pub fn prepare(
+        &mut self,
+        programs: &[Program],
+        global_count: u32,
+        top_slots: u32,
+        type_names: Vec<Arc<str>>,
+    ) {
+        self.type_names = Arc::new(type_names);
+        // Top-level constants don't exist until their `let` runs.
+        self.globals.resize(global_count as usize, Value::Uninit);
+        self.frames.truncate(1);
+        self.frames[0].resize(top_slots as usize, Value::Unit);
+        // Functions exist before any code runs, so they can be called early.
+        for program in programs {
+            for stmt in &program.stmts {
+                if let StmtKind::Fn(def) = &stmt.kind {
+                    self.globals[def.global as usize] = Value::Func(Arc::new(Closure {
+                        def: def.clone(),
+                        captured: Vec::new(),
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Run one call as an isolated pod's worker: with the parent's globals,
+    /// numbered like the parent's pod.
+    pub fn call_as_pod(
+        &mut self,
+        pod_id: u64,
+        globals: Vec<Value>,
+        f: Value,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, FlockError> {
+        self.thread_id = pod_id;
+        for (slot, v) in self.globals.iter_mut().zip(globals) {
+            if !matches!(slot, Value::Func(_)) {
+                *slot = v;
+            }
+        }
+        self.call_value(f, args, span)
+            .map_err(|c| self.top_level(c))
     }
 
     fn top_level(&mut self, c: Ctrl) -> FlockError {
@@ -443,6 +529,10 @@ impl Interpreter {
             ExprKind::Var { res, name } => match res {
                 Res::Local(s) => Ok(self.frame()[*s as usize].clone()),
                 Res::Global(g) => match &self.globals[*g as usize] {
+                    Value::Unsent => Err(rt(
+                        format!("`{name}` holds a future, which can't be used inside an isolated pod (pass the awaited value as an argument)"),
+                        span,
+                    )),
                     Value::Uninit => Err(rt(
                         format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
                         span,
@@ -461,8 +551,18 @@ impl Interpreter {
                 }
                 self.spawn(*kind, f, values, span)
             }
-            ExprKind::Await(inner) => match self.eval(inner)? {
-                Value::Future(cell) => self.await_future(&cell, span),
+            ExprKind::Await { future, fallback } => match self.eval(future)? {
+                Value::Future(cell) => match (self.await_future(&cell, span), fallback) {
+                    // The pod failed or crashed: use the fallback instead.
+                    (Err(Ctrl::Err(e)), Some(f)) => {
+                        let id = cell.id;
+                        self.rt.trace(|| {
+                            format!("pod #{id} failed ({}); using the `else` value", e.message)
+                        });
+                        self.eval(f)
+                    }
+                    (r, _) => r,
+                },
                 other => Err(rt(
                     format!("`await` needs a future, found a {}", other.type_name()),
                     span,
@@ -609,16 +709,39 @@ impl Interpreter {
             cell: cell.clone(),
             span,
         };
+        // An isolated pod gets everything it needs as bytes, encoded here so
+        // a value that can't be sent (a future) is reported right away.
+        let request = if kind == PodKind::Isolated {
+            let (repl, sources) = self.rt.program();
+            let encode_one = |v: &Value| {
+                let mut e = crate::wire::Enc::default();
+                crate::wire::encode_value(&mut e, v).map(|_| e.buf)
+            };
+            Some(crate::wire::Request {
+                pod_id: id,
+                trace: self.rt.trace,
+                repl,
+                sources,
+                globals: crate::wire::encode_values(&self.globals, true)
+                    .map_err(|m| rt(m, span))?,
+                callee: encode_one(&f).map_err(|m| rt(m, span))?,
+                args: crate::wire::encode_values(&args, false).map_err(|m| rt(m, span))?,
+                span,
+            })
+        } else {
+            None
+        };
         let handle = std::thread::Builder::new()
             .name(format!("flock-pod-{id}"))
             .stack_size(POD_STACK_SIZE)
             .spawn(move || {
                 let start = Instant::now();
-                let r = catch_unwind(AssertUnwindSafe(|| {
-                    match worker.call_value(f, args, span) {
+                let r = catch_unwind(AssertUnwindSafe(|| match &request {
+                    Some(req) => run_isolated(&worker.rt, req, id),
+                    None => match worker.call_value(f, args, span) {
                         Ok(v) => Ok(v),
                         Err(c) => Err(worker.top_level(c)),
-                    }
+                    },
                 }));
                 let r = r.unwrap_or_else(|_| {
                     Err(FlockError::runtime("internal error: the pod crashed", span))
@@ -721,9 +844,29 @@ impl Interpreter {
         match name {
             "show" => {
                 let parts: Vec<String> = args.iter().map(|v| v.to_string()).collect();
-                let mut out = self.rt.out.lock().unwrap_or_else(|e| e.into_inner());
-                writeln!(out, "{}", parts.join(" ")).map_err(|e| rt(e.to_string(), span))?;
+                self.rt
+                    .show_line(&parts.join(" "))
+                    .map_err(|e| rt(e.to_string(), span))?;
                 Ok(Value::Unit)
+            }
+            "pod_id" => Ok(Value::Int(std::process::id() as i64)),
+            "exit" => {
+                let code = match &args[0] {
+                    Value::Int(n) => *n,
+                    _ => 1,
+                };
+                // Linux and macOS keep only 8 bits of an exit status, so a
+                // larger code could wrap around to 0 and look like success.
+                if !(0..=255).contains(&code) {
+                    return Err(rt(
+                        format!("an exit code must be between 0 and 255, got {code}"),
+                        span,
+                    ));
+                }
+                // Ends the process this code runs in: the whole program,
+                // or just the pod for `pod[isolated]`.
+                self.rt.flush();
+                std::process::exit(code as i32)
             }
             "thread_id" => Ok(Value::Int(self.thread_id as i64)),
             "clock" => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
@@ -862,6 +1005,79 @@ impl Interpreter {
                 }))
             }
             other => Err(rt(format!("unknown function `{other}`"), span)),
+        }
+    }
+}
+
+/// Run an isolated pod: start `flock __worker`, send it the request, pass
+/// its output lines through, and return its result. If the process ends
+/// without a result (it crashed, called `exit`, or was killed), that's an
+/// error for whoever awaits the pod, not a crash of this program.
+fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Value, FlockError> {
+    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_RESULT};
+    use std::process::{Command, Stdio};
+    let fail = |msg: String| FlockError::runtime(msg, req.span);
+
+    let exe = std::env::current_exe().map_err(|e| {
+        fail(format!(
+            "can't find the flock program to start an isolated pod: {e}"
+        ))
+    })?;
+    let mut child = Command::new(exe)
+        .arg("__worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| {
+            fail(format!(
+                "could not start a process for the isolated pod: {e}"
+            ))
+        })?;
+    rt.trace(|| format!("pod #{id} runs in process {}", child.id()));
+
+    // The request is length-prefixed. The pipe then stays open while the pod
+    // runs: if this process dies, the OS closes it, and the worker stops.
+    let mut stdin = child.stdin.take().expect("piped");
+    let bytes = req.encode();
+    let written = stdin
+        .write_all(&(bytes.len() as u64).to_le_bytes())
+        .and_then(|_| stdin.write_all(&bytes))
+        .and_then(|_| stdin.flush());
+    let mut stdout = child.stdout.take().expect("piped");
+
+    let mut result = None;
+    if written.is_ok() {
+        while let Ok(Some((tag, payload))) = read_frame(&mut stdout) {
+            match tag {
+                F_OUTPUT => {
+                    let _ = rt.show_line(&String::from_utf8_lossy(&payload));
+                }
+                F_RESULT => {
+                    result = Some(decode_result(&payload, &rt.defs()).map_err(|m| {
+                        fail(format!("couldn't read the isolated pod's result: {m}"))
+                    })?);
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+    drop(stdin); // tells the worker we're done with it
+    let status = child.wait();
+    match result {
+        Some(r) => r,
+        None => {
+            let how = match status {
+                Ok(s) => match s.code() {
+                    Some(c) => format!("it exited with code {c}"),
+                    None => "it was stopped by the operating system".to_string(),
+                },
+                Err(e) => format!("its status is unknown ({e})"),
+            };
+            Err(fail(format!(
+                "the isolated pod's process ended without a result: {how}"
+            )))
         }
     }
 }
@@ -1048,6 +1264,45 @@ mod tests {
         assert!(t.join().is_err());
         let r = cell.wait(); // would block forever without the guard
         assert!(r.unwrap_err().message.contains("the pod crashed"));
+    }
+
+    /// Check and run `src` on a fresh interpreter (without waiting for pods
+    /// at the end), returning the runtime so tests can inspect it.
+    fn run_program(src: &str) -> Arc<Runtime> {
+        let mut program = crate::parser::parse(crate::lexer::lex(src).unwrap()).unwrap();
+        let mut checker = crate::check::Checker::new(false);
+        let out = checker.check_program(&mut program).unwrap();
+        let rt = Runtime::new(Box::new(std::io::sink()), false);
+        let mut interp = Interpreter::new(rt.clone());
+        interp
+            .run(
+                &program,
+                checker.global_count,
+                checker.top_slots(),
+                checker.type_names(),
+                out.main,
+            )
+            .unwrap();
+        rt
+    }
+
+    // Review #5 (re-review): the runtime must stop tracking a pod once it has
+    // been awaited, so its thread is joined and freed right away instead of
+    // piling up until the program exits. Deterministic on every OS, unlike
+    // running out of threads.
+    #[test]
+    fn awaited_pods_are_not_kept_around() {
+        let rt = run_program(
+            "fn sq(x: int) -> int { return x * x }\nvar t = 0\nfor i in 0..200 { t = t + await pod[thread] sq(i) }\n",
+        );
+        assert_eq!(rt.pods().len(), 0, "awaited pods are still tracked");
+    }
+
+    // Review #5 (re-review): a pod must get the same native stack as the main
+    // program, so recursion that works inline also works in a pod.
+    #[test]
+    fn pod_stack_matches_main_thread() {
+        assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);
     }
 
     #[test]

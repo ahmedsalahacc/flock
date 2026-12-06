@@ -1,0 +1,5 @@
+error[check]: expected str, found int (use str(x) to convert)
+ --> tests/programs/err_await_else_type.flk:2:36
+  |
+2 | show(await pod[thread] name() else 0)
+  |                                    ^

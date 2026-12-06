@@ -1,0 +1,5 @@
+error[check]: `pod[gpu]` arrives in Phase 5; `pod[thread]` and `pod[isolated]` work so far
+ --> tests/programs/err_pod_gpu.flk:2:9
+  |
+2 | let f = pod[gpu] work()
+  |         ^^^

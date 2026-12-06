@@ -1,0 +1,6 @@
+error[runtime]: `F` holds a future, which can't be used inside an isolated pod (pass the awaited value as an argument)
+ --> tests/programs/err_isolated_global_future.flk:3:40
+  |
+3 | fn uses_global() -> int { return await F }
+  |                                        ^
+  = note: this happened inside `pod[isolated]` #2 (`uses_global`), started at line 4 and awaited at line 4

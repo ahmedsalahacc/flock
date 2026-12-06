@@ -1,0 +1,6 @@
+error[runtime]: the isolated pod's process ended without a result: it exited with code 7
+ --> tests/programs/err_isolated_crash.flk:6:15
+  |
+6 | let r = await pod[isolated] crash()
+  |               ^^^
+  = note: this happened inside `pod[isolated]` #1 (`crash`), started at line 6 and awaited at line 6

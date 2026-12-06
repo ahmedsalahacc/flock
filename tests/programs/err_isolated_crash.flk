@@ -1,0 +1,7 @@
+fn crash() -> int {
+  exit(7)
+  return 0
+}
+show("before")
+let r = await pod[isolated] crash()
+show("never")

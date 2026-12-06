@@ -122,6 +122,10 @@ pub struct FnDef {
     pub captures: Vec<(u32, u32)>,
     /// For named functions: the global slot that holds the function value.
     pub global: u32,
+    /// For lambdas: a number unique within the program, the same in every
+    /// process that checks the same source. Used to send lambdas to
+    /// isolated pods.
+    pub lambda_id: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -200,8 +204,12 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
-    /// `await future`: wait for a pod's result.
-    Await(Box<Expr>),
+    /// `await future` waits for a pod's result; `await future else value`
+    /// gives `value` instead if the pod failed or crashed.
+    Await {
+        future: Box<Expr>,
+        fallback: Option<Box<Expr>>,
+    },
     /// `type_of(arg)`, rewritten by the checker. `id` indexes the list of
     /// type names the checker hands to the interpreter (e.g. `"[int]"`).
     TypeOf {
@@ -213,8 +221,118 @@ pub enum ExprKind {
 /// Field names of a struct, shared by all its values at run time.
 #[derive(Debug)]
 pub struct StructLayout {
+    /// Position among all structs declared (the same in every process that
+    /// checks the same source).
+    pub id: u32,
     pub name: String,
     pub fields: Vec<String>,
+}
+
+/// Every function, lambda and struct layout of the checked program(s), by
+/// number. Lets a value sent between processes be rebuilt on the other side.
+#[derive(Default, Clone)]
+pub struct Defs {
+    pub fns: std::collections::HashMap<u32, Arc<FnDef>>,
+    pub lambdas: std::collections::HashMap<u32, Arc<FnDef>>,
+    pub layouts: std::collections::HashMap<u32, Arc<StructLayout>>,
+}
+
+impl Defs {
+    /// Add the functions and lambdas of a checked program.
+    pub fn add_program(&mut self, program: &Program) {
+        for stmt in &program.stmts {
+            self.visit_stmt(stmt);
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Let { value, .. } => self.visit_expr(value),
+            StmtKind::Assign { target, value } => {
+                self.visit_expr(target);
+                self.visit_expr(value);
+            }
+            StmtKind::Fn(def) => {
+                self.fns.insert(def.global, def.clone());
+                self.visit_block(&def.body);
+            }
+            StmtKind::Struct(_) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(e) => {
+                if let Some(e) = e {
+                    self.visit_expr(e);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            StmtKind::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            StmtKind::Expr(e) => self.visit_expr(e),
+        }
+    }
+
+    fn visit_block(&mut self, b: &Block) {
+        for s in &b.stmts {
+            self.visit_stmt(s);
+        }
+    }
+
+    fn visit_expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Var { .. } => {}
+            ExprKind::Array(items) => items.iter().for_each(|x| self.visit_expr(x)),
+            ExprKind::Unary(_, x) | ExprKind::ToFloat(x) => self.visit_expr(x),
+            ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) | ExprKind::Range(a, b) => {
+                self.visit_expr(a);
+                self.visit_expr(b);
+            }
+            ExprKind::Call { callee, args } | ExprKind::Pod { callee, args, .. } => {
+                self.visit_expr(callee);
+                args.iter().for_each(|x| self.visit_expr(x));
+            }
+            ExprKind::Index { target, index } => {
+                self.visit_expr(target);
+                self.visit_expr(index);
+            }
+            ExprKind::Field { target, .. } => self.visit_expr(target),
+            ExprKind::StructLit { fields, layout, .. } => {
+                if let Some(l) = layout {
+                    self.layouts.insert(l.id, l.clone());
+                }
+                fields.iter().for_each(|(_, x, _)| self.visit_expr(x));
+            }
+            ExprKind::Lambda(def) => {
+                self.lambdas.insert(def.lambda_id, def.clone());
+                self.visit_block(&def.body);
+            }
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.visit_expr(cond);
+                self.visit_block(then);
+                if let Some(o) = otherwise {
+                    self.visit_expr(o);
+                }
+            }
+            ExprKind::Block(b) => self.visit_block(b),
+            ExprKind::Await { future, fallback } => {
+                self.visit_expr(future);
+                if let Some(f) = fallback {
+                    self.visit_expr(f);
+                }
+            }
+            ExprKind::TypeOf { arg, .. } => self.visit_expr(arg),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

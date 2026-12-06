@@ -1,0 +1,5 @@
+error[runtime]: an exit code must be between 0 and 255, got 256
+ --> tests/programs/fix_exit_code_out_of_range.flk:4:1
+  |
+4 | exit(256)
+  | ^^^^

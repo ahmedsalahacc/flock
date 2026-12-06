@@ -1,0 +1,5 @@
+error[check]: `later` returns a future, which can't come back from an isolated pod
+ --> tests/programs/err_isolated_future_result.flk:3:23
+  |
+3 | let x = pod[isolated] later()
+  |                       ^^^^^

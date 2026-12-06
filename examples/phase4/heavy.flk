@@ -1,0 +1,34 @@
+// CPU-heavy work across 4 isolated pods (4 processes) vs 4 thread pods.
+// Processes cost a few milliseconds to start and copy their inputs, but
+// are fully separate: a crash in one can't affect the others.
+fn work(a: int, b: int) -> int {
+  var s = 0
+  for i in a..b {
+    s = s + (i * i) % 7
+  }
+  return s
+}
+
+fn main() {
+  let n = 8_000_000
+  let size = int(n / 4)
+
+  let t0 = clock()
+  let inline = work(0, n)
+  let t_inline = clock() - t0
+
+  let t1 = clock()
+  let threads = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))
+  let by_threads = fold(threads, 0, (acc, f) => acc + await f)
+  let t_threads = clock() - t1
+
+  let t2 = clock()
+  let procs = map(0..4, (p) => pod[isolated] work(p * size, (p + 1) * size))
+  let by_procs = fold(procs, 0, (acc, f) => acc + await f)
+  let t_procs = clock() - t2
+
+  show("inline:        ", inline, "in", int(t_inline * 1000), "ms")
+  show("4 thread pods: ", by_threads, "in", int(t_threads * 1000), "ms")
+  show("4 isolated pods:", by_procs, "in", int(t_procs * 1000), "ms")
+  show("same result:", inline == by_threads and inline == by_procs)
+}

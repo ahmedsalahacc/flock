@@ -60,6 +60,8 @@ fn cli() -> ExitCode {
             }
         },
         Some("repl") => repl(),
+        // Internal: started by `pod[isolated]`, not meant to be run by hand.
+        Some("__worker") => flock::run_worker(),
         Some("--version") | Some("-V") | Some("version") => {
             println!("flock {VERSION}");
             ExitCode::SUCCESS

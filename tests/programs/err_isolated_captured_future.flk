@@ -1,0 +1,5 @@
+fn one() -> int { return 1 }
+fn main() {
+  let f = pod[thread] one()
+  show(await pod[isolated] ((x) => x + await f)(1))
+}

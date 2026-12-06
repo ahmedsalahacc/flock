@@ -130,12 +130,13 @@ flock run examples/phase3/thread_error.flk   # error reported at await, not a ha
 flock run --trace examples/phase3/hello_threads.flk
 ```
 
-### Phase 4 — `pod[isolated]` (isolated processes)  *(~1–2 weekends)*
+### Phase 4 — `pod[isolated]` (isolated processes)  *(~1–2 weekends)*  ✅ done
 - The `flock` binary re-launches itself as a worker (`flock __worker`), receives program + function + serialized args over stdin, returns the result over stdout.
 - Values crossing the boundary are serialized with `serde`; the checker rejects non-transferable values (e.g. a `Future`).
 - **Crash isolation**: if the pod panics, exits or is killed, the caller gets an error at `await` — it does not crash.
 - Error handling syntax: `await fut` (propagate) and `await fut else <fallback>`.
 - Built-in `pod_id()` (process id).
+- *Done as: a small custom binary format (`src/wire.rs`) instead of `serde`: values must carry code by number (functions by global slot, lambdas by number + captures, structs by number), which `serde` wouldn't do for us, and it keeps Flock dependency-free. The worker re-checks the same source(s) to get the same numbers; the REPL sends every accepted entry. Also added `exit(code)`. Futures can't cross the process boundary (check error when the types show it, runtime error otherwise).*
 
 **Done when / try it yourself**
 ```

@@ -1,0 +1,5 @@
+error[runtime]: a future can't be sent to or from an isolated pod (await it first)
+ --> tests/programs/err_isolated_captured_future.flk:4:14
+  |
+4 |   show(await pod[isolated] ((x) => x + await f)(1))
+  |              ^^^

@@ -1,0 +1,6 @@
+error[runtime]: division by zero
+ --> tests/programs/err_isolated_runtime_error.flk:1:42
+  |
+1 | fn div(a: int, b: int) -> int { return a % b }
+  |                                          ^
+  = note: this happened inside `pod[isolated]` #1 (`div`), started at line 2 and awaited at line 2

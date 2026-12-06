@@ -1,0 +1,2 @@
+fn div(a: int, b: int) -> int { return a % b }
+show(await pod[isolated] div(1, 0))

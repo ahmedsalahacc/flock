@@ -1,0 +1,4 @@
+// `exit(code)` ends the program right away with that exit code.
+show("before exit")
+exit(3)
+show("not printed")
