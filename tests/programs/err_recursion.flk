@@ -1,2 +1,2 @@
-fn forever(n) { return forever(n + 1) }
-forever(0)
+fn forever(n: int) -> int { return forever(n + 1) }
+let _ = forever(0)

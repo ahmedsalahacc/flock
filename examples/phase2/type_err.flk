@@ -1,0 +1,7 @@
+// `flock check type_err.flk` finds the error before anything runs.
+fn area(w: int, h: int) -> int {
+  return w * h
+}
+
+show("starting")              // never printed: the program doesn't run
+let size = area(3, "4")       // error: expected int, found str

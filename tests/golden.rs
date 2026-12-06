@@ -70,3 +70,33 @@ fn golden_programs() {
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+#[test]
+fn check_command() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_flock"))
+            .args(["check", file])
+            .current_dir(root)
+            .output()
+            .expect("run flock")
+    };
+
+    // A valid program: reports ok and runs nothing.
+    let ok = run("tests/programs/structs.flk");
+    assert!(ok.status.success());
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&ok.stdout)),
+        "ok: tests/programs/structs.flk has no errors\n"
+    );
+
+    // A program with a type error: same error as `flock run`, nothing printed by the program.
+    let bad = run("tests/programs/check_before_run.flk");
+    assert!(!bad.status.success());
+    assert!(bad.stdout.is_empty());
+    let expected = fs::read_to_string(root.join("tests/programs/check_before_run.err")).unwrap();
+    assert_eq!(
+        normalize(&String::from_utf8_lossy(&bad.stderr)),
+        normalize(&expected)
+    );
+}

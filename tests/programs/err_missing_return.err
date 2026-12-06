@@ -1,5 +1,5 @@
-error[runtime]: `area` ends with a value but doesn't return it: functions need an explicit `return` (write `return` before this line)
- --> tests/programs/err_missing_return.flk:2:3
+error[check]: `area` ends with a value but doesn't return it: functions need an explicit `return` (write `return` before this line)
+ --> tests/programs/err_missing_return.flk:2:5
   |
 2 |   w * h
-  |   ^
+  |     ^

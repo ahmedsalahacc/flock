@@ -1,0 +1,5 @@
+error[check]: `type_of` can only be called directly; wrap it in a lambda to pass it around
+ --> tests/programs/err_type_of_value.flk:1:25
+  |
+1 | let names = map([1, 2], type_of)
+  |                         ^^^^^^^

@@ -1,0 +1,35 @@
+// Lambdas and `let` infer their types.
+let double = (x) => x * 2
+let halve = (x) => x / 2
+let join = (a, b) => a + " " + b
+show(double(21), halve(5), join("hello", "world"))
+
+// ints become floats where a float is expected
+let ratio: float = 3
+fn scale(x: float, k: float) -> float { return x * k }
+show(ratio, scale(2, 1.5), [1, 2.5, 3])
+
+// function types
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x) }
+fn compose(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int {
+  return (x) => g(f(x))
+}
+let inc_then_double = compose((x) => x + 1, double)
+show(apply(double, 5), inc_then_double(4))
+
+// nested lambdas capture through each level
+fn make_counter_from(start: int) -> fn(int) -> fn(int) -> int {
+  return (step) => (n) => start + step * n
+}
+show(make_counter_from(100)(10)(3))
+
+// return type inferred when omitted
+fn pair_sum(a: int, b: int) {
+  return a + b
+}
+show(pair_sum(2, 3) * 10)
+
+// empty arrays get their type from use
+var xs = []
+xs = push(xs, "a")
+show(xs, len(xs))

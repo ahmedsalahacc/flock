@@ -1,0 +1,3 @@
+struct User { name: str, age: int }
+var u = User { name: "Ada", age: 36 }
+u.age = "thirty-six"

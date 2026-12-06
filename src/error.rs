@@ -23,6 +23,8 @@ impl Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
     Syntax,
+    /// Found by the checker before the program runs (types, scoping, unused values).
+    Check,
     Runtime,
 }
 
@@ -37,6 +39,13 @@ impl FlockError {
     pub fn syntax(message: impl Into<String>, span: Span) -> Self {
         FlockError {
             kind: ErrorKind::Syntax,
+            message: message.into(),
+            span,
+        }
+    }
+    pub fn check(message: impl Into<String>, span: Span) -> Self {
+        FlockError {
+            kind: ErrorKind::Check,
             message: message.into(),
             span,
         }
@@ -60,6 +69,7 @@ impl FlockError {
     pub fn render(&self, file: &str, source: &str) -> String {
         let kind = match self.kind {
             ErrorKind::Syntax => "syntax",
+            ErrorKind::Check => "check",
             ErrorKind::Runtime => "runtime",
         };
         let line_text = source

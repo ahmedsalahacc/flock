@@ -1,0 +1,3 @@
+// Nothing prints: the type error is found before anything runs.
+show("this line never runs")
+let n: int = "five"

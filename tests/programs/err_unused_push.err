@@ -1,0 +1,5 @@
+error[check]: the result of `push` is unused: it returns a new [int] and changes nothing (did you mean `xs = push(xs, ...)`?)
+ --> tests/programs/err_unused_push.flk:2:1
+  |
+2 | push(xs, 3)
+  | ^^^^

@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/check_before_run.flk:3:14
+  |
+3 | let n: int = "five"
+  |              ^^^^^^

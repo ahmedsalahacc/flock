@@ -1,0 +1,25 @@
+// Structs are values: copying one and changing the copy leaves the original alone.
+struct Vec2 { x: float, y: float }
+struct Particle { pos: Vec2, vel: Vec2, mass: float }
+
+fn step(p: Particle, dt: float) -> Particle {
+  var next = p
+  next.pos.x = p.pos.x + p.vel.x * dt
+  next.pos.y = p.pos.y + p.vel.y * dt
+  return next
+}
+
+fn main() {
+  let start = Particle {
+    pos: Vec2 { x: 0, y: 0 },
+    vel: Vec2 { x: 1.5, y: 2 },
+    mass: 1,
+  }
+  var p = start
+  for i in 0..4 {
+    p = step(p, 0.5)
+  }
+  show("start:", start.pos)
+  show("after 4 steps:", p.pos)
+  show("type:", type_of(p))
+}

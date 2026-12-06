@@ -1,0 +1,5 @@
+error[check]: `Point` has no field `z` (fields: x, y)
+ --> tests/programs/err_struct_unknown_field.flk:3:7
+  |
+3 | show(p.z)
+  |       ^

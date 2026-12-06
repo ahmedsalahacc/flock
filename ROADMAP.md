@@ -91,11 +91,11 @@ flock run examples/phase1/arrays.flk       # map/filter/reduce
 flock run examples/phase1/bad.flk          # nice error pointing at the line
 ```
 
-### Phase 2 — Static types + structs  *(~1–2 weekends)*
-- Type annotations on functions: `fn add(a: int, b: int) -> int`; local inference for `let`.
+### Phase 2 — Static types + structs  *(~1–2 weekends)*  ✅ done
+- Type annotations on function parameters (required) and return types (inferred when omitted); inference for `let` and lambdas (unification with constraints). Int → float is the only automatic conversion.
 - `struct Point { x: float, y: float }`, field access, struct literals.
 - `flock check <file>` reports type errors **before** running.
-- **Variable-slot resolution**: during the same pass as the type checker, turn every variable name into a numbered slot so the interpreter no longer looks up strings in hash maps. Target: roughly Python speed (`fib(30)` from ~1.0 s to ~0.2–0.3 s).
+- **Variable-slot resolution**: during the same pass as the type checker, turn every variable name into a numbered slot so the interpreter no longer looks up strings in hash maps. Target: roughly Python speed (`fib(30)` from ~1.0 s to ~0.2–0.3 s). *Result: `fib(30)` 0.98 s → 0.37 s; a 3M-iteration loop 0.64 s → 0.20 s (≈ CPython).*
 - (Needed for phases 4–5: pods must serialize typed values; GPU needs exact types.)
 - **Unused-value check**: an expression statement whose value is thrown away is a compile error, unless its type is `()`.
   Catches the line-break trap and ignored results of pure functions:

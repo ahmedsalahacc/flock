@@ -1,4 +1,4 @@
-error[runtime]: unknown name `lenght`
+error[check]: unknown name `lenght`
  --> tests/programs/err_unknown.flk:1:6
   |
 1 | show(lenght([1, 2]))

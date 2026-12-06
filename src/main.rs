@@ -3,9 +3,8 @@
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use flock::interp::Interpreter;
 use flock::value::Value;
-use flock::{lexer, parser, run_source, STACK_SIZE};
+use flock::{check_source, lexer, run_source, Session, STACK_SIZE};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -13,7 +12,8 @@ const HELP: &str = "\
 Flock — a small functional language
 
 USAGE:
-    flock run <file.flk>    Run a program
+    flock run <file.flk>    Check and run a program
+    flock check <file.flk>  Check a program for errors without running it
     flock repl              Start an interactive session
     flock --version         Print the version
     flock help              Show this message
@@ -37,6 +37,13 @@ fn cli() -> ExitCode {
             Some(path) => run_file(path),
             None => {
                 eprintln!("error: `flock run` needs a file, e.g. `flock run main.flk`");
+                ExitCode::from(2)
+            }
+        },
+        Some("check") => match args.get(1) {
+            Some(path) => check_file(path),
+            None => {
+                eprintln!("error: `flock check` needs a file, e.g. `flock check main.flk`");
                 ExitCode::from(2)
             }
         },
@@ -76,6 +83,26 @@ fn run_file(path: &str) -> ExitCode {
     }
 }
 
+fn check_file(path: &str) -> ExitCode {
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: could not read `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match check_source(&source) {
+        Ok(()) => {
+            println!("ok: {path} has no errors");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprint!("{}", err.render(path, &source));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Net count of open brackets, to know when a multi-line entry is complete.
 fn open_brackets(text: &str) -> i64 {
     match lexer::lex(text) {
@@ -95,7 +122,7 @@ fn open_brackets(text: &str) -> i64 {
 fn repl() -> ExitCode {
     println!("flock {VERSION} repl — enter code, `exit` to quit. Open brackets continue onto the next line.");
     let stdin = io::stdin();
-    let mut interp = Interpreter::new(io::stdout());
+    let mut session = Session::new(io::stdout(), true);
     let mut buffer = String::new();
     loop {
         print!("{}", if buffer.is_empty() { "> " } else { ". " });
@@ -123,9 +150,7 @@ fn repl() -> ExitCode {
             continue;
         }
         let input = std::mem::take(&mut buffer);
-        let result = lexer::lex(&input)
-            .and_then(parser::parse)
-            .and_then(|prog| interp.run_repl(&prog));
+        let result = session.run(&input);
         match result {
             Ok(Some(Value::Unit)) | Ok(None) => {}
             Ok(Some(v)) => println!("{}", v.repr()),

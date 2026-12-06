@@ -1,0 +1,5 @@
+error[check]: missing field `y` in `Point`
+ --> tests/programs/err_struct_missing_field.flk:2:9
+  |
+2 | let p = Point { x: 1.0 }
+  |         ^^^^^

@@ -1,0 +1,5 @@
+error[check]: comparing an int with a str is always false
+ --> tests/programs/err_compare_types.flk:2:6
+  |
+2 | if n == "1" { show("same") }
+  |      ^^

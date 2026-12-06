@@ -1,4 +1,4 @@
-fn area(w, h) {
+fn area(w: int, h: int) -> int {
   w * h
 }
 show(area(3, 4))

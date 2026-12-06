@@ -1,9 +1,9 @@
 fn add(a: int, b: int) -> int { return a + b }
-fn early(x) {
+fn early(x: int) -> str {
   if x > 0 { return "positive" }
   return "not positive"
 }
 fn nothing() { let x = 1 }
 show(add(2, 3), early(1), early(-1), nothing())
 show(called_before_definition())
-fn called_before_definition() { return "hoisted" }
+fn called_before_definition() -> str { return "hoisted" }

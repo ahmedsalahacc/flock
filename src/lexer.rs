@@ -22,6 +22,7 @@ pub enum Keyword {
     And,
     Or,
     Not,
+    Struct,
 }
 
 impl Keyword {
@@ -43,6 +44,7 @@ impl Keyword {
             "and" => Keyword::And,
             "or" => Keyword::Or,
             "not" => Keyword::Not,
+            "struct" => Keyword::Struct,
             _ => return None,
         })
     }
@@ -65,6 +67,7 @@ impl Keyword {
             Keyword::And => "and",
             Keyword::Or => "or",
             Keyword::Not => "not",
+            Keyword::Struct => "struct",
         }
     }
 }
@@ -91,6 +94,7 @@ pub enum TokenKind {
     Arrow,    // ->
     FatArrow, // =>
     DotDot,   // ..
+    Dot,      // .
     Colon,
     Comma,
     LParen,
@@ -135,6 +139,7 @@ impl TokenKind {
             TokenKind::Arrow => "->",
             TokenKind::FatArrow => "=>",
             TokenKind::DotDot => "..",
+            TokenKind::Dot => ".",
             TokenKind::Colon => ":",
             TokenKind::Comma => ",",
             TokenKind::LParen => "(",
@@ -318,6 +323,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             '*' => TokenKind::Star,
             '/' => TokenKind::Slash,
             '%' => TokenKind::Percent,
+            '.' => TokenKind::Dot,
             '=' => TokenKind::Eq,
             '<' => TokenKind::Lt,
             '>' => TokenKind::Gt,
