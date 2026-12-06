@@ -42,12 +42,14 @@ pub const BUILTINS: &[&str] = &[
     "clock",
     "pod_id",
     "exit",
+    "f32",
+    "zip_with",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
 const PURE_BUILTINS: &[&str] = &[
     "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt", "exp",
-    "pow", "min", "max", "type_of",
+    "pow", "min", "max", "type_of", "f32", "zip_with",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +130,12 @@ pub struct Checker {
     /// Discarded values whose type wasn't known yet (e.g. a call to a
     /// function that is checked later). Checked at the end of the program.
     deferred_unused: Vec<DeferredUnused>,
+    /// Every checked function, by global slot (for compiling GPU functions).
+    fn_defs: HashMap<u32, Arc<FnDef>>,
+    /// `pod[gpu] f(...)` calls seen: (function slot, where).
+    gpu_calls: Vec<(u32, Span)>,
+    /// Functions compiled for the GPU, by global slot.
+    gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
 }
 
 #[derive(Clone)]
@@ -154,6 +162,9 @@ impl Checker {
             fn_sigs: HashMap::new(),
             next_lambda: 0,
             deferred_unused: Vec::new(),
+            fn_defs: HashMap::new(),
+            gpu_calls: Vec::new(),
+            gpu_fns: HashMap::new(),
         }
     }
 
@@ -321,7 +332,42 @@ impl Checker {
             };
             return err(msg, d.span);
         }
+        // 5. Functions run with pod[gpu]: compile them for the GPU now that
+        //    every type is known.
+        for stmt in &program.stmts {
+            if let StmtKind::Fn(def) = &stmt.kind {
+                self.fn_defs.insert(def.global, def.clone());
+            }
+        }
+        self.compile_gpu_calls()?;
         Ok(CheckOutput { main })
+    }
+
+    fn compile_gpu_calls(&mut self) -> CResult<()> {
+        for (slot, span) in std::mem::take(&mut self.gpu_calls) {
+            if self.gpu_fns.contains_key(&slot) {
+                continue;
+            }
+            let def = self.fn_defs[&slot].clone();
+            let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
+                unreachable!("functions have function types")
+            };
+            let gf = crate::gpu::compile(&def, &params, &ret).map_err(|mut e| {
+                e.notes.push(format!(
+                    "`{}` runs on the GPU because of `pod[gpu]` at line {}",
+                    def.name.as_deref().unwrap_or("?"),
+                    span.line
+                ));
+                e
+            })?;
+            self.gpu_fns.insert(slot, Arc::new(gf));
+        }
+        Ok(())
+    }
+
+    /// Functions compiled for the GPU, by global slot.
+    pub fn gpu_fns(&self) -> HashMap<u32, Arc<crate::gpu::GpuFn>> {
+        self.gpu_fns.clone()
     }
 
     // ---------- types ----------
@@ -331,6 +377,7 @@ impl Checker {
             TypeExprKind::Named(n) => match n.as_str() {
                 "int" => Ty::Int,
                 "float" => Ty::Float,
+                "f32" => Ty::F32,
                 "bool" => Ty::Bool,
                 "str" => Ty::Str,
                 "range" => Ty::Range,
@@ -394,6 +441,9 @@ impl Checker {
             (_, f) if f.starts_with("Future[") => " (did you forget `await`?)",
             ("float", "int") => "",
             ("int", "float") => " (use int(x) to convert)",
+            ("an int or a float", "f32") => {
+                " (it was used with `/`, `sqrt` or `exp` before its type was known, which gives a float: annotate it, e.g. `(a: f32) => ...`)"
+            }
             ("str", _) => " (use str(x) to convert)",
             _ => "",
         };
@@ -406,6 +456,11 @@ impl Checker {
         let t = self.check_expr(e, Some(expected))?;
         if self.tt.resolve(expected) == Ty::Float && self.tt.resolve(&t) == Ty::Int {
             wrap_to_float(e);
+            return Ok(());
+        }
+        // A number literal where an f32 is expected becomes an f32.
+        if self.tt.resolve(expected) == Ty::F32 && is_number_literal(e) {
+            wrap(e, ExprKind::ToF32);
             return Ok(());
         }
         if self.tt.unify(&t, expected).is_err() {
@@ -481,6 +536,21 @@ impl Checker {
             return Some(local);
         }
         None
+    }
+
+    /// Whether `name` would resolve to a local here (without capturing it).
+    fn is_local(&self, name: &str) -> bool {
+        let mut ci = self.ctxs.len() - 1;
+        loop {
+            if self.ctxs[ci].scopes.iter().any(|s| s.contains_key(name)) {
+                return true;
+            }
+            if self.ctxs[ci].kind == CtxKind::Lambda && ci > 0 {
+                ci -= 1;
+            } else {
+                return false;
+            }
+        }
     }
 
     fn lookup(&mut self, name: &str, span: Span) -> CResult<(Res, Ty, Option<Local>)> {
@@ -1025,6 +1095,14 @@ impl Checker {
                 return Ok(());
             }
         }
+        if self.tt.resolve(ret) == Ty::F32 {
+            if let Some(e) = block_tail(&mut def.body) {
+                if is_number_literal(e) {
+                    wrap(e, ExprKind::ToF32);
+                    return Ok(());
+                }
+            }
+        }
         if self.tt.unify(&body_ty, ret).is_err() {
             return Err(self.mismatch(ret, &body_ty, def.span));
         }
@@ -1047,12 +1125,16 @@ impl Checker {
                 self.check_expr(inner, None)?;
                 Ok(Ty::Float)
             }
+            ExprKind::ToF32(inner) => {
+                self.check_expr(inner, None)?;
+                Ok(Ty::F32)
+            }
             ExprKind::TypeOf { .. } => Ok(Ty::Str),
             ExprKind::Var { name, res } => {
                 let (r, t, _) = self.lookup(name, span)?;
                 *res = r;
                 if let Res::Builtin(b) = r {
-                    return self.builtin_value_type(b, span);
+                    return self.builtin_value_type(b, expected, span);
                 }
                 Ok(t)
             }
@@ -1112,8 +1194,16 @@ impl Checker {
             }
             ExprKind::Binary(op, a, b) => {
                 let op = *op;
-                let ta = self.check_expr(a, None)?;
-                let tb = self.check_expr(b, None)?;
+                let mut ta = self.check_expr(a, None)?;
+                let mut tb = self.check_expr(b, None)?;
+                // `x * 2.0` with `x: f32`: the literal becomes an f32.
+                if self.tt.resolve(&ta) == Ty::F32 && is_number_literal(b) {
+                    wrap(b, ExprKind::ToF32);
+                    tb = Ty::F32;
+                } else if self.tt.resolve(&tb) == Ty::F32 && is_number_literal(a) {
+                    wrap(a, ExprKind::ToF32);
+                    ta = Ty::F32;
+                }
                 self.binary_type(op, &ta, &tb, span)
             }
             ExprKind::Logical(_, a, b) => {
@@ -1182,13 +1272,34 @@ impl Checker {
                 *layout = Some(info.layout.clone());
                 Ok(Ty::Struct(id))
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, span),
+            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
                 if *kind == PodKind::Gpu {
-                    return err(
-                        "`pod[gpu]` arrives in Phase 5; `pod[thread]` and `pod[isolated]` work so far",
-                        span,
-                    );
+                    // The function itself is compiled for the GPU once the
+                    // whole program is checked (see `compile_gpu_calls`).
+                    if let ExprKind::Var { name, .. } = &callee.kind {
+                        if self.is_local(name) {
+                            return err(
+                                format!("pod[gpu] runs a function declared with `fn`, but `{name}` here is a local variable{}", if self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) { format!(" (it hides the function `{name}`; rename one of them)") } else { String::new() }),
+                                callee.span,
+                            );
+                        }
+                    }
+                    let slot = match &callee.kind {
+                        ExprKind::Var { name, .. } => self
+                            .globals
+                            .get(name.as_str())
+                            .filter(|g| g.is_fn)
+                            .map(|g| g.slot),
+                        _ => None,
+                    };
+                    let Some(slot) = slot else {
+                        return err(
+                            "pod[gpu] runs a named function: write `pod[gpu] f(x)` where `f` is declared with `fn`",
+                            callee.span,
+                        );
+                    };
+                    self.gpu_calls.push((slot, span));
                 }
                 if *kind == PodKind::Isolated {
                     self.check_sendable_call(callee, args)?;
@@ -1222,7 +1333,7 @@ impl Checker {
                         return Ok(Ty::Future(Box::new(Ty::Str)));
                     }
                 }
-                let t = self.check_call(callee, args, span)?;
+                let t = self.check_call(callee, args, None, span)?;
                 Ok(Ty::Future(Box::new(t)))
             }
             ExprKind::Await { future, fallback } => {
@@ -1274,6 +1385,29 @@ impl Checker {
                     }
                     Some(o) => {
                         let else_ty = self.check_expr(o, expected.or(Some(&then_ty)))?;
+                        // Where an f32 is expected, number literals in either
+                        // branch become f32s.
+                        if expected.map(|t| self.tt.resolve(t)) == Some(Ty::F32) {
+                            let then_ok = self.tt.resolve(&then_ty) == Ty::F32
+                                || block_tail(then).is_some_and(|e| is_number_literal(e));
+                            let else_tail = match &mut o.kind {
+                                ExprKind::Block(b) => block_tail(b),
+                                _ => Some(&mut **o),
+                            };
+                            let else_ok = self.tt.resolve(&else_ty) == Ty::F32
+                                || else_tail.as_ref().is_some_and(|e| is_number_literal(e));
+                            if then_ok && else_ok {
+                                if self.tt.resolve(&then_ty) != Ty::F32 {
+                                    wrap(block_tail(then).expect("tail"), ExprKind::ToF32);
+                                }
+                                if self.tt.resolve(&else_ty) != Ty::F32 {
+                                    if let Some(e) = else_tail {
+                                        wrap(e, ExprKind::ToF32);
+                                    }
+                                }
+                                return Ok(Ty::F32);
+                            }
+                        }
                         // An int branch next to a float branch becomes a float.
                         match (self.tt.resolve(&then_ty), self.tt.resolve(&else_ty)) {
                             (Ty::Int, Ty::Float) => {
@@ -1289,6 +1423,27 @@ impl Checker {
                             (Ty::Float, Ty::Int) => {
                                 wrap_to_float(o);
                                 return Ok(Ty::Float);
+                            }
+                            // A number literal next to an f32 becomes an f32.
+                            (Ty::Int | Ty::Float, Ty::F32) => {
+                                if let Some(last) = block_tail(then) {
+                                    if is_number_literal(last) {
+                                        wrap(last, ExprKind::ToF32);
+                                        return Ok(Ty::F32);
+                                    }
+                                }
+                            }
+                            (Ty::F32, Ty::Int | Ty::Float) => {
+                                let tail = match &mut o.kind {
+                                    ExprKind::Block(b) => block_tail(b),
+                                    _ => Some(&mut **o),
+                                };
+                                if let Some(last) = tail {
+                                    if is_number_literal(last) {
+                                        wrap(last, ExprKind::ToF32);
+                                        return Ok(Ty::F32);
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -1341,12 +1496,18 @@ impl Checker {
         Ok(())
     }
 
-    fn check_call(&mut self, callee: &mut Expr, args: &mut [Expr], span: Span) -> CResult<Ty> {
+    fn check_call(
+        &mut self,
+        callee: &mut Expr,
+        args: &mut [Expr],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Ty> {
         if let ExprKind::Var { name, res } = &mut callee.kind {
             let (r, t, _) = self.lookup(name, callee.span)?;
             *res = r;
             if let Res::Builtin(b) = r {
-                return self.builtin_call(b, args, span);
+                return self.builtin_call(b, args, expected, span);
             }
             let what = format!("`{name}`");
             return self.call_type(&t, args, span, &what);
@@ -1391,7 +1552,31 @@ impl Checker {
     fn binary_type(&mut self, op: BinOp, ta: &Ty, tb: &Ty, span: Span) -> CResult<Ty> {
         let ra = self.tt.resolve(ta);
         let rb = self.tt.resolve(tb);
-        let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        // f32 only mixes with f32 (number literals are converted before this).
+        if (ra == Ty::F32) != (rb == Ty::F32)
+            && matches!(ra, Ty::Int | Ty::Float | Ty::F32)
+            && matches!(rb, Ty::Int | Ty::Float | Ty::F32)
+        {
+            let other = if ra == Ty::F32 { &rb } else { &ra };
+            return err(
+                format!(
+                    "can't mix f32 and {} in `{}`: convert one side, e.g. f32(x) or float(x)",
+                    self.show(other),
+                    op.symbol()
+                ),
+                span,
+            );
+        }
+        if ra == Ty::F32
+            && rb == Ty::F32
+            && !matches!(
+                op,
+                BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            )
+        {
+            return Ok(Ty::F32);
+        }
+        let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::F32);
         let fail = |this: &Self| {
             let hint = if matches!(ra, Ty::Future(_)) || matches!(rb, Ty::Future(_)) {
                 " (did you forget `await`?)"
@@ -1464,7 +1649,7 @@ impl Checker {
                             (&rb, &ra)
                         };
                         self.tt.unify(v, t).map_err(|_| fail(self))?;
-                        return Ok(if op == BinOp::Div {
+                        return Ok(if op == BinOp::Div && *t != Ty::F32 {
                             Ty::Float
                         } else {
                             t.clone()
@@ -1472,6 +1657,13 @@ impl Checker {
                     }
                     _ => {}
                 }
+                // `/` of two unknown types gives a float, so they can't turn
+                // out to be f32s later.
+                let allowed = if op == BinOp::Div {
+                    allowed & !K_F32
+                } else {
+                    allowed
+                };
                 if self.tt.unify(&ra, &rb).is_err() || self.tt.restrict(&ra, allowed).is_err() {
                     return Err(fail(self));
                 }
@@ -1486,15 +1678,23 @@ impl Checker {
     // ---------- built-in functions ----------
 
     /// The type of a built-in used as a value, e.g. `reduce(xs, max)`.
-    fn builtin_value_type(&mut self, name: &str, span: Span) -> CResult<Ty> {
+    fn builtin_value_type(&mut self, name: &str, expected: Option<&Ty>, span: Span) -> CResult<Ty> {
         let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
+        // Where a function of an f32 is expected (`map(xs, sqrt)` over
+        // [f32]), `sqrt` and `exp` return an f32.
+        let f32_param = match expected.map(|t| self.tt.resolve(t)) {
+            Some(Ty::Fn(ps, _)) => ps.len() == 1 && self.tt.resolve(&ps[0]) == Ty::F32,
+            _ => false,
+        };
         Ok(match name {
             "abs" => {
                 let v = self.tt.fresh_with(K_NUM);
                 f(vec![v.clone()], v)
             }
+            "sqrt" | "exp" if f32_param => f(vec![Ty::F32], Ty::F32),
             "sqrt" | "exp" => {
-                let v = self.tt.fresh_with(K_NUM);
+                // Otherwise they return a float, so they take ints and floats.
+                let v = self.tt.fresh_with(K_INT | K_FLOAT);
                 f(vec![v], Ty::Float)
             }
             "min" | "max" | "pow" => {
@@ -1512,6 +1712,10 @@ impl Checker {
             "float" => {
                 let v = self.tt.fresh_with(K_TO_FLOAT);
                 f(vec![v], Ty::Float)
+            }
+            "f32" => {
+                let v = self.tt.fresh_with(K_TO_FLOAT);
+                f(vec![v], Ty::F32)
             }
             "len" => {
                 let v = self.tt.fresh_with(K_ITER);
@@ -1532,7 +1736,19 @@ impl Checker {
         })
     }
 
-    fn builtin_call(&mut self, name: &str, args: &mut [Expr], span: Span) -> CResult<Ty> {
+    fn builtin_call(
+        &mut self,
+        name: &str,
+        args: &mut [Expr],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Ty> {
+        // Where an [f32] is expected, `map` and `zip_with` lambdas produce
+        // f32s, so their number literals become f32s.
+        let f32_elems = match expected.map(|t| self.tt.resolve(t)) {
+            Some(Ty::Array(el)) => self.tt.resolve(&el) == Ty::F32,
+            _ => false,
+        };
         let arity = |n: usize| -> CResult<()> {
             if args.len() == n {
                 Ok(())
@@ -1590,7 +1806,7 @@ impl Checker {
                 arity(2)?;
                 let t = self.check_expr(&mut args[0], None)?;
                 let a = self.elem_of(&t, args[0].span, "map over")?;
-                let b = self.tt.fresh();
+                let b = if f32_elems { Ty::F32 } else { self.tt.fresh() };
                 self.check_against(&mut args[1], &fnty(vec![a], b.clone()))?;
                 Ok(Ty::Array(Box::new(b)))
             }
@@ -1637,7 +1853,7 @@ impl Checker {
                 self.check_expr(&mut args[0], None)?;
                 Ok(Ty::Str)
             }
-            "int" | "float" => {
+            "int" | "float" | "f32" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
                 let allowed = if name == "int" { K_TO_INT } else { K_TO_FLOAT };
@@ -1647,15 +1863,40 @@ impl Checker {
                         args[0].span,
                     );
                 }
-                Ok(if name == "int" { Ty::Int } else { Ty::Float })
+                Ok(match name {
+                    "int" => Ty::Int,
+                    "float" => Ty::Float,
+                    _ => Ty::F32,
+                })
+            }
+            "zip_with" => {
+                arity(3)?;
+                let t1 = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t1, args[0].span, "zip")?;
+                let t2 = self.check_expr(&mut args[1], None)?;
+                let b = self.elem_of(&t2, args[1].span, "zip")?;
+                let c = if f32_elems { Ty::F32 } else { self.tt.fresh() };
+                self.check_against(&mut args[2], &fnty(vec![a, b], c.clone()))?;
+                Ok(Ty::Array(Box::new(c)))
             }
             "abs" | "sqrt" | "exp" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
+                // An argument of a type not known yet: `sqrt`/`exp` give a
+                // float, so it can't turn out to be an f32 later.
+                let allowed = if name != "abs" && matches!(self.tt.resolve(&t), Ty::Var(_)) {
+                    K_INT | K_FLOAT
+                } else {
+                    K_NUM
+                };
                 self.tt
-                    .restrict(&t, K_NUM)
+                    .restrict(&t, allowed)
                     .map_err(|m| FlockError::check(format!("`{name}`: {m}"), args[0].span))?;
-                Ok(if name == "abs" { t } else { Ty::Float })
+                Ok(if name == "abs" || self.tt.resolve(&t) == Ty::F32 {
+                    t
+                } else {
+                    Ty::Float
+                })
             }
             "min" | "max" | "pow" => {
                 arity(2)?;
@@ -1665,6 +1906,26 @@ impl Checker {
                 );
                 let ta = self.check_expr(&mut args[0], None)?;
                 let tb = self.check_expr(&mut args[1], None)?;
+                // With an f32, a number literal becomes an f32; other numbers don't mix.
+                if self.tt.resolve(&ta) == Ty::F32 || self.tt.resolve(&tb) == Ty::F32 {
+                    let types = [ta.clone(), tb.clone()];
+                    for (t, a) in types.iter().zip(args.iter_mut()) {
+                        if self.tt.resolve(t) != Ty::F32 {
+                            if is_number_literal(a) {
+                                wrap(a, ExprKind::ToF32);
+                            } else {
+                                return err(
+                                    format!(
+                                        "`{name}` can't mix f32 and {}: convert with f32(x)",
+                                        self.show(t)
+                                    ),
+                                    a.span,
+                                );
+                            }
+                        }
+                    }
+                    return Ok(Ty::F32);
+                }
                 for (t, a) in [(&ta, &args[0]), (&tb, &args[1])] {
                     self.tt
                         .restrict(t, K_NUM)
@@ -1709,6 +1970,42 @@ fn plural(n: usize) -> &'static str {
 
 fn is_builtin_type(name: &str) -> bool {
     matches!(name, "int" | "float" | "bool" | "str" | "range")
+}
+
+/// The last expression of a block, if it ends with one.
+fn block_tail(b: &mut Block) -> Option<&mut Expr> {
+    match b.stmts.last_mut() {
+        Some(Stmt {
+            kind: StmtKind::Expr(e),
+            ..
+        }) => Some(e),
+        _ => None,
+    }
+}
+
+/// `3`, `2.5`, `-1`: a literal number, which can become an f32.
+fn is_number_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        _ => false,
+    }
+}
+
+/// Replace `e` with `make(e)`, e.g. a conversion node around it.
+fn wrap(e: &mut Expr, make: fn(Box<Expr>) -> ExprKind) {
+    let span = e.span;
+    let inner = std::mem::replace(
+        e,
+        Expr {
+            kind: ExprKind::Int(0),
+            span,
+        },
+    );
+    *e = Expr {
+        kind: make(Box::new(inner)),
+        span,
+    };
 }
 
 fn wrap_to_float(e: &mut Expr) {

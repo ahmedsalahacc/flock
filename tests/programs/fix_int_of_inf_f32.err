@@ -1,0 +1,5 @@
+error[runtime]: cannot convert inf to int
+ --> tests/programs/fix_int_of_inf_f32.flk:4:6
+  |
+4 | show(int(inf))
+  |      ^^^

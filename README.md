@@ -4,7 +4,7 @@ A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
-**Current status: Phase 4** — `pod[thread]` and `pod[isolated]`: run any call on another thread or in a separate process; `await f else fallback` when it fails.
+**Current status: Phase 5** — `pod[thread]`, `pod[isolated]` and `pod[gpu]`: run any call on another thread, in a separate process, or on any GPU (Vulkan, Metal, DX12 or OpenGL via `wgpu`).
 
 ## Build and try it
 
@@ -16,6 +16,10 @@ cargo run -- run examples/phase3/thread_error.flk           # an error inside a 
 cargo run -- run examples/phase4/crash.flk                  # an isolated pod crashes, main carries on
 cargo run -- run examples/phase4/two_pods.flk               # separate processes, separate pod_id()s
 cargo run --release -- run examples/phase4/heavy.flk        # 4 thread pods vs 4 isolated pods
+cargo run -- gpus                                           # the GPUs Flock can use; FLOCK_GPU=<n> picks one
+cargo run -- run examples/phase5/saxpy.flk                  # the same function inline and on the GPU
+cargo run -- gpu-plan examples/phase5/softmax.flk           # how softmax becomes 4 GPU kernels
+cargo run --release -- run examples/phase5/bench.flk        # inline vs GPU timings
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
 cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
@@ -89,7 +93,19 @@ let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wa
 let reading = await pod[isolated] read_sensor(port) else 0   // 0 if the pod failed or crashed
 ```
 
-See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes).
+`pod[gpu] f(x)` compiles `f` into GPU kernels (written with `f32`, `map`, `zip_with` and `reduce`) and runs it on any GPU:
+
+```
+fn softmax(x: [f32]) -> [f32] {
+  let m = reduce(x, max)
+  let e = map(x, (v) => exp(v - m))
+  let s = reduce(e, (a, b) => a + b)
+  return map(e, (v) => v / s)
+}
+let probs = await pod[gpu] softmax(scores) else softmax(scores)   // inline if there's no GPU
+```
+
+See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes) and [GPU pods](docs/LANGUAGE.md#gpu-pods-podgpu).
 
 ## Speed
 
@@ -112,10 +128,12 @@ src/
   value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
   interp.rs    tree-walking interpreter; one per thread. Also starts pods and awaits them
   error.rs     errors with file:line:col and a caret snippet
+  gpu/         pod[gpu]: compiler to GPU steps (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
-examples/phase0/ ... examples/phase4/
+  gpu/         programs that run on a GPU (skipped when none is available)
+examples/phase0/ ... examples/phase5/
 docs/LANGUAGE.md  the language reference
 vscode-flock/     VS Code syntax highlighting
 ```

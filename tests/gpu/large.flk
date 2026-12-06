@@ -1,0 +1,9 @@
+// Arrays larger than one workgroup (256) need several reduction passes.
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+fn biggest(xs: [f32]) -> f32 { return reduce(xs, max) }
+fn twice(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
+let big: [f32] = map(0..300_000, (i) => f32(i % 7))
+show(await pod[gpu] total(big), total(big))
+show(await pod[gpu] biggest(big))
+let t = await pod[gpu] twice(big)
+show(len(t), t[299_999], t == twice(big))

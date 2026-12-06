@@ -1,0 +1,10 @@
+// f32(<number>) inside GPU code is a constant, like a plain literal.
+fn scale(xs: [f32]) -> [f32] {
+  return map(xs, (v) => v * f32(2) + f32(0.5) - f32(-1))
+}
+
+fn main() {
+  let xs: [f32] = [1, 2, 3]
+  show(await pod[gpu] scale(xs))
+  show(scale(xs))
+}

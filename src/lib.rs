@@ -6,6 +6,7 @@
 pub mod ast;
 pub mod check;
 pub mod error;
+pub mod gpu;
 pub mod interp;
 pub mod lexer;
 pub mod parser;
@@ -57,6 +58,7 @@ impl Session {
             }
         };
         let main = if self.repl { None } else { out.main };
+        self.interp.set_gpu_fns(self.checker.gpu_fns());
         // Isolated pods get the same program, so record it before running.
         self.defs.add_program(&program);
         for l in self.checker.struct_layouts() {
@@ -185,6 +187,7 @@ pub fn run_worker() -> std::process::ExitCode {
     }
 
     let mut interp = Interpreter::new(rt.clone());
+    interp.set_gpu_fns(checker.gpu_fns());
     interp.prepare(
         &programs,
         checker.global_count,
@@ -207,6 +210,36 @@ pub fn run_worker() -> std::process::ExitCode {
     rt.wait_for_pods();
     send_result(&result);
     std::process::ExitCode::SUCCESS
+}
+
+/// `flock gpu-plan`: check a program and describe how each `pod[gpu]`
+/// function is split into GPU kernels (with their WGSL code if `wgsl`).
+pub fn gpu_plan(source: &str, wgsl: bool) -> Result<String, FlockError> {
+    let mut program = parser::parse(lexer::lex(source)?)?;
+    let mut checker = Checker::new(false);
+    checker.check_program(&mut program)?;
+    let mut fns: Vec<_> = checker.gpu_fns().into_values().collect();
+    fns.sort_by(|a, b| a.name.cmp(&b.name));
+    if fns.is_empty() {
+        return Ok("this program has no pod[gpu] calls\n".into());
+    }
+    let mut out = String::new();
+    for gf in fns {
+        out.push_str(&gf.describe());
+        if wgsl {
+            for (i, step) in gf.steps.iter().enumerate() {
+                let src = match step {
+                    gpu::Step::Map { inputs, body, .. } => {
+                        gpu::wgsl::map_kernel(&gf, inputs.len(), body).0
+                    }
+                    gpu::Step::Reduce { op, .. } => gpu::wgsl::reduce_kernel(*op),
+                };
+                out.push_str(&format!("\n// kernel {}\n{src}", i + 1));
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Lex, parse and check a program without running it.

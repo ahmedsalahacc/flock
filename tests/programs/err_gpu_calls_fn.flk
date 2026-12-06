@@ -1,0 +1,4 @@
+fn g(x: f32) -> f32 { return x }
+fn f(xs: [f32]) -> [f32] { return map(xs, (x) => g(x)) }
+let a: [f32] = [1]
+show(await pod[gpu] f(a))

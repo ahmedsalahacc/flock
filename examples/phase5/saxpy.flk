@@ -1,0 +1,15 @@
+// saxpy (a*x + y), the "hello world" of GPU computing.
+// The same function runs inline and on the GPU; the results match.
+fn saxpy(a: f32, xs: [f32], ys: [f32]) -> [f32] {
+  return zip_with(xs, ys, (x, y) => a * x + y)
+}
+
+fn main() {
+  let xs: [f32] = map(0..8, (i) => f32(i))
+  let ys: [f32] = map(0..8, (i) => f32(10 * i))
+  let inline = saxpy(f32(2), xs, ys)
+  let on_gpu = await pod[gpu] saxpy(f32(2), xs, ys)
+  show("inline:", inline)
+  show("gpu:   ", on_gpu)
+  show("same:  ", inline == on_gpu)
+}

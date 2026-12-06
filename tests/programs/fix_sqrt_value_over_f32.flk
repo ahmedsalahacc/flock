@@ -1,0 +1,9 @@
+// `sqrt` and `exp` passed as values over f32s return f32s.
+let xs: [f32] = [4, 9]
+let r = map(xs, sqrt)
+show(type_of(r))
+show(r[0] + 1.5)
+let e = map(xs, exp)
+show(type_of(e))
+let ints = map([4, 9], sqrt)
+show(type_of(ints), ints)

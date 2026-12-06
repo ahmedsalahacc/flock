@@ -1,0 +1,231 @@
+//! WGSL shader code for each GPU step.
+//!
+//! Every kernel uses 256 threads per workgroup and a 2-D dispatch, so arrays
+//! larger than 65,535 × 256 elements still fit the dispatch limits. Binding 0
+//! is a small uniform with the element count (and, for reductions, where the
+//! result goes).
+
+use super::{GExpr, GpuFn, RedOp};
+use crate::ast::LogicOp;
+
+pub const WORKGROUP: u32 = 256;
+
+/// Exact f32 constant (also works for inf and NaN).
+fn constant(x: f32) -> String {
+    format!("bitcast<f32>({}u)", x.to_bits())
+}
+
+fn expr(gf: &GpuFn, e: &GExpr) -> String {
+    match e {
+        GExpr::Const(x) => constant(*x),
+        GExpr::Bool(b) => b.to_string(),
+        GExpr::Param(_) | GExpr::Reduced(_) | GExpr::Len(_) => {
+            format!("fk_scalars[{}u]", gf.scalar_index(e).expect("scalar"))
+        }
+        GExpr::Elem(k) => format!("e{k}"),
+        GExpr::Neg(x) => format!("(-{})", expr(gf, x)),
+        GExpr::Not(x) => format!("(!{})", expr(gf, x)),
+        GExpr::Bin(op, a, b) => format!("({} {} {})", expr(gf, a), op.symbol(), expr(gf, b)),
+        GExpr::Logic(op, a, b) => {
+            let o = match op {
+                LogicOp::And => "&&",
+                LogicOp::Or => "||",
+            };
+            format!("({} {o} {})", expr(gf, a), expr(gf, b))
+        }
+        GExpr::Call(name, args) => {
+            let a: Vec<String> = args.iter().map(|x| expr(gf, x)).collect();
+            // WGSL's pow is undefined for a negative base; fk_pow matches
+            // the CPU's.
+            let name = if *name == "pow" { "fk_pow" } else { name };
+            format!("{name}({})", a.join(", "))
+        }
+        GExpr::Select(c, t, o) => {
+            format!("select({}, {}, {})", expr(gf, o), expr(gf, t), expr(gf, c))
+        }
+    }
+}
+
+const HEADER: &str = "struct FkMeta {\n  n: u32,\n  out_slot: u32,\n  is_final: u32,\n  pad: u32,\n}\n@group(0) @binding(0) var<uniform> fk_meta: FkMeta;\n";
+
+/// `pow` as on the CPU: WGSL's `pow(x, y)` is undefined for `x < 0`, and
+/// for `x == 0` when `y <= 0`.
+fn pow_helper() -> String {
+    let nan = constant(f32::NAN);
+    let inf = constant(f32::INFINITY);
+    format!(
+        "fn fk_pow(x: f32, y: f32) -> f32 {{\n  if (y == 0.0) {{ return 1.0; }}\n  if (x == 0.0) {{ return select({inf}, 0.0, y > 0.0); }}\n  if (x > 0.0) {{ return pow(x, y); }}\n  if (y != floor(y)) {{ return {nan}; }}\n  let r = pow(-x, y);\n  return select(r, -r, fract(y * 0.5) != 0.0);\n}}\n"
+    )
+}
+
+/// Shader for a map step. Returns the code and which inputs it binds
+/// (inputs the body never reads are left out).
+pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usize>, bool) {
+    let used: Vec<usize> = (0..n_inputs)
+        .filter(|k| body.uses_elem(*k as u32))
+        .collect();
+    let uses_scalars = body.uses_scalars();
+    let mut s = String::from(HEADER);
+    s.push_str(&pow_helper());
+    for (b, k) in used.iter().enumerate() {
+        s.push_str(&format!(
+            "@group(0) @binding({}) var<storage, read> fk_in{k}: array<f32>;\n",
+            b + 1
+        ));
+    }
+    let out_binding = used.len() + 1;
+    s.push_str(&format!(
+        "@group(0) @binding({out_binding}) var<storage, read_write> fk_out: array<f32>;\n"
+    ));
+    if uses_scalars {
+        s.push_str(&format!(
+            "@group(0) @binding({}) var<storage, read> fk_scalars: array<f32>;\n",
+            out_binding + 1
+        ));
+    }
+    s.push_str(&format!(
+        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let i = (wid.x + wid.y * nwg.x) * {WORKGROUP}u + lid.x;\n  if (i >= fk_meta.n) {{ return; }}\n"
+    ));
+    for k in &used {
+        s.push_str(&format!("  let e{k} = fk_in{k}[i];\n"));
+    }
+    s.push_str(&format!("  fk_out[i] = {};\n}}\n", expr(gf, body)));
+    (s, used, uses_scalars)
+}
+
+fn identity(op: RedOp) -> String {
+    match op {
+        RedOp::Sum => constant(0.0),
+        RedOp::Product => constant(1.0),
+        RedOp::Max => constant(f32::NEG_INFINITY),
+        RedOp::Min => constant(f32::INFINITY),
+    }
+}
+
+fn combine(op: RedOp, a: &str, b: &str) -> String {
+    match op {
+        RedOp::Sum => format!("{a} + {b}"),
+        RedOp::Product => format!("{a} * {b}"),
+        RedOp::Max => format!("max({a}, {b})"),
+        RedOp::Min => format!("min({a}, {b})"),
+    }
+}
+
+/// Shader for one pass of a reduction: each workgroup combines 256 elements
+/// in shared memory. The last pass (one workgroup) writes the result into
+/// the scalars buffer; earlier passes write one partial result per workgroup.
+pub fn reduce_kernel(op: RedOp) -> String {
+    let mut s = String::from(HEADER);
+    s.push_str("@group(0) @binding(1) var<storage, read> fk_input: array<f32>;\n");
+    s.push_str("@group(0) @binding(2) var<storage, read_write> fk_partial: array<f32>;\n");
+    s.push_str("@group(0) @binding(3) var<storage, read_write> fk_scalars: array<f32>;\n");
+    s.push_str(&format!("var<workgroup> tmp: array<f32, {WORKGROUP}>;\n"));
+    s.push_str(&format!(
+        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  // A 2-D dispatch can launch more workgroups than there are partial\n  // results; those don't write. (Every thread still reaches each barrier:\n  // returning early before one crashes some drivers, e.g. WARP.)\n  if (lid.x == 0u && wg < (fk_meta.n + {}u) / {WORKGROUP}u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
+        identity(op),
+        WORKGROUP / 2,
+        combine(op, "tmp[lid.x]", "tmp[lid.x + s]"),
+        WORKGROUP - 1
+    ));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Span;
+    use crate::gpu::{ArraySource, GResult, Step};
+
+    /// Parse and validate WGSL with naga, the same front end wgpu uses.
+    fn validate(src: &str) {
+        let module = wgpu::naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("WGSL parse error: {}\n{src}", e.emit_to_string(src)));
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("WGSL validation error: {e:?}\n{src}"));
+    }
+
+    fn sample_fn() -> GpuFn {
+        GpuFn {
+            name: "f".into(),
+            param_is_array: vec![true, true, false],
+            n_scalar_params: 1,
+            arrays: vec![
+                ArraySource::Param(0),
+                ArraySource::Param(1),
+                ArraySource::Computed,
+            ],
+            n_reductions: 1,
+            steps: vec![Step::Reduce {
+                input: 0,
+                op: RedOp::Max,
+                slot: 0,
+                span: Span::new(1, 1, 1),
+            }],
+            result: GResult::Array(2),
+        }
+    }
+
+    #[test]
+    fn map_kernels_are_valid_wgsl() {
+        let gf = sample_fn();
+        use crate::ast::BinOp;
+        let body = GExpr::Select(
+            Box::new(GExpr::Bin(
+                BinOp::Gt,
+                Box::new(GExpr::Elem(0)),
+                Box::new(GExpr::Const(0.5)),
+            )),
+            Box::new(GExpr::Call(
+                "exp",
+                vec![GExpr::Bin(
+                    BinOp::Sub,
+                    Box::new(GExpr::Elem(0)),
+                    Box::new(GExpr::Reduced(0)),
+                )],
+            )),
+            Box::new(GExpr::Bin(
+                BinOp::Mul,
+                Box::new(GExpr::Param(0)),
+                Box::new(GExpr::Elem(1)),
+            )),
+        );
+        let (src, used, scalars) = map_kernel(&gf, 2, &body);
+        assert_eq!(used, vec![0, 1]);
+        assert!(scalars);
+        validate(&src);
+
+        // A body that ignores its inputs binds none of them.
+        let (src, used, scalars) = map_kernel(&gf, 1, &GExpr::Const(f32::INFINITY));
+        assert!(used.is_empty() && !scalars);
+        validate(&src);
+    }
+
+    #[test]
+    fn reduce_kernels_are_valid_wgsl() {
+        for op in [RedOp::Sum, RedOp::Product, RedOp::Max, RedOp::Min] {
+            validate(&reduce_kernel(op));
+        }
+    }
+
+    /// Above 65,535 × 256 elements the dispatch is 2-D and launches more
+    /// workgroups than there are partial results; the extra ones must not
+    /// write past the partial buffer. They must not return before a barrier
+    /// either: WARP crashes on that.
+    #[test]
+    fn extra_reduce_workgroups_dont_write() {
+        let src = reduce_kernel(RedOp::Sum);
+        let guard = src
+            .find("if (lid.x == 0u && wg < (fk_meta.n + 255u) / 256u) {")
+            .expect("guard");
+        assert!(guard < src.find("fk_partial[wg]").unwrap());
+        assert!(guard > src.rfind("workgroupBarrier").unwrap());
+        assert!(
+            !src.contains("return;"),
+            "no early return in a kernel with barriers"
+        );
+    }
+}

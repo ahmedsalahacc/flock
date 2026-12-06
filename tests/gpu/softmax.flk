@@ -1,0 +1,15 @@
+// softmax on the GPU matches the inline result within f32 rounding.
+fn softmax(x: [f32]) -> [f32] {
+  let m = reduce(x, max)
+  let e = map(x, (v) => exp(v - m))
+  let s = reduce(e, (a, b) => a + b)
+  return map(e, (v) => v / s)
+}
+fn close(a: [f32], b: [f32]) -> bool {
+  let diffs = zip_with(a, b, (x, y) => abs(x - y))
+  return reduce(diffs, max) < 0.000001
+}
+let x: [f32] = map(0..1000, (i) => f32(i % 13) * 0.25)
+let gpu = await pod[gpu] softmax(x)
+show(len(gpu), close(gpu, softmax(x)))
+show(reduce(gpu, (a, b) => a + b) > 0.999 and reduce(gpu, (a, b) => a + b) < 1.001)

@@ -1,0 +1,5 @@
+error[check]: can't mix f32 and float in `+`: convert one side, e.g. f32(x) or float(x)
+ --> tests/programs/err_f32_mix.flk:3:8
+  |
+3 | show(a + b)
+  |        ^

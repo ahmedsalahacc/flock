@@ -1,0 +1,6 @@
+error[check]: pod[gpu] can reduce with `+`, `*`, `max` or `min`, e.g. reduce(xs, (a, b) => a + b) or reduce(xs, max)
+ --> tests/programs/err_gpu_reduce_op.flk:1:44
+  |
+1 | fn f(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a - b) }
+  |                                            ^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 3

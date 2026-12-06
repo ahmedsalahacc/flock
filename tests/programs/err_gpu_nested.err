@@ -1,0 +1,6 @@
+error[check]: `map`, `zip_with` and `reduce` can't be nested inside another map on the GPU
+ --> tests/programs/err_gpu_nested.flk:1:61
+  |
+1 | fn f(xs: [f32]) -> [f32] { return map(xs, (x) => x - reduce(xs, max)) }
+  |                                                             ^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 3

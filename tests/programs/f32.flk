@@ -1,0 +1,10 @@
+// f32: 32-bit floats, what GPUs compute with. Number literals adapt to f32.
+let x: f32 = 0.1
+let y = f32(2)
+show(x, y, x + y, x * 2.0, -x, type_of(x))
+show(0.1 + 0.2, f32(0.1) + f32(0.2))
+show(sqrt(f32(2)), max(x, 1), float(x), int(f32(3.9)))
+let xs: [f32] = [1, 2.5, 3]
+show(xs, map(xs, (v) => v * 2), reduce(xs, (a, b) => a + b), reduce(xs, max))
+show(zip_with([1, 2, 3], [10, 20, 30], (a, b) => a + b))
+show(await pod[isolated] ((v: f32) => v * 0.5)(f32(3)))

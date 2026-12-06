@@ -1,0 +1,12 @@
+// `flock check bad_gpu.flk`: a GPU can't print, so this is a check error,
+// found before anything runs.
+fn normalize(xs: [f32]) -> [f32] {
+  let total = reduce(xs, (a, b) => a + b)
+  show("total is", total)
+  return map(xs, (x) => x / total)
+}
+
+fn main() {
+  let xs: [f32] = [1, 2, 3]
+  show(await pod[gpu] normalize(xs))
+}

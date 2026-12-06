@@ -124,6 +124,7 @@ const T_LAMBDA: u8 = 9;
 const T_BUILTIN: u8 = 10;
 const T_UNINIT: u8 = 11;
 const T_UNSENT: u8 = 12;
+const T_F32: u8 = 13;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod.
@@ -137,6 +138,10 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
         Value::Float(x) => {
             e.u8(T_FLOAT);
             e.f64(*x);
+        }
+        Value::F32(x) => {
+            e.u8(T_F32);
+            e.u32(x.to_bits());
         }
         Value::Bool(b) => {
             e.u8(T_BOOL);
@@ -199,6 +204,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
         T_INT => Value::Int(d.i64()?),
         T_FLOAT => Value::Float(d.f64()?),
         T_BOOL => Value::Bool(d.u8()? != 0),
+        T_F32 => Value::F32(f32::from_bits(d.u32()?)),
         T_STR => Value::str(&d.str()?),
         T_ARRAY => {
             let n = d.u32()? as usize;
@@ -491,6 +497,7 @@ mod tests {
         let v = Value::array(vec![
             Value::Int(-7),
             Value::Float(2.5),
+            Value::F32(0.1),
             Value::Bool(true),
             Value::str("héllo"),
             Value::Range(3, 9),

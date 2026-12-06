@@ -1,0 +1,6 @@
+fn f(xs: [f32]) -> [f32] {
+  var s = xs
+  return s
+}
+let a: [f32] = [1]
+show(await pod[gpu] f(a))

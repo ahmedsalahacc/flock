@@ -1,0 +1,5 @@
+error[check]: pod[gpu] runs a named function: write `pod[gpu] f(x)` where `f` is declared with `fn`
+ --> tests/programs/err_gpu_lambda_target.flk:2:22
+  |
+2 | show(await pod[gpu] ((x: [f32]) => x)(a))
+  |                      ^

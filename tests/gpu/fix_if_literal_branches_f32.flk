@@ -1,0 +1,22 @@
+// An `if` whose branches are both number literals is an f32 where an f32 is
+// expected, including in a map over f32s and on the GPU.
+fn step(xs: [f32]) -> [f32] {
+  return map(xs, (v) => if v > 0.0 { 1.0 } else { 0.0 })
+}
+
+fn clamp(xs: [f32]) -> [f32] {
+  return map(xs, (v) => if v > 1.0 { 1 } else if v < -1.0 { -1 } else { v })
+}
+
+fn halves(xs: [f32]) -> [f32] {
+  return map(xs, (v) => 0.5)
+}
+
+fn main() {
+  let xs: [f32] = [-2, 0.5, 3]
+  show(await pod[gpu] step(xs), step(xs))
+  show(await pod[gpu] clamp(xs), clamp(xs))
+  show(await pod[gpu] halves(xs), halves(xs))
+  let y: f32 = if len(xs) > 2 { 1 } else { 2.5 }
+  show(type_of(y), y)
+}

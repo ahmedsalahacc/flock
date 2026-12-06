@@ -1,0 +1,4 @@
+// int() of an f32 infinity says which value can't be converted.
+let inf = f32("inf")
+show(inf)
+show(int(inf))

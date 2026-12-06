@@ -9,3 +9,6 @@ name = "flock"
 path = "src/main.rs"
 
 [dependencies]
+# pod[gpu]: runs WGSL compute shaders on Vulkan, Metal, DX12 or OpenGL.
+wgpu = "27"
+pollster = "0.4"

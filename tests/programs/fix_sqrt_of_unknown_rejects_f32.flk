@@ -1,0 +1,4 @@
+// `sqrt` of a value of unknown type gives a float, so passing an f32 later is
+// a check error rather than a failure at run time.
+let root = (a) => sqrt(a)
+show(root(f32(4)))

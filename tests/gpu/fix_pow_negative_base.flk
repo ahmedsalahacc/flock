@@ -1,0 +1,20 @@
+// pow with a negative (or zero) base gives the same result on the GPU as
+// inline; WGSL's own pow is undefined there.
+fn powers(xs: [f32], y: f32) -> [f32] {
+  return map(xs, (x) => pow(x, y))
+}
+
+fn same(a: f32, b: f32) -> bool {
+  if a != a { return b != b }                 // both NaN
+  if a == b { return true }                   // includes inf
+  return abs(a - b) <= 0.00001 * max(abs(b), 1)
+}
+
+fn main() {
+  let xs: [f32] = [-3, -2, -0.5, 0, 2]
+  for y in [f32(2), f32(3), f32(0), f32(-1), f32(0.5)] {
+    let gpu = await pod[gpu] powers(xs, y)
+    let cpu = powers(xs, y)
+    show(y, fold(zip_with(gpu, cpu, same), true, (acc, ok) => acc and ok))
+  }
+}

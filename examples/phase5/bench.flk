@@ -1,0 +1,29 @@
+// The same map + reduce, inline and on the GPU, with timings.
+// The first GPU call also compiles the kernels; the second shows the
+// steady-state time. Try it with `cargo run --release`.
+fn energy(xs: [f32]) -> f32 {
+  let squares = map(xs, (x) => x * x + sqrt(x))
+  return reduce(squares, (a, b) => a + b)
+}
+
+fn main() {
+  let n = 2_000_000
+  let xs: [f32] = map(0..n, (i) => f32(i % 100) * 0.01)
+
+  let t0 = clock()
+  let inline = energy(xs)
+  let t_inline = clock() - t0
+
+  let t1 = clock()
+  let first = await pod[gpu] energy(xs)
+  let t_first = clock() - t1
+
+  let t2 = clock()
+  let again = await pod[gpu] energy(xs)
+  let t_again = clock() - t2
+
+  show("inline:          ", inline, "in", int(t_inline * 1000), "ms")
+  show("gpu (first call):", first, "in", int(t_first * 1000), "ms")
+  show("gpu (again):     ", again, "in", int(t_again * 1000), "ms")
+  show("relative difference:", abs(float(inline) - float(again)) / float(inline))
+}

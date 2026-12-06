@@ -1,0 +1,6 @@
+error[check]: pod[gpu] functions can't call other functions yet (`g`); write the computation inline
+ --> tests/programs/err_gpu_calls_fn.flk:2:50
+  |
+2 | fn f(xs: [f32]) -> [f32] { return map(xs, (x) => g(x)) }
+  |                                                  ^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 4

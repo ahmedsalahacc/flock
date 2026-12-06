@@ -198,6 +198,9 @@ pub enum ExprKind {
     Block(Block),
     /// int -> float conversion inserted by the checker (e.g. `let x: float = 1`).
     ToFloat(Box<Expr>),
+    /// A number literal used where an f32 is expected (e.g. `x * 2.0` with
+    /// `x: f32`), inserted by the checker.
+    ToF32(Box<Expr>),
     /// `pod[kind] callee(args)`: start the call somewhere else and get a future.
     Pod {
         kind: PodKind,
@@ -288,7 +291,7 @@ impl Defs {
             | ExprKind::Str(_)
             | ExprKind::Var { .. } => {}
             ExprKind::Array(items) => items.iter().for_each(|x| self.visit_expr(x)),
-            ExprKind::Unary(_, x) | ExprKind::ToFloat(x) => self.visit_expr(x),
+            ExprKind::Unary(_, x) | ExprKind::ToFloat(x) | ExprKind::ToF32(x) => self.visit_expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) | ExprKind::Range(a, b) => {
                 self.visit_expr(a);
                 self.visit_expr(b);
