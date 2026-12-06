@@ -25,6 +25,7 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 6. **Variables cross into pods by value (snapshot at launch).** A pod sees the value a `var` had when the pod started; later changes on either side are invisible to the other. Results come back only via the return value. Assigning to a captured outer `var` inside a pod is a compile error. No global `var`s (global `let` constants only). Internally: copy-on-write `Arc`, so big arrays aren't copied unless someone mutates them.
 7. **Same result, any kind.** Switching `f(x)` to `pod[thread]`, `pod[isolated]` or `pod[gpu]` changes speed and isolation, never the answer.
 8. **GPU target = WGSL via the `wgpu` crate** so it runs on NVIDIA, AMD, Intel and Apple GPUs (Vulkan / DX12 / Metal). The GPU IR never mentions vendor features.
+9. **Effects are tracked (from Phase 7).** Every built-in is `pure`, `io` or `nondet`, and a function's effect is what it calls. `pod[gpu]` accepts only pure code; rule 7 is guaranteed for pure functions. Side effects (files, console, window, sound) are explicit and visible to the checker.
 
 ## Crates (planned)
 
@@ -37,6 +38,8 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 | REPL | `rustyline` |
 | Pod serialization | `serde` + `postcard` (or `bincode`) |
 | GPU | `wgpu`, `pollster`, `bytemuck` |
+| Maps and sets (Phase 7) | `im` (persistent collections) |
+| Games (Phase 8) | `winit` (window, input), `wgpu` (2D drawing), `image`, `ab_glyph` (text), `rodio` (audio) |
 | Tests | `cargo test` + golden-file runner (`tests/programs/*.flk` + `*.out`) |
 
 ## Repo layout (single crate to start)
@@ -53,7 +56,9 @@ planguage/          (repo folder; language = Flock)
       future.rs  thread.rs  pod.rs
     gpu/
       ir.rs  wgsl.rs  device.rs
-  examples/phase1/ ... phase6/
+    game/            // window, input, 2D renderer, audio (Phase 8)
+  examples/phase1/ ... phase10/
+  std/               // standard library written in Flock (Phase 7)
   tests/programs/    // golden tests: *.flk + expected *.out
   vscode-flock/      // VS Code syntax highlighting
 ```
@@ -188,7 +193,100 @@ flock bench examples/phase6/softmax.flk      # inline vs thread vs pod vs gpu ta
 flock run   examples/phase6/pipeline.flk     # the "pitch" program: a mixed-placement pipeline
 ```
 
-### Phase 7 — GPU-side loops  *(~2–3 weekends, after Phase 6 is proven)*
+### Phase 7 — Standard library  *(~4–6 weekends, in three steps)*
+Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for real programs. This phase makes it a usable general-purpose language. It comes before the remaining GPU and compiler work because every later phase (games, demos, the native compiler's test suite) needs it.
+
+**Principles**
+- **Values stay values.** Collections are persistent (copy-on-write); nothing in the library hands out shared mutable state, so every library function is safe in any pod.
+- **Effects are tracked (design rule 9).** Every built-in is tagged `pure`, `io` (files, console, clock, sound, window) or `nondet` (time, OS randomness). A function's effect is the union of what it calls. The checker rejects `io`/`nondet` inside `pod[gpu]`; `pod[thread]` and `pod[isolated]` may use them. Rule 7 ("same result, any kind") is guaranteed for pure functions.
+- **Errors are values.** Anything that can fail for reasons outside the program (parsing, files, lookups) returns `Result`/`Option` instead of stopping the program.
+- **One registry.** Built-ins are defined once (name, type signature, effect, GPU-allowed) instead of in parallel lists in `check.rs` and `interp.rs`, so adding a function is a table entry, an implementation and a golden test.
+- **Written in Flock where possible.** Once the language features below exist, most of the library lives in `std/*.flk` and doubles as a large test suite; Rust is kept for speed-critical code and I/O primitives.
+
+**Step A: language features the library needs**
+- **Generics** on functions and structs: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
+- **Enums with data + `match`** (checked for exhaustiveness): `enum Shape { Circle(float), Rect(float, float) }`.
+- **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
+- **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
+- **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
+- **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
+- **String interpolation** `"score: {score}"` and `1e9` float notation.
+
+**Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
+
+| Module | Contents |
+|---|---|
+| `std.prelude` | Today's built-ins, `Option`, `Result`, `assert`, `assert_eq` |
+| `std.string` | `split`, `join`, `trim`, `contains`, `replace`, `starts_with`, `ends_with`, `upper`, `lower`, `repeat`, `slice`, `find`, `chars`, `parse_int`/`parse_float` → `Result` |
+| `std.list` | `sort`, `sort_by`, `reverse`, `slice`, `concat`, `zip`, `enumerate`, `any`, `all`, `find`, `index_of`, `sum`, `product`, `unique`, `flatten`, `take`, `drop`, `chunks`, `set_at`; appending must be amortized O(1) |
+| `std.map`, `std.set` | `get` → `Option`, `insert`, `remove`, `contains`, `keys`, `values`, `entries`, `merge`, `union`, `intersect` |
+| `std.math` | integer `div`/`mod`, `floor`, `ceil`, `round`, `trunc`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `atan2`, `hypot`, `clamp`, `lerp`, `sign`, constants `pi`, `e`, `inf` |
+| `std.vec` | `Vec2`/`Vec3` structs with `add`, `sub`, `scale`, `dot`, `length`, `normalize`, `distance`, `rotate` (needed by games and simulations) |
+| `std.random` | **Seeded generator as a value**: `let (n, rng) = next_int(rng, 1, 6)`. Deterministic, so it's `pure` and the same seed gives the same result in any pod. `random_seed()` (OS randomness) is the only `nondet` part. |
+| `std.json` | `parse` → `Result`, `stringify` (config files, save games) |
+
+**Step C: effects** (tagged `io`/`nondet`)
+
+| Module | Contents |
+|---|---|
+| `std.io` | `print` (no newline), `eprint`, `read_line` → `Option[str]` |
+| `std.fs` | `read_file`, `write_file`, `append_file`, `read_lines`, `exists`, `list_dir`, `remove` → all `Result` |
+| `std.env` | `args()`, `env(name)` → `Option[str]` |
+| `std.time` | `now()`, `sleep(seconds)`, `clock()` (moved from built-ins) |
+| `std.pod` | `await_all`, `await_any`, `await_timeout`, `pmap(xs, f)` (splits work across thread pods) |
+
+Plus `flock test <dir>` that runs every `test_*` function and reports failures with their location.
+
+**Done when / try it yourself**
+```
+flock run  examples/phase7/word_count.flk book.txt   # fs + string + map: top 10 words
+flock run  examples/phase7/dice.flk                   # seeded random: same output every run
+flock run  examples/phase7/config.flk                 # json + Result + match on a bad file
+flock check examples/phase7/bad_effect.flk           # "read_file is not allowed in pod[gpu]"
+flock test std/                                       # the library's own tests
+```
+
+### Phase 8 — Graphical games  *(~3–4 weekends, after Phase 7)*
+A window, keyboard/mouse input, 2D drawing and sound, so Flock can be used to write small games. It's also the most visible demo of Flock's model: game logic stays pure, and heavy work moves to pods without changing results.
+
+**Model: the game is three pure functions; the runtime owns the window and the loop.**
+```
+struct Game { paddle: Vec2, ball: Vec2, speed: Vec2, score: int }
+
+fn init() -> Game { ... }
+fn update(g: Game, input: Input, dt: float) -> Game { ... }    // pure: new state from old
+fn draw(g: Game) -> [Shape] { ... }                            // pure: a list of shapes
+
+fn main() {
+  run_game(Window { title: "Pong", width: 800, height: 600 }, init(), update, draw)
+}
+```
+- `update` runs at a fixed rate (60 per second by default) and `draw` every frame. Because both are pure and `Input` is a value, a game is **deterministic**: record the inputs and the run can be replayed exactly (`flock run --record` / `--replay`), which also makes games testable.
+- Sound is requested from `update` by returning `Step[Game] { state, play: [Sound] }`, so it stays a value too.
+- `run_game` must run on the main thread (macOS requires the window there), so calling it inside a pod is a check error.
+
+**Library: `std.game`** (tagged `io`)
+- `Input`: keys held / pressed / released this frame (`Key` enum), mouse position and buttons, window size.
+- `Shape` enum: `Rect`, `Circle`, `Line`, `Polygon`, `Sprite(image, position, rotation, scale)`, `Text(str, position, size)`; `Color` with `rgb`/`rgba` and named colors; a 2D camera (offset + zoom).
+- Assets: `load_image`, `load_sound`, `load_font` → `Result`, loaded once before the game starts.
+- Helpers: rectangle/circle collision, `Timer`, simple tile maps.
+
+**Implementation**
+- Window and input: `winit`. Drawing: a batched 2D renderer on **`wgpu`**, which Flock already uses for `pod[gpu]` (one GPU stack, vendor-neutral, rule 8). Images: `image` (PNG). Text: `ab_glyph`. Audio: `rodio`.
+- Behind a cargo feature (`game`, on by default) so a build without it stays small.
+- **Headless mode** for CI: `FLOCK_HEADLESS=1` renders to an off-screen image, so golden tests can compare frames (works on the software GPUs CI already uses).
+- Performance target: 60 fps with ~1,000 shapes on the interpreter. Heavier simulation (particles, physics, AI) goes to `pod[thread]` or `pod[gpu]`; Phase 6's GPU-resident arrays keep particle data on the GPU between frames.
+
+**Done when / try it yourself**
+```
+flock run examples/phase8/pong.flk           # a playable game: keyboard input, score text, sound
+flock run examples/phase8/snake.flk          # grid game with seeded random food
+flock run examples/phase8/particles.flk      # 100k particles updated with pod[gpu], drawn at 60 fps
+flock run --record run.rec examples/phase8/pong.flk && flock run --replay run.rec examples/phase8/pong.flk
+FLOCK_HEADLESS=1 cargo test                  # frame golden tests
+```
+
+### Phase 9 — GPU-side loops  *(~2–3 weekends, after Phase 6 is proven)*
 - Compile a loop whose condition depends on GPU data (e.g. `while loss > 0.01`) so the CPU doesn't check it every iteration.
 - Portable approach (WebGPU can't launch kernels from the GPU): submit iterations in **batches** (e.g. 64) in one command buffer; after each step a tiny kernel evaluates the condition and writes a stop flag; remaining steps use **indirect dispatch** with 0 workgroups once stopped.
 - Result: one CPU sync per batch instead of per iteration, still on any GPU.
@@ -196,11 +294,11 @@ flock run   examples/phase6/pipeline.flk     # the "pitch" program: a mixed-plac
 
 **Done when / try it yourself**
 ```
-flock bench examples/phase7/train_loop.flk   # per-iteration host loop vs batched GPU loop
-flock gpu-plan examples/phase7/train_loop.flk # shows the batched loop + stop-flag kernel
+flock bench examples/phase9/train_loop.flk   # per-iteration host loop vs batched GPU loop
+flock gpu-plan examples/phase9/train_loop.flk # shows the batched loop + stop-flag kernel
 ```
 
-### Phase 8 — Native compiler (`flock build`)  *(~3–4 weekends, once the language design is stable)*
+### Phase 10 — Native compiler (`flock build`)  *(~3–4 weekends, once the language design is stable)*
 - Same front end (lexer, parser, type checker); new back end that turns typed code into machine code with **Cranelift** (the Rust-native code generator used by Wasmtime; much simpler than LLVM).
 - Step A: a bytecode VM as an intermediate step (~2–3× over the slot-resolved interpreter).
 - Step B: Cranelift JIT for `flock run` (near-native CPU speed).
@@ -209,8 +307,8 @@ flock gpu-plan examples/phase7/train_loop.flk # shows the batched loop + stop-fl
 
 **Done when / try it yourself**
 ```
-flock build examples/phase8/fib.flk -o fib.exe && ./fib.exe   # same output as `flock run`
-flock bench examples/phase8/fib.flk                              # interpreter vs JIT vs native
+flock build examples/phase10/fib.flk -o fib.exe && ./fib.exe   # same output as `flock run`
+flock bench examples/phase10/fib.flk                              # interpreter vs JIT vs native
 ```
 
 ---
@@ -218,9 +316,9 @@ flock bench examples/phase8/fib.flk                              # interpreter v
 ## Later (not planned yet)
 - **Mailboxes / channels between pods** — Ahmed's design.
 - GPU autotuning: try several workgroup sizes per device and cache the fastest.
-- Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 7.
+- Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 9.
 - Optional vendor fast paths (CUDA/Metal/HIP) behind the same GPU IR.
-- Modules/imports, standard library, package manager.
+- Package manager and third-party packages (after Phase 7 has modules).
 - Pods on other machines (distributed placement).
 
 ## Open decisions
