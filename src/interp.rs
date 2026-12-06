@@ -576,6 +576,11 @@ impl Interpreter {
                 Value::Int(n) => Ok(Value::Float(n as f64)),
                 other => Ok(other),
             },
+            ExprKind::ToF32(inner) => match self.eval(inner)? {
+                Value::Int(n) => Ok(Value::F32(n as f32)),
+                Value::Float(x) => Ok(Value::F32(x as f32)),
+                other => Ok(other),
+            },
             ExprKind::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for e in items {
@@ -589,6 +594,7 @@ impl Interpreter {
                     .map(Value::Int)
                     .ok_or_else(|| rt("integer overflow", span)),
                 Value::Float(x) => Ok(Value::Float(-x)),
+                Value::F32(x) => Ok(Value::F32(-x)),
                 v => Err(rt(format!("cannot negate a {}", v.type_name()), span)),
             },
             ExprKind::Unary(UnOp::Not, inner) => Ok(Value::Bool(!self.eval(inner)?.as_bool())),
@@ -838,6 +844,7 @@ impl Interpreter {
             match v {
                 Value::Int(n) => *n as f64,
                 Value::Float(x) => *x,
+                Value::F32(x) => *x as f64,
                 _ => f64::NAN,
             }
         };
@@ -928,6 +935,9 @@ impl Interpreter {
             "str" => Ok(Value::str(&args[0].to_string())),
             "int" => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
+                Value::F32(x) if x.is_finite() && x.abs() < 9.2e18 => {
+                    Ok(Value::Int(x.trunc() as i64))
+                }
                 Value::Float(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
                         Ok(Value::Int(x.trunc() as i64))
@@ -946,6 +956,33 @@ impl Interpreter {
                     span,
                 )),
             },
+            "f32" => match &args[0] {
+                Value::Str(s) => s
+                    .trim()
+                    .parse()
+                    .map(Value::F32)
+                    .map_err(|_| rt(format!("cannot convert \"{s}\" to f32"), span)),
+                v => Ok(Value::F32(num(v) as f32)),
+            },
+            "zip_with" => {
+                let xs = items(&args[0], span)?;
+                let ys = items(&args[1], span)?;
+                if xs.len() != ys.len() {
+                    return Err(rt(
+                        format!(
+                            "`zip_with` needs two arrays of the same length, got {} and {}",
+                            xs.len(),
+                            ys.len()
+                        ),
+                        span,
+                    ));
+                }
+                let mut out = Vec::with_capacity(xs.len());
+                for (x, y) in xs.into_iter().zip(ys) {
+                    out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
+                }
+                Ok(Value::array(out))
+            }
             "float" => match &args[0] {
                 Value::Str(s) => s
                     .trim()
@@ -959,8 +996,21 @@ impl Interpreter {
                     .checked_abs()
                     .map(Value::Int)
                     .ok_or_else(|| rt("integer overflow", span)),
+                Value::F32(x) => Ok(Value::F32(x.abs())),
                 v => Ok(Value::Float(num(v).abs())),
             },
+            "sqrt" | "exp" if matches!(args[0], Value::F32(_)) => {
+                let Value::F32(x) = args[0] else {
+                    unreachable!()
+                };
+                if name == "sqrt" && x < 0.0 {
+                    return Err(rt(
+                        format!("`sqrt` of a negative number ({})", args[0]),
+                        span,
+                    ));
+                }
+                Ok(Value::F32(if name == "sqrt" { x.sqrt() } else { x.exp() }))
+            }
             "sqrt" => {
                 let x = num(&args[0]);
                 if x < 0.0 {
@@ -986,6 +1036,7 @@ impl Interpreter {
                         .map(Value::Int)
                         .ok_or_else(|| rt("integer overflow", span))
                 }
+                (Value::F32(b), Value::F32(e)) => Ok(Value::F32(b.powf(*e))),
                 (a, b) => Ok(Value::Float(num(a).powf(num(b)))),
             },
             "min" | "max" => {
@@ -995,6 +1046,13 @@ impl Interpreter {
                         *x.min(y)
                     } else {
                         *x.max(y)
+                    }));
+                }
+                if let (Value::F32(x), Value::F32(y)) = (a, b) {
+                    return Ok(Value::F32(if name == "min" {
+                        x.min(*y)
+                    } else {
+                        x.max(*y)
                     }));
                 }
                 let (x, y) = (num(a), num(b));
@@ -1145,6 +1203,7 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
             let ord = match (&a, &b) {
                 (Int(x), Int(y)) => x.partial_cmp(y),
                 (Str(x), Str(y)) => x.partial_cmp(y),
+                (F32(x), F32(y)) => x.partial_cmp(y),
                 (Int(_) | Float(_), Int(_) | Float(_)) => to_f64(&a).partial_cmp(&to_f64(&b)),
                 _ => {
                     return Err(format!(
@@ -1202,6 +1261,19 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
         (Int(x), Float(y)) => float_op(op, x as f64, y),
         (Float(x), Int(y)) => float_op(op, x, y as f64),
         (Float(x), Float(y)) => float_op(op, x, y),
+        (F32(x), F32(y)) => {
+            if matches!(op, BinOp::Div | BinOp::Rem) && y == 0.0 {
+                return Err("division by zero".into());
+            }
+            Ok(F32(match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => x / y,
+                BinOp::Rem => x % y,
+                _ => unreachable!(),
+            }))
+        }
         (Str(x), Str(y)) if op == BinOp::Add => Ok(Value::str(&format!("{x}{y}"))),
         (Array(x), Array(y)) if op == BinOp::Add => {
             let mut v = x.as_ref().clone();

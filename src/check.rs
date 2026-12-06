@@ -42,12 +42,14 @@ pub const BUILTINS: &[&str] = &[
     "clock",
     "pod_id",
     "exit",
+    "f32",
+    "zip_with",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
 const PURE_BUILTINS: &[&str] = &[
     "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt", "exp",
-    "pow", "min", "max", "type_of",
+    "pow", "min", "max", "type_of", "f32", "zip_with",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,6 +333,7 @@ impl Checker {
             TypeExprKind::Named(n) => match n.as_str() {
                 "int" => Ty::Int,
                 "float" => Ty::Float,
+                "f32" => Ty::F32,
                 "bool" => Ty::Bool,
                 "str" => Ty::Str,
                 "range" => Ty::Range,
@@ -406,6 +409,11 @@ impl Checker {
         let t = self.check_expr(e, Some(expected))?;
         if self.tt.resolve(expected) == Ty::Float && self.tt.resolve(&t) == Ty::Int {
             wrap_to_float(e);
+            return Ok(());
+        }
+        // A number literal where an f32 is expected becomes an f32.
+        if self.tt.resolve(expected) == Ty::F32 && is_number_literal(e) {
+            wrap(e, ExprKind::ToF32);
             return Ok(());
         }
         if self.tt.unify(&t, expected).is_err() {
@@ -1047,6 +1055,10 @@ impl Checker {
                 self.check_expr(inner, None)?;
                 Ok(Ty::Float)
             }
+            ExprKind::ToF32(inner) => {
+                self.check_expr(inner, None)?;
+                Ok(Ty::F32)
+            }
             ExprKind::TypeOf { .. } => Ok(Ty::Str),
             ExprKind::Var { name, res } => {
                 let (r, t, _) = self.lookup(name, span)?;
@@ -1112,8 +1124,16 @@ impl Checker {
             }
             ExprKind::Binary(op, a, b) => {
                 let op = *op;
-                let ta = self.check_expr(a, None)?;
-                let tb = self.check_expr(b, None)?;
+                let mut ta = self.check_expr(a, None)?;
+                let mut tb = self.check_expr(b, None)?;
+                // `x * 2.0` with `x: f32`: the literal becomes an f32.
+                if self.tt.resolve(&ta) == Ty::F32 && is_number_literal(b) {
+                    wrap(b, ExprKind::ToF32);
+                    tb = Ty::F32;
+                } else if self.tt.resolve(&tb) == Ty::F32 && is_number_literal(a) {
+                    wrap(a, ExprKind::ToF32);
+                    ta = Ty::F32;
+                }
                 self.binary_type(op, &ta, &tb, span)
             }
             ExprKind::Logical(_, a, b) => {
@@ -1391,7 +1411,31 @@ impl Checker {
     fn binary_type(&mut self, op: BinOp, ta: &Ty, tb: &Ty, span: Span) -> CResult<Ty> {
         let ra = self.tt.resolve(ta);
         let rb = self.tt.resolve(tb);
-        let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        // f32 only mixes with f32 (number literals are converted before this).
+        if (ra == Ty::F32) != (rb == Ty::F32)
+            && matches!(ra, Ty::Int | Ty::Float | Ty::F32)
+            && matches!(rb, Ty::Int | Ty::Float | Ty::F32)
+        {
+            let other = if ra == Ty::F32 { &rb } else { &ra };
+            return err(
+                format!(
+                    "can't mix f32 and {} in `{}`: convert one side, e.g. f32(x) or float(x)",
+                    self.show(other),
+                    op.symbol()
+                ),
+                span,
+            );
+        }
+        if ra == Ty::F32
+            && rb == Ty::F32
+            && !matches!(
+                op,
+                BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            )
+        {
+            return Ok(Ty::F32);
+        }
+        let is_num = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::F32);
         let fail = |this: &Self| {
             let hint = if matches!(ra, Ty::Future(_)) || matches!(rb, Ty::Future(_)) {
                 " (did you forget `await`?)"
@@ -1512,6 +1556,10 @@ impl Checker {
             "float" => {
                 let v = self.tt.fresh_with(K_TO_FLOAT);
                 f(vec![v], Ty::Float)
+            }
+            "f32" => {
+                let v = self.tt.fresh_with(K_TO_FLOAT);
+                f(vec![v], Ty::F32)
             }
             "len" => {
                 let v = self.tt.fresh_with(K_ITER);
@@ -1637,7 +1685,7 @@ impl Checker {
                 self.check_expr(&mut args[0], None)?;
                 Ok(Ty::Str)
             }
-            "int" | "float" => {
+            "int" | "float" | "f32" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
                 let allowed = if name == "int" { K_TO_INT } else { K_TO_FLOAT };
@@ -1647,7 +1695,21 @@ impl Checker {
                         args[0].span,
                     );
                 }
-                Ok(if name == "int" { Ty::Int } else { Ty::Float })
+                Ok(match name {
+                    "int" => Ty::Int,
+                    "float" => Ty::Float,
+                    _ => Ty::F32,
+                })
+            }
+            "zip_with" => {
+                arity(3)?;
+                let t1 = self.check_expr(&mut args[0], None)?;
+                let a = self.elem_of(&t1, args[0].span, "zip")?;
+                let t2 = self.check_expr(&mut args[1], None)?;
+                let b = self.elem_of(&t2, args[1].span, "zip")?;
+                let c = self.tt.fresh();
+                self.check_against(&mut args[2], &fnty(vec![a, b], c.clone()))?;
+                Ok(Ty::Array(Box::new(c)))
             }
             "abs" | "sqrt" | "exp" => {
                 arity(1)?;
@@ -1655,7 +1717,11 @@ impl Checker {
                 self.tt
                     .restrict(&t, K_NUM)
                     .map_err(|m| FlockError::check(format!("`{name}`: {m}"), args[0].span))?;
-                Ok(if name == "abs" { t } else { Ty::Float })
+                Ok(if name == "abs" || self.tt.resolve(&t) == Ty::F32 {
+                    t
+                } else {
+                    Ty::Float
+                })
             }
             "min" | "max" | "pow" => {
                 arity(2)?;
@@ -1665,6 +1731,26 @@ impl Checker {
                 );
                 let ta = self.check_expr(&mut args[0], None)?;
                 let tb = self.check_expr(&mut args[1], None)?;
+                // With an f32, a number literal becomes an f32; other numbers don't mix.
+                if self.tt.resolve(&ta) == Ty::F32 || self.tt.resolve(&tb) == Ty::F32 {
+                    let types = [ta.clone(), tb.clone()];
+                    for (t, a) in types.iter().zip(args.iter_mut()) {
+                        if self.tt.resolve(t) != Ty::F32 {
+                            if is_number_literal(a) {
+                                wrap(a, ExprKind::ToF32);
+                            } else {
+                                return err(
+                                    format!(
+                                        "`{name}` can't mix f32 and {}: convert with f32(x)",
+                                        self.show(t)
+                                    ),
+                                    a.span,
+                                );
+                            }
+                        }
+                    }
+                    return Ok(Ty::F32);
+                }
                 for (t, a) in [(&ta, &args[0]), (&tb, &args[1])] {
                     self.tt
                         .restrict(t, K_NUM)
@@ -1709,6 +1795,31 @@ fn plural(n: usize) -> &'static str {
 
 fn is_builtin_type(name: &str) -> bool {
     matches!(name, "int" | "float" | "bool" | "str" | "range")
+}
+
+/// `3`, `2.5`, `-1`: a literal number, which can become an f32.
+fn is_number_literal(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        _ => false,
+    }
+}
+
+/// Replace `e` with `make(e)`, e.g. a conversion node around it.
+fn wrap(e: &mut Expr, make: fn(Box<Expr>) -> ExprKind) {
+    let span = e.span;
+    let inner = std::mem::replace(
+        e,
+        Expr {
+            kind: ExprKind::Int(0),
+            span,
+        },
+    );
+    *e = Expr {
+        kind: make(Box::new(inner)),
+        span,
+    };
 }
 
 fn wrap_to_float(e: &mut Expr) {

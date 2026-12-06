@@ -12,6 +12,8 @@ use crate::ast::StructLayout;
 pub enum Ty {
     Int,
     Float,
+    /// 32-bit float: what GPUs compute with.
+    F32,
     Bool,
     Str,
     Unit,
@@ -33,8 +35,9 @@ pub const K_ARRAY: u8 = 8;
 pub const K_OTHER: u8 = 16;
 pub const K_RANGE: u8 = 32;
 pub const K_BOOL: u8 = 64;
-pub const K_ANY: u8 = 127;
-pub const K_NUM: u8 = K_INT | K_FLOAT;
+pub const K_F32: u8 = 128;
+pub const K_ANY: u8 = 255;
+pub const K_NUM: u8 = K_INT | K_FLOAT | K_F32;
 /// Types `<` works on.
 pub const K_ORD: u8 = K_NUM | K_STR;
 /// Types `+` works on.
@@ -44,6 +47,7 @@ fn kind_of(t: &Ty) -> u8 {
     match t {
         Ty::Int => K_INT,
         Ty::Float => K_FLOAT,
+        Ty::F32 => K_F32,
         Ty::Str => K_STR,
         Ty::Array(_) => K_ARRAY,
         Ty::Range => K_RANGE,
@@ -223,6 +227,7 @@ impl TypeTable {
         match self.zonk(t) {
             Ty::Int => "int".into(),
             Ty::Float => "float".into(),
+            Ty::F32 => "f32".into(),
             Ty::Bool => "bool".into(),
             Ty::Str => "str".into(),
             Ty::Unit => "()".into(),

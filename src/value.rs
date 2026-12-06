@@ -15,6 +15,7 @@ use crate::error::{FlockError, Span};
 pub enum Value {
     Int(i64),
     Float(f64),
+    F32(f32),
     Bool(bool),
     Str(Arc<str>),
     Array(Arc<Vec<Value>>),
@@ -120,6 +121,7 @@ impl Value {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Value::Struct(_) => "struct",
+            Value::F32(_) => "f32",
             Value::Future(_) => "future",
             Value::Int(_) => "int",
             Value::Float(_) => "float",
@@ -153,6 +155,7 @@ impl Value {
         match (self, other) {
             (Int(a), Int(b)) => a == b,
             (Float(a), Float(b)) => a == b,
+            (F32(a), F32(b)) => a == b,
             (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
@@ -199,6 +202,14 @@ impl Value {
     }
 }
 
+pub fn fmt_f32(x: f32) -> String {
+    if x.is_finite() && x.fract() == 0.0 && x.abs() < 1e7 {
+        format!("{x:.1}")
+    } else {
+        format!("{x}") // shortest text that reads back as the same f32
+    }
+}
+
 pub fn fmt_float(x: f64) -> String {
     if x.is_finite() && x.fract() == 0.0 && x.abs() < 1e16 {
         format!("{x:.1}") // 3.0, not 3
@@ -213,6 +224,7 @@ impl fmt::Display for Value {
         match self {
             Value::Int(n) => write!(f, "{n}"),
             Value::Float(x) => write!(f, "{}", fmt_float(*x)),
+            Value::F32(x) => write!(f, "{}", fmt_f32(*x)),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Str(s) => write!(f, "{s}"),
             Value::Array(items) => {

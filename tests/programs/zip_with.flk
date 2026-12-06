@@ -1,0 +1,7 @@
+// zip_with combines two arrays element by element.
+show(zip_with([1, 2, 3], [10, 20, 30], (a, b) => a + b))
+show(zip_with(["a", "b"], [1, 2], (s, n) => s + str(n)))
+show(zip_with([], [], (a, b) => a + b))
+let xs: [f32] = [1, 2, 3]
+let ys: [f32] = [0.5, 0.5, 0.5]
+show(zip_with(xs, ys, (x, y) => 2.0 * x + y))
