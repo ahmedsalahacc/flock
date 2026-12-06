@@ -1,0 +1,4 @@
+show("top-level runs first")
+fn main() {
+  show("then main")
+}

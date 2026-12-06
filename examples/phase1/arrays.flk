@@ -1,0 +1,36 @@
+// Arrays, lambdas, map / filter / reduce / fold.
+fn main() {
+  let nums = [3, 1, 4, 1, 5, 9, 2, 6]
+
+  let doubled = map(nums, (x) => x * 2)
+  let evens   = filter(nums, (x) => x % 2 == 0)
+  let total   = reduce(nums, (a, b) => a + b)
+  let biggest = reduce(nums, max)                 // built-ins are values too
+  let squares = map(0..6, (i) => i * i)           // ranges work like arrays
+
+  show("nums:   ", nums)
+  show("doubled:", doubled)
+  show("evens:  ", evens)
+  show("total:  ", total, "max:", biggest)
+  show("squares:", squares)
+
+  // `var` is local mutation; arrays are copied on write.
+  var sorted = nums
+  var swapped = true
+  while swapped {
+    swapped = false
+    for i in 0..len(sorted) - 1 {
+      if sorted[i] > sorted[i + 1] {
+        let tmp = sorted[i]
+        sorted[i] = sorted[i + 1]
+        sorted[i + 1] = tmp
+        swapped = true
+      }
+    }
+  }
+  show("sorted: ", sorted)
+  show("nums is unchanged:", nums)
+
+  let mean = fold(nums, 0.0, (acc, x) => acc + x) / len(nums)
+  show("mean:   ", mean)
+}

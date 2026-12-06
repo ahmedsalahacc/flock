@@ -1,0 +1,8 @@
+let x = 7
+let size = if x > 5 { "big" } else { "small" }
+show(size)
+let grade = if x > 9 { "A" }
+else if x > 6 { "B" }
+else { "C" }
+show(grade)
+show(if false { 1 })

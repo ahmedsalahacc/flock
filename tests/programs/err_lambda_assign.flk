@@ -1,0 +1,3 @@
+var total = 0
+let add = (x) => { total = total + x }
+add(5)

@@ -1,0 +1,12 @@
+var total = 0
+for i in 0..10 {
+  if i == 3 { continue }
+  if i == 7 { break }
+  total = total + i
+}
+show(total)
+var n = 0
+while n < 5 { n = n + 1 }
+show(n)
+for c in "héllo" { show(c) }
+for x in [10, 20] { show(x) }

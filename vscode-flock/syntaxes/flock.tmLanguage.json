@@ -1,0 +1,99 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Flock",
+  "scopeName": "source.flock",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#pods" },
+    { "include": "#function-def" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#builtins" },
+    { "include": "#calls" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [{ "name": "comment.line.double-slash.flock", "match": "//.*$" }]
+    },
+    "strings": {
+      "name": "string.quoted.double.flock",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [{ "name": "constant.character.escape.flock", "match": "\\\\[nt\"\\\\]" }]
+    },
+    "pods": {
+      "patterns": [
+        {
+          "match": "\\b(pod)\\s*\\[\\s*(thread|isolated|gpu)\\s*\\]",
+          "captures": {
+            "1": { "name": "keyword.control.pod.flock" },
+            "2": { "name": "storage.modifier.placement.flock" }
+          }
+        },
+        { "name": "keyword.control.await.flock", "match": "\\bawait\\b" }
+      ]
+    },
+    "function-def": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.flock" },
+        "2": { "name": "entity.name.function.flock" }
+      }
+    },
+    "declarations": {
+      "match": "\\b(let|var)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.flock" },
+        "2": { "name": "variable.other.declaration.flock" }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return)\\b" },
+        { "name": "keyword.operator.logical.flock", "match": "\\b(and|or|not)\\b" },
+        { "name": "storage.type.flock", "match": "\\b(let|var|fn)\\b" }
+      ]
+    },
+    "constants": {
+      "name": "constant.language.boolean.flock",
+      "match": "\\b(true|false)\\b"
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.float.flock", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
+        { "name": "constant.numeric.integer.flock", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "(:|->)\\s*\\[*\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "2": { "name": "entity.name.type.flock" } }
+        },
+        { "name": "support.type.primitive.flock", "match": "\\b(int|float|bool|str|f32|i32|u32)\\b(?!\\s*\\()" }
+      ]
+    },
+    "builtins": {
+      "name": "support.function.builtin.flock",
+      "match": "\\b(show|len|map|filter|reduce|fold|push|str|int|float|abs|sqrt|exp|pow|min|max|type_of)\\b(?=\\s*\\()"
+    },
+    "calls": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.flock" } }
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.flock", "match": "=>|->" },
+        { "name": "keyword.operator.range.flock", "match": "\\.\\." },
+        { "name": "keyword.operator.comparison.flock", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.assignment.flock", "match": "=" },
+        { "name": "keyword.operator.arithmetic.flock", "match": "[+\\-*/%]" }
+      ]
+    }
+  }
+}

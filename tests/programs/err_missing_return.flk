@@ -1,0 +1,4 @@
+fn area(w, h) {
+  w * h
+}
+show(area(3, 4))

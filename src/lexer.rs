@@ -1,20 +1,104 @@
 //! Turns source text into tokens.
 
+use std::rc::Rc;
+
 use crate::error::{FlockError, Span};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keyword {
+    Let,
+    Var,
+    Fn,
+    Return,
+    If,
+    Else,
+    While,
+    For,
+    In,
+    Break,
+    Continue,
+    True,
+    False,
+    And,
+    Or,
+    Not,
+}
+
+impl Keyword {
+    fn from_str(s: &str) -> Option<Keyword> {
+        Some(match s {
+            "let" => Keyword::Let,
+            "var" => Keyword::Var,
+            "fn" => Keyword::Fn,
+            "return" => Keyword::Return,
+            "if" => Keyword::If,
+            "else" => Keyword::Else,
+            "while" => Keyword::While,
+            "for" => Keyword::For,
+            "in" => Keyword::In,
+            "break" => Keyword::Break,
+            "continue" => Keyword::Continue,
+            "true" => Keyword::True,
+            "false" => Keyword::False,
+            "and" => Keyword::And,
+            "or" => Keyword::Or,
+            "not" => Keyword::Not,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Keyword::Let => "let",
+            Keyword::Var => "var",
+            Keyword::Fn => "fn",
+            Keyword::Return => "return",
+            Keyword::If => "if",
+            Keyword::Else => "else",
+            Keyword::While => "while",
+            Keyword::For => "for",
+            Keyword::In => "in",
+            Keyword::Break => "break",
+            Keyword::Continue => "continue",
+            Keyword::True => "true",
+            Keyword::False => "false",
+            Keyword::And => "and",
+            Keyword::Or => "or",
+            Keyword::Not => "not",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Int(i64),
     Float(f64),
+    Str(Rc<str>),
     Ident(String),
+    Kw(Keyword),
     Plus,
     Minus,
     Star,
     Slash,
     Percent,
+    Eq,
+    EqEq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Arrow,    // ->
+    FatArrow, // =>
+    DotDot,   // ..
+    Colon,
+    Comma,
     LParen,
     RParen,
-    Comma,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
     /// End of a statement: a newline or `;`.
     Newline,
     Eof,
@@ -25,17 +109,41 @@ impl TokenKind {
         match self {
             TokenKind::Int(n) => format!("number `{n}`"),
             TokenKind::Float(n) => format!("number `{n}`"),
+            TokenKind::Str(_) => "a string".into(),
             TokenKind::Ident(s) => format!("name `{s}`"),
-            TokenKind::Plus => "`+`".into(),
-            TokenKind::Minus => "`-`".into(),
-            TokenKind::Star => "`*`".into(),
-            TokenKind::Slash => "`/`".into(),
-            TokenKind::Percent => "`%`".into(),
-            TokenKind::LParen => "`(`".into(),
-            TokenKind::RParen => "`)`".into(),
-            TokenKind::Comma => "`,`".into(),
+            TokenKind::Kw(k) => format!("keyword `{}`", k.as_str()),
             TokenKind::Newline => "end of line".into(),
             TokenKind::Eof => "end of file".into(),
+            other => format!("`{}`", other.symbol()),
+        }
+    }
+
+    fn symbol(&self) -> &'static str {
+        match self {
+            TokenKind::Plus => "+",
+            TokenKind::Minus => "-",
+            TokenKind::Star => "*",
+            TokenKind::Slash => "/",
+            TokenKind::Percent => "%",
+            TokenKind::Eq => "=",
+            TokenKind::EqEq => "==",
+            TokenKind::NotEq => "!=",
+            TokenKind::Lt => "<",
+            TokenKind::Le => "<=",
+            TokenKind::Gt => ">",
+            TokenKind::Ge => ">=",
+            TokenKind::Arrow => "->",
+            TokenKind::FatArrow => "=>",
+            TokenKind::DotDot => "..",
+            TokenKind::Colon => ":",
+            TokenKind::Comma => ",",
+            TokenKind::LParen => "(",
+            TokenKind::RParen => ")",
+            TokenKind::LBracket => "[",
+            TokenKind::RBracket => "]",
+            TokenKind::LBrace => "{",
+            TokenKind::RBrace => "}",
+            _ => "?",
         }
     }
 }
@@ -56,6 +164,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
     while i < chars.len() {
         let c = chars[i];
         let start_col = col;
+        let next = chars.get(i + 1).copied();
 
         // Whitespace (\r is ignored so Windows line endings work).
         if c == ' ' || c == '\t' || c == '\r' {
@@ -74,14 +183,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             continue;
         }
         // Line comments: `// ...`
-        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+        if c == '/' && next == Some('/') {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
                 col += 1;
             }
             continue;
         }
-        // Numbers: 42, 3.14, 1_000_000
+        // Numbers: 42, 3.14, 1_000_000. `1..5` is a range, not a float.
         if c.is_ascii_digit() {
             let start = i;
             let mut is_float = false;
@@ -112,7 +221,57 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             tokens.push(Token { kind, span });
             continue;
         }
-        // Names: show, x, my_var
+        // Strings: "hello\n"
+        if c == '"' {
+            let start_line = line;
+            let mut text = String::new();
+            i += 1;
+            col += 1;
+            loop {
+                match chars.get(i) {
+                    None | Some('\n') => {
+                        return Err(FlockError::syntax(
+                            "unterminated string (missing closing `\"`)",
+                            Span::new(start_line, start_col, 1),
+                        ))
+                    }
+                    Some('"') => {
+                        i += 1;
+                        col += 1;
+                        break;
+                    }
+                    Some('\\') => {
+                        let esc = chars.get(i + 1).copied();
+                        let ch = match esc {
+                            Some('n') => '\n',
+                            Some('t') => '\t',
+                            Some('"') => '"',
+                            Some('\\') => '\\',
+                            _ => {
+                                return Err(FlockError::syntax(
+                                    "unknown escape (use \\n, \\t, \\\" or \\\\)",
+                                    Span::new(line, col, 2),
+                                ))
+                            }
+                        };
+                        text.push(ch);
+                        i += 2;
+                        col += 2;
+                    }
+                    Some(&ch) => {
+                        text.push(ch);
+                        i += 1;
+                        col += 1;
+                    }
+                }
+            }
+            tokens.push(Token {
+                kind: TokenKind::Str(text.into()),
+                span: Span::new(start_line, start_col, col - start_col),
+            });
+            continue;
+        }
+        // Names and keywords
         if c.is_alphabetic() || c == '_' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
@@ -121,10 +280,35 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             let text: String = chars[start..i].iter().collect();
             let len = i - start;
             col += len;
+            let kind = match Keyword::from_str(&text) {
+                Some(k) => TokenKind::Kw(k),
+                None => TokenKind::Ident(text),
+            };
             tokens.push(Token {
-                kind: TokenKind::Ident(text),
+                kind,
                 span: Span::new(line, start_col, len),
             });
+            continue;
+        }
+
+        // Two-character operators
+        let two = match (c, next) {
+            ('=', Some('=')) => Some(TokenKind::EqEq),
+            ('!', Some('=')) => Some(TokenKind::NotEq),
+            ('<', Some('=')) => Some(TokenKind::Le),
+            ('>', Some('=')) => Some(TokenKind::Ge),
+            ('-', Some('>')) => Some(TokenKind::Arrow),
+            ('=', Some('>')) => Some(TokenKind::FatArrow),
+            ('.', Some('.')) => Some(TokenKind::DotDot),
+            _ => None,
+        };
+        if let Some(kind) = two {
+            tokens.push(Token {
+                kind,
+                span: Span::new(line, col, 2),
+            });
+            i += 2;
+            col += 2;
             continue;
         }
 
@@ -134,10 +318,30 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             '*' => TokenKind::Star,
             '/' => TokenKind::Slash,
             '%' => TokenKind::Percent,
+            '=' => TokenKind::Eq,
+            '<' => TokenKind::Lt,
+            '>' => TokenKind::Gt,
+            ':' => TokenKind::Colon,
+            ',' => TokenKind::Comma,
             '(' => TokenKind::LParen,
             ')' => TokenKind::RParen,
-            ',' => TokenKind::Comma,
+            '[' => TokenKind::LBracket,
+            ']' => TokenKind::RBracket,
+            '{' => TokenKind::LBrace,
+            '}' => TokenKind::RBrace,
             ';' => TokenKind::Newline,
+            '!' => {
+                return Err(FlockError::syntax(
+                    "unexpected `!` (Flock uses `not` for negation)",
+                    Span::new(line, col, 1),
+                ))
+            }
+            '&' | '|' => {
+                return Err(FlockError::syntax(
+                    format!("unexpected `{c}` (Flock uses `and` / `or`)"),
+                    Span::new(line, col, 1),
+                ))
+            }
             other => {
                 return Err(FlockError::syntax(
                     format!("unexpected character `{other}`"),
@@ -184,6 +388,37 @@ mod tests {
     }
 
     #[test]
+    fn range_is_not_float() {
+        assert_eq!(
+            kinds("0..5"),
+            vec![
+                TokenKind::Int(0),
+                TokenKind::DotDot,
+                TokenKind::Int(5),
+                TokenKind::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn keywords_strings_arrows() {
+        assert_eq!(
+            kinds(r#"let s = "a\"b" => -> <= !="#),
+            vec![
+                TokenKind::Kw(Keyword::Let),
+                TokenKind::Ident("s".into()),
+                TokenKind::Eq,
+                TokenKind::Str("a\"b".into()),
+                TokenKind::FatArrow,
+                TokenKind::Arrow,
+                TokenKind::Le,
+                TokenKind::NotEq,
+                TokenKind::Eof
+            ]
+        );
+    }
+
+    #[test]
     fn comments_and_crlf() {
         assert_eq!(
             kinds("1 // hi\r\n2"),
@@ -197,8 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn bad_char() {
-        let err = lex("1 $ 2").unwrap_err();
-        assert_eq!(err.span.col, 3);
+    fn bad_input() {
+        assert_eq!(lex("1 $ 2").unwrap_err().span.col, 3);
+        assert!(lex("\"open").is_err());
+        assert!(lex("a && b").is_err());
     }
 }

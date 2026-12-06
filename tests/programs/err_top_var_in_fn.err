@@ -1,0 +1,5 @@
+error[runtime]: `counter` is a top-level `var`; functions can only see top-level `let` constants (pass it as an argument)
+ --> tests/programs/err_top_var_in_fn.flk:2:20
+  |
+2 | fn bump() { return counter + 1 }
+  |                    ^^^^^^^

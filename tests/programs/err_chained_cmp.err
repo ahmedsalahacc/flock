@@ -1,0 +1,5 @@
+error[syntax]: comparisons can't be chained; use `and` (e.g. `a < b and b < c`)
+ --> tests/programs/err_chained_cmp.flk:2:12
+  |
+2 | show(1 < x < 10)
+  |            ^

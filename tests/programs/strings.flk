@@ -1,0 +1,7 @@
+let name = "Flock"
+show("hello, " + name + "!")
+show(len(name), name[0], type_of(name))
+show("tab:\tquote:\" newline->\nend")
+show("n = " + str(42) + ", x = " + str(2.5))
+show(int("12") + 1, float("1.5") * 2)
+show("abc" < "abd", "a" == "a")
