@@ -1,0 +1,6 @@
+error[check]: `show` is not allowed in pod[gpu]: a GPU can't print
+ --> tests/programs/err_gpu_show.flk:2:3
+  |
+2 |   show("hi")
+  |   ^^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 6

@@ -1,0 +1,6 @@
+error[check]: loops aren't supported in pod[gpu] functions yet; use `map`, `zip_with` and `reduce`
+ --> tests/programs/err_gpu_loop.flk:2:3
+  |
+2 |   for x in xs { show(x) }
+  |   ^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 6

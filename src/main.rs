@@ -15,6 +15,8 @@ USAGE:
     flock run <file.flk>    Check and run a program
     flock run --trace <f>   ...and log when pods start, finish and are awaited
     flock check <file.flk>  Check a program for errors without running it
+    flock gpus              List the GPUs Flock can use for pod[gpu]
+    flock gpu-plan <f> [--wgsl]  Show how pod[gpu] functions become GPU kernels
     flock repl              Start an interactive session
     flock --version         Print the version
     flock help              Show this message
@@ -60,6 +62,19 @@ fn cli() -> ExitCode {
             }
         },
         Some("repl") => repl(),
+        Some("gpus") => gpus(),
+        Some("gpu-plan") => {
+            let wgsl = args.iter().any(|a| a == "--wgsl");
+            match args.iter().skip(1).find(|a| *a != "--wgsl") {
+                Some(path) => gpu_plan(path, wgsl),
+                None => {
+                    eprintln!(
+                        "error: `flock gpu-plan` needs a file, e.g. `flock gpu-plan main.flk`"
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
         // Internal: started by `pod[isolated]`, not meant to be run by hand.
         Some("__worker") => flock::run_worker(),
         Some("--version") | Some("-V") | Some("version") => {
@@ -107,6 +122,42 @@ fn check_file(path: &str) -> ExitCode {
     match check_source(&source) {
         Ok(()) => {
             println!("ok: {path} has no errors");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprint!("{}", err.render(path, &source));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn gpus() -> ExitCode {
+    use flock::gpu::device;
+    let list = device::adapters();
+    if list.is_empty() {
+        println!("no GPUs found");
+    }
+    for info in &list {
+        println!("  {}", device::describe(info));
+    }
+    match device::gpu() {
+        Ok(g) => println!("pod[gpu] uses: {}", device::describe(&g.info)),
+        Err(e) => println!("pod[gpu] can't run here: {e}"),
+    }
+    ExitCode::SUCCESS
+}
+
+fn gpu_plan(path: &str, wgsl: bool) -> ExitCode {
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: could not read `{path}`: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match flock::gpu_plan(&source, wgsl) {
+        Ok(text) => {
+            print!("{text}");
             ExitCode::SUCCESS
         }
         Err(err) => {

@@ -130,6 +130,12 @@ pub struct Checker {
     /// Discarded values whose type wasn't known yet (e.g. a call to a
     /// function that is checked later). Checked at the end of the program.
     deferred_unused: Vec<DeferredUnused>,
+    /// Every checked function, by global slot (for compiling GPU functions).
+    fn_defs: HashMap<u32, Arc<FnDef>>,
+    /// `pod[gpu] f(...)` calls seen: (function slot, where).
+    gpu_calls: Vec<(u32, Span)>,
+    /// Functions compiled for the GPU, by global slot.
+    gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
 }
 
 #[derive(Clone)]
@@ -156,6 +162,9 @@ impl Checker {
             fn_sigs: HashMap::new(),
             next_lambda: 0,
             deferred_unused: Vec::new(),
+            fn_defs: HashMap::new(),
+            gpu_calls: Vec::new(),
+            gpu_fns: HashMap::new(),
         }
     }
 
@@ -323,7 +332,42 @@ impl Checker {
             };
             return err(msg, d.span);
         }
+        // 5. Functions run with pod[gpu]: compile them for the GPU now that
+        //    every type is known.
+        for stmt in &program.stmts {
+            if let StmtKind::Fn(def) = &stmt.kind {
+                self.fn_defs.insert(def.global, def.clone());
+            }
+        }
+        self.compile_gpu_calls()?;
         Ok(CheckOutput { main })
+    }
+
+    fn compile_gpu_calls(&mut self) -> CResult<()> {
+        for (slot, span) in std::mem::take(&mut self.gpu_calls) {
+            if self.gpu_fns.contains_key(&slot) {
+                continue;
+            }
+            let def = self.fn_defs[&slot].clone();
+            let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
+                unreachable!("functions have function types")
+            };
+            let gf = crate::gpu::compile(&def, &params, &ret).map_err(|mut e| {
+                e.notes.push(format!(
+                    "`{}` runs on the GPU because of `pod[gpu]` at line {}",
+                    def.name.as_deref().unwrap_or("?"),
+                    span.line
+                ));
+                e
+            })?;
+            self.gpu_fns.insert(slot, Arc::new(gf));
+        }
+        Ok(())
+    }
+
+    /// Functions compiled for the GPU, by global slot.
+    pub fn gpu_fns(&self) -> HashMap<u32, Arc<crate::gpu::GpuFn>> {
+        self.gpu_fns.clone()
     }
 
     // ---------- types ----------
@@ -1205,10 +1249,23 @@ impl Checker {
             ExprKind::Call { callee, args } => self.check_call(callee, args, span),
             ExprKind::Pod { kind, callee, args } => {
                 if *kind == PodKind::Gpu {
-                    return err(
-                        "`pod[gpu]` arrives in Phase 5; `pod[thread]` and `pod[isolated]` work so far",
-                        span,
-                    );
+                    // The function itself is compiled for the GPU once the
+                    // whole program is checked (see `compile_gpu_calls`).
+                    let slot = match &callee.kind {
+                        ExprKind::Var { name, .. } => self
+                            .globals
+                            .get(name.as_str())
+                            .filter(|g| g.is_fn)
+                            .map(|g| g.slot),
+                        _ => None,
+                    };
+                    let Some(slot) = slot else {
+                        return err(
+                            "pod[gpu] runs a named function: write `pod[gpu] f(x)` where `f` is declared with `fn`",
+                            callee.span,
+                        );
+                    };
+                    self.gpu_calls.push((slot, span));
                 }
                 if *kind == PodKind::Isolated {
                     self.check_sendable_call(callee, args)?;
@@ -1309,6 +1366,27 @@ impl Checker {
                             (Ty::Float, Ty::Int) => {
                                 wrap_to_float(o);
                                 return Ok(Ty::Float);
+                            }
+                            // A number literal next to an f32 becomes an f32.
+                            (Ty::Int | Ty::Float, Ty::F32) => {
+                                if let Some(last) = block_tail(then) {
+                                    if is_number_literal(last) {
+                                        wrap(last, ExprKind::ToF32);
+                                        return Ok(Ty::F32);
+                                    }
+                                }
+                            }
+                            (Ty::F32, Ty::Int | Ty::Float) => {
+                                let tail = match &mut o.kind {
+                                    ExprKind::Block(b) => block_tail(b),
+                                    _ => Some(&mut **o),
+                                };
+                                if let Some(last) = tail {
+                                    if is_number_literal(last) {
+                                        wrap(last, ExprKind::ToF32);
+                                        return Ok(Ty::F32);
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -1795,6 +1873,17 @@ fn plural(n: usize) -> &'static str {
 
 fn is_builtin_type(name: &str) -> bool {
     matches!(name, "int" | "float" | "bool" | "str" | "range")
+}
+
+/// The last expression of a block, if it ends with one.
+fn block_tail(b: &mut Block) -> Option<&mut Expr> {
+    match b.stmts.last_mut() {
+        Some(Stmt {
+            kind: StmtKind::Expr(e),
+            ..
+        }) => Some(e),
+        _ => None,
+    }
 }
 
 /// `3`, `2.5`, `-1`: a literal number, which can become an f32.

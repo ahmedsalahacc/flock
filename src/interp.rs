@@ -6,6 +6,7 @@
 //! reports the errors only visible at run time: division by zero, overflow,
 //! out-of-bounds indexes, bad conversions and runaway recursion.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -249,6 +250,8 @@ pub struct Interpreter {
     frames: Vec<Vec<Value>>,
     /// Exact type names for `type_of(...)` calls, from the checker.
     type_names: Arc<Vec<Arc<str>>>,
+    /// Functions compiled for `pod[gpu]`, by global slot.
+    gpu_fns: Arc<HashMap<u32, Arc<crate::gpu::GpuFn>>>,
     /// 0 for the main program, the pod number inside a pod.
     thread_id: u64,
 }
@@ -260,8 +263,14 @@ impl Interpreter {
             globals: Vec::new(),
             frames: vec![Vec::new()],
             type_names: Arc::new(Vec::new()),
+            gpu_fns: Arc::new(HashMap::new()),
             thread_id: 0,
         }
+    }
+
+    /// Set the functions compiled for `pod[gpu]` (from the checker).
+    pub fn set_gpu_fns(&mut self, fns: HashMap<u32, Arc<crate::gpu::GpuFn>>) {
+        self.gpu_fns = Arc::new(fns);
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -699,6 +708,7 @@ impl Interpreter {
             globals: self.globals.clone(),
             frames: vec![Vec::new()],
             type_names: self.type_names.clone(),
+            gpu_fns: self.gpu_fns.clone(),
             thread_id: id,
         };
         let parent = self.thread_id;
@@ -737,14 +747,31 @@ impl Interpreter {
         } else {
             None
         };
+        // A GPU pod runs the function's compiled kernels.
+        let gpu_fn = if kind == PodKind::Gpu {
+            let Value::Func(c) = &f else {
+                return Err(rt("pod[gpu] needs a function", span));
+            };
+            Some(
+                self.gpu_fns
+                    .get(&c.def.global)
+                    .cloned()
+                    .ok_or_else(|| rt("this function wasn't compiled for the GPU", span))?,
+            )
+        } else {
+            None
+        };
         let handle = std::thread::Builder::new()
             .name(format!("flock-pod-{id}"))
             .stack_size(POD_STACK_SIZE)
             .spawn(move || {
                 let start = Instant::now();
-                let r = catch_unwind(AssertUnwindSafe(|| match &request {
-                    Some(req) => run_isolated(&worker.rt, req, id),
-                    None => match worker.call_value(f, args, span) {
+                let r = catch_unwind(AssertUnwindSafe(|| match (&request, &gpu_fn) {
+                    (Some(req), _) => run_isolated(&worker.rt, req, id),
+                    (None, Some(gf)) => {
+                        crate::gpu::device::run(gf, &args).map_err(|m| FlockError::runtime(m, span))
+                    }
+                    (None, None) => match worker.call_value(f, args, span) {
                         Ok(v) => Ok(v),
                         Err(c) => Err(worker.top_level(c)),
                     },

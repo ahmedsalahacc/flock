@@ -145,7 +145,7 @@ flock run examples/phase4/crash.flk          # pod crashes, main prints fallback
 flock run examples/phase4/heavy.flk          # CPU-heavy work across 4 pods
 ```
 
-### Phase 5 — `pod[gpu]` (any GPU via WGSL)  *(~2–3 weekends)*
+### Phase 5 — `pod[gpu]` (any GPU via WGSL)  *(~2–3 weekends)*  ✅ done
 - GPU-safe subset checker: `f32`/`i32`/`u32` scalars and arrays, arithmetic, math built-ins, `map`, `reduce`; no I/O, strings, recursion or heap structs.
 - Lowering: typed AST -> **dataflow graph** of array ops (map, zip, reduce, scan, gather, built-ins) -> kernel plan -> WGSL -> `wgpu` compute pipelines (validated by `naga`).
 - **Compiler decides automatically**: graph construction, kernel boundaries (a reduce that feeds later ops forces a split), workgroup size, dispatch size, reduction strategy, temp buffer allocation.
@@ -156,6 +156,7 @@ flock run examples/phase4/heavy.flk          # CPU-heavy work across 4 pods
 - Step A: element-wise `map` (one invocation per element). Step B: `reduce` (workgroup tree reduction in `var<workgroup>` memory).
 - `flock gpus` lists available adapters (should show the RTX 3080 on Windows, the M4 on macOS).
 - Pipeline cache so the same function isn't recompiled each call.
+- *Done as: a new explicit `f32` type (literals adapt; f32 doesn't mix with float), `zip_with` for two-array kernels, GPU functions over `f32`/`[f32]` with `let`s, `map`, `zip_with`, `reduce` (+ * max min) and scalar math/`if` inside lambdas. One kernel per map/reduce (fusion is Phase 6). Scalars shared through one buffer. No GPU → error at `await` (recoverable with `else`); `FLOCK_GPU=off` simulates it. WGSL is validated by `naga` in unit tests; CI installs Mesa so GPU tests run on Linux. Deferred: `i32`/`u32`, indexing, `matmul`/`scan`/`sort` kernels, shape specialization (not needed so far: kernels don't depend on sizes).*
 
 **Done when / try it yourself**
 ```

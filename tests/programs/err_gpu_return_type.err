@@ -1,0 +1,6 @@
+error[check]: `work` must return `f32` or `[f32]` to run with pod[gpu]
+ --> tests/programs/err_gpu_return_type.flk:1:1
+  |
+1 | fn work() -> int { return 42 }
+  | ^^
+  = note: `work` runs on the GPU because of `pod[gpu]` at line 2

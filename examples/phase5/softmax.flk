@@ -1,0 +1,21 @@
+// softmax: 4 GPU kernels (max, exp, sum, divide). `flock gpu-plan` shows them.
+fn softmax(x: [f32]) -> [f32] {
+  let m = reduce(x, max)
+  let e = map(x, (v) => exp(v - m))
+  let s = reduce(e, (a, b) => a + b)
+  return map(e, (v) => v / s)
+}
+
+fn max_difference(a: [f32], b: [f32]) -> f32 {
+  return reduce(zip_with(a, b, (x, y) => abs(x - y)), max)
+}
+
+fn main() {
+  let scores: [f32] = [1, 2, 3, 4, 1, 2, 3]
+  let inline = softmax(scores)
+  let on_gpu = await pod[gpu] softmax(scores)
+  show("inline:", inline)
+  show("gpu:   ", on_gpu)
+  // GPUs round exp() slightly differently, so compare with a tolerance.
+  show("within 1e-6:", max_difference(inline, on_gpu) < 0.000001)
+}

@@ -1,0 +1,6 @@
+error[check]: pod[gpu] functions take `f32` and `[f32]` parameters; `xs` isn't one
+ --> tests/programs/err_gpu_param_type.flk:1:6
+  |
+1 | fn f(xs: [int]) -> [int] { return xs }
+  |      ^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 2

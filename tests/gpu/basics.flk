@@ -1,0 +1,43 @@
+// The same functions, inline and with pod[gpu]: results must match.
+// Values are chosen so f32 results are exact on every GPU.
+fn saxpy(a: f32, xs: [f32], ys: [f32]) -> [f32] {
+  return zip_with(xs, ys, (x, y) => a * x + y)
+}
+fn clamp_sign(xs: [f32], limit: f32) -> [f32] {
+  return map(xs, (v) => if v > limit or v < -limit { 0.0 } else { -v })
+}
+fn mean(xs: [f32]) -> f32 {
+  return reduce(xs, (a, b) => a + b) / f32(len(xs))
+}
+fn spread(xs: [f32]) -> f32 {
+  let hi = reduce(xs, max)
+  let lo = reduce(xs, (a, b) => min(a, b))
+  return hi - lo
+}
+fn product(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a * b) }
+fn math(xs: [f32]) -> [f32] {
+  return map(xs, (x) => {
+    let sq = pow(x, 2.0)
+    sqrt(sq) + abs(-x)
+  })
+}
+fn same(xs: [f32]) -> [f32] { return xs }
+fn scaled_by_len(xs: [f32]) -> [f32] { return map(xs, (x) => x * f32(len(xs))) }
+fn pipeline(xs: [f32]) -> [f32] {
+  let shifted = map(xs, (x) => x - 1.0)
+  let doubled = map(shifted, (x) => x * 2.0)
+  return zip_with(doubled, xs, (d, x) => d + x)
+}
+
+let xs: [f32] = [1, 2, 3, 4, 5, 6, 7, 8]
+let ys: [f32] = [10, 20, 30, 40, 50, 60, 70, 80]
+let gs = await pod[gpu] saxpy(f32(3), xs, ys)
+show(gs, gs == saxpy(f32(3), xs, ys))
+show(await pod[gpu] clamp_sign(xs, f32(5)))
+show(await pod[gpu] mean(xs), mean(xs))
+show(await pod[gpu] spread(xs), await pod[gpu] product(xs))
+show(await pod[gpu] math(xs) == math(xs))
+show(await pod[gpu] same(xs), await pod[gpu] scaled_by_len([0.5, 1.0]))
+let none: [f32] = []
+show(await pod[gpu] clamp_sign(none, f32(1)))
+show(type_of(pod[gpu] mean(xs)))

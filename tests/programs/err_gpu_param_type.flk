@@ -1,0 +1,2 @@
+fn f(xs: [int]) -> [int] { return xs }
+show(await pod[gpu] f([1]))

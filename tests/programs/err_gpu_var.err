@@ -1,0 +1,6 @@
+error[check]: `var` isn't supported in pod[gpu] functions yet; use `let`
+ --> tests/programs/err_gpu_var.flk:2:3
+  |
+2 |   var s = xs
+  |   ^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 6

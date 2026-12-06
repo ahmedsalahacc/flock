@@ -385,3 +385,133 @@ fn fix_orphaned_isolated_pod_stops() {
         "the isolated pod kept running after its parent was killed"
     );
 }
+
+/// Run `flock` with extra environment variables; returns (success, stdout, stderr).
+fn flock_env(args: &[&str], env: &[(&str, &str)]) -> (bool, String, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_flock"));
+    cmd.args(args).current_dir(root);
+    // Some Linux OpenGL drivers warn on stderr without this.
+    let runtime_dir = std::env::temp_dir();
+    cmd.env("XDG_RUNTIME_DIR", runtime_dir);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run flock");
+    (
+        out.status.success(),
+        normalize(&String::from_utf8_lossy(&out.stdout)),
+        normalize(&String::from_utf8_lossy(&out.stderr)),
+    )
+}
+
+fn gpu_available() -> bool {
+    let (_, stdout, _) = flock_env(&["gpus"], &[]);
+    stdout.contains("pod[gpu] uses:")
+}
+
+// Programs that really run on a GPU: tests/gpu/NAME.flk must print NAME.out.
+// Skipped (with a note) on machines where no GPU can be used.
+#[test]
+fn gpu_programs() {
+    if !gpu_available() {
+        eprintln!("note: no usable GPU here, skipping tests/gpu (see `flock gpus`)");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut names: Vec<String> = fs::read_dir(root.join("tests/gpu"))
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            if p.extension()? == "flk" {
+                Some(p.file_stem()?.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    for name in names {
+        let (ok, stdout, stderr) = flock_env(&["run", &format!("tests/gpu/{name}.flk")], &[]);
+        let expected =
+            normalize(&fs::read_to_string(root.join(format!("tests/gpu/{name}.out"))).unwrap());
+        assert!(ok, "{name} failed: {stderr}");
+        assert_eq!(stdout, expected, "{name}");
+    }
+}
+
+// With no usable GPU, `pod[gpu]` is an error at `await`, which `else` recovers from.
+#[test]
+fn gpu_unavailable_is_an_error_at_await() {
+    let dir = std::env::temp_dir().join(format!("flock-nogpu-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("nogpu.flk");
+    fs::write(
+        &file,
+        "fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }\nlet a: [f32] = [1, 2]\nshow(await pod[gpu] double(a) else [])\nshow(await pod[gpu] double(a))\n",
+    )
+    .unwrap();
+    let (ok, stdout, stderr) = flock_env(&["run", file.to_str().unwrap()], &[("FLOCK_GPU", "off")]);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!ok);
+    assert_eq!(stdout, "[]\n");
+    assert!(
+        stderr.contains("no GPU available: disabled by FLOCK_GPU=off"),
+        "stderr: {stderr}"
+    );
+    let (_, stdout, _) = flock_env(&["gpus"], &[("FLOCK_GPU", "off")]);
+    assert!(
+        stdout.contains("pod[gpu] can't run here: no GPU available"),
+        "{stdout}"
+    );
+}
+
+// Runtime errors inside a GPU pod are reported at `await`, like any pod.
+#[test]
+fn gpu_runtime_errors() {
+    if !gpu_available() {
+        eprintln!("note: no usable GPU here, skipping");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flock-gpuerr-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("gpuerr.flk");
+    fs::write(
+        &file,
+        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] top(e))\n",
+    )
+    .unwrap();
+    let (ok, stdout, stderr) = flock_env(&["run", file.to_str().unwrap()], &[]);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!ok);
+    assert_eq!(stdout, "[]\n");
+    assert!(
+        stderr.contains("`reduce` of an empty array"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("inside `pod[gpu]` #2 (`top`)"),
+        "stderr: {stderr}"
+    );
+}
+
+// `flock gpu-plan` shows how a GPU function is split into kernels (no GPU needed).
+#[test]
+fn gpu_plan_command() {
+    let (ok, stdout, _) = flock_env(&["gpu-plan", "tests/gpu/softmax.flk"], &[]);
+    assert!(ok);
+    assert!(
+        stdout
+            .contains("pod[gpu] softmax: 1 array parameter(s), 0 scalar parameter(s), 4 kernel(s)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("kernel 1: reduce max of a0 -> r0"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("kernel 4: map (a1) -> a2"), "{stdout}");
+    let (ok, stdout, _) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/softmax.flk"], &[]);
+    assert!(ok);
+    assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");
+}

@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 4)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 5)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -16,6 +16,7 @@ This describes **everything Flock supports today (Phase 4)**. Features planned f
 - [Type inference and conversions](#type-inference-and-conversions)
 - [Unused values](#unused-values)
 - [Pods: running calls on other threads and processes](#pods-running-calls-on-other-threads-and-processes)
+- [GPU pods: `pod[gpu]`](#gpu-pods-podgpu)
 - [Scoping rules](#scoping-rules)
 - [Arrays, strings and ranges](#arrays-strings-and-ranges)
 - [Built-in functions](#built-in-functions)
@@ -32,6 +33,9 @@ This describes **everything Flock supports today (Phase 4)**. Features planned f
 flock run <file.flk>      Check, then run a program
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
+flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses
+flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
+                          (add --wgsl to print the shader code)
 flock repl                Interactive session
 flock --version           Print the version
 flock help                Show help
@@ -90,6 +94,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
 | float | `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.`. No `1e9` notation yet. Shown with a decimal: `3.0`. |
+| 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
 | string | `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Immutable. |
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
@@ -396,6 +401,21 @@ Point { x: 1, y: 2 }               // fields become 1.0, 2.0
 
 Float → int is never automatic: use `int(x)`, which drops the fraction. Anything else (e.g. str ↔ int) needs `str(x)`, `int(s)` or `float(s)`.
 
+### f32: 32-bit floats
+
+`f32` is a separate, explicit type for 32-bit floats, the precision GPUs use. Code written with `f32` computes in 32 bits everywhere, inline too, so a function gives (almost) the same result on the CPU and on the GPU.
+
+```
+let x: f32 = 0.1                 // number literals become f32 where an f32 is expected
+let y = f32(2)                   // or convert explicitly
+let xs: [f32] = [1, 2.5, 3]
+show(x * 2.0, -x, sqrt(y))       // 0.2 -0.1 1.4142135 (literals next to an f32 become f32)
+show(float(x))                   // 0.10000000149011612: widening shows the f32's real value
+```
+
+- `f32` only mixes with `f32`: `x + 1.5` is fine (a literal), but adding an `f32` and a `float` *variable* is a check error asking you to convert one side with `f32(...)` or `float(...)`.
+- `abs`, `sqrt`, `exp`, `pow`, `min`, `max` keep `f32` as `f32`; `int(x)`, `float(x)` and `str(x)` convert it.
+
 ---
 
 ## Unused values
@@ -431,13 +451,13 @@ show(await f, await g)           // wait for them and get the ints
 | `f(x)` | here | none | the program stops |
 | `pod[thread] f(x)` | on a new thread, same process | ~0.1 ms | the program stops (`exit()` ends the whole process) |
 | `pod[isolated] f(x)` | in a new process | a few ms, plus copying the arguments | only the pod stops; `await` gets an error |
-| `pod[gpu] f(x)` | on the GPU | (Phase 5) | |
+| `pod[gpu] f(x)` | on the GPU | kernels are compiled once per program; data is copied to and from the GPU | `await` gets an error |
 
 - `pod[thread] callee(args)` / `pod[isolated] callee(args)` start the call and immediately return a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
 - `await future` waits until the pod has finished and gives its result. Awaiting the same future again gives the same value without waiting.
 - Futures are ordinary values: store them in arrays, pass them to functions (`fn wait_for(f: Future[int]) -> int`), await them later or inside a lambda.
 - Any call works: named functions, lambdas (`pod[thread] ((x) => x * 2)(5)`), built-ins. Pods can start their own pods.
-- `pod[gpu]` is reserved for Phase 5 and is a check error for now.
+- `pod[gpu]` runs a function on the GPU; see [GPU pods](#gpu-pods-podgpu).
 
 ### Splitting work
 
@@ -540,6 +560,74 @@ let name = await pod[thread] lookup(id) else "unknown"
 
 ---
 
+## GPU pods: `pod[gpu]`
+
+`pod[gpu] f(args)` runs a function on the GPU and returns a future, like any pod:
+
+```
+fn saxpy(a: f32, xs: [f32], ys: [f32]) -> [f32] {
+  return zip_with(xs, ys, (x, y) => a * x + y)
+}
+
+let on_gpu = await pod[gpu] saxpy(f32(2), xs, ys)
+show(on_gpu == saxpy(f32(2), xs, ys))           // true: the same function runs inline too
+```
+
+It works on **any GPU** (NVIDIA, AMD, Intel, Apple) through `wgpu`, which uses Vulkan, Metal, DirectX 12 or OpenGL, whichever the machine has. `flock gpus` shows what Flock found and which device it uses.
+
+### What a GPU function can contain
+
+A function run with `pod[gpu]` is compiled to GPU code, so it has to stay within what GPUs do well. The checker verifies this **before the program runs**. Anything else is a check error pointing at the line, with a note naming the `pod[gpu]` call:
+
+| Allowed | Not allowed (yet) |
+|---|---|
+| Parameters of type `f32` and `[f32]`; returns `f32` or `[f32]` | `int`, `float`, `bool`, `str`, structs, other array types |
+| `let` bindings and a final `return` | `var`, assignment, loops, more than one `return` |
+| `map(xs, f)`, `zip_with(xs, ys, f)` | indexing `xs[i]`, array literals, `filter`, `fold`, `push` |
+| `reduce(xs, f)` with `+`, `*`, `max` or `min`: `reduce(xs, (a, b) => a + b)`, `reduce(xs, max)` | other reductions (e.g. `a - b`) |
+| Inside a `map`/`zip_with` lambda: f32 arithmetic, comparisons, `and`/`or`/`not`, `if ... else ...`, `sqrt` `exp` `abs` `pow` `min` `max`, `let`s, the function's scalar parameters and reduction results, `f32(len(xs))` | a `map` or `reduce` inside a lambda, using a whole array inside a lambda |
+| `f32(len(xs))` for an array's length | `show` ("a GPU can't print"), calling other functions, starting pods |
+
+```
+fn softmax(x: [f32]) -> [f32] {
+  let m = reduce(x, max)                 // kernel 1: reduce
+  let e = map(x, (v) => exp(v - m))      // kernel 2: one GPU thread per element
+  let s = reduce(e, (a, b) => a + b)     // kernel 3
+  return map(e, (v) => v / s)            // kernel 4
+}
+```
+
+`flock gpu-plan file.flk` prints this split for every `pod[gpu]` function in a program (`--wgsl` adds the generated shader code). Combining kernels ("fusion") is planned for Phase 6.
+
+### Results and rounding
+
+The same function gives the same answer inline and on the GPU, **within f32 rounding**. Simple arithmetic usually matches exactly. `exp`, `sqrt` and sums of many values can differ in the last digits, because GPUs implement these functions slightly differently and add values in a tree rather than one by one. Compare with a tolerance when that matters:
+
+```
+let diff = reduce(zip_with(inline, on_gpu, (a, b) => abs(a - b)), max)
+show(diff < 0.000001)
+```
+
+Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error.
+
+### When there's no GPU
+
+If no usable GPU is found (or you set `FLOCK_GPU=off`), `await` gets an error such as `no GPU available: disabled by FLOCK_GPU=off`. As with other pods, `await pod[gpu] f(x) else fallback` recovers, for example by running `f(x)` inline instead:
+
+```
+let result = await pod[gpu] softmax(x) else softmax(x)
+```
+
+Software GPUs (Mesa's llvmpipe/lavapipe on Linux, WARP on Windows) count as GPUs: slower than real hardware, but they run the same kernels. `flock gpus` labels them "software".
+
+### Under the hood
+
+- Each `map`/`zip_with` becomes a compute kernel with one GPU thread per element (256 per workgroup). Each `reduce` becomes a tree reduction in workgroup shared memory, repeated until one value is left.
+- Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels.
+- Shaders are generated once per program and their GPU pipelines are cached, so calling the same function again only uploads data and runs the kernels.
+
+---
+
 ## Scoping rules
 
 These rules make every function **pure from the outside**, which is what makes `pod[...]` calls safe. All of them are checked before the program runs.
@@ -604,6 +692,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. |
 | `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
 | `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. |
+| `zip_with(xs, ys, f)` | iterables of `A` and `B`, `fn(A, B) -> C` → `[C]` | New array of `f(x, y)` for each pair of elements. The two must have the same length (runtime error otherwise). |
 | `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |
 | `float(x)` | int, float or str → `float` | |
@@ -613,6 +702,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |
 | `clock()` | → `float` | Seconds since the program started. |
+| `f32(x)` | number or str → `f32` | Converts to a 32-bit float. |
 | `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
 | `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code (0 to 255; anything else is a runtime error, because some systems would wrap it around to 0 = success): the whole program, or just the pod inside `pod[isolated]`. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
@@ -678,6 +768,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| `pod[gpu]`, `f32` arrays | Phase 5 |
+| GPU kernel fusion, data kept on the GPU between pods | Phase 6 |
+| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels | Not scheduled yet |
 | Native compilation (`flock build`) | Phase 8 |
 | Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |
