@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use wgpu::util::DeviceExt;
 
-use super::wgsl::{map_kernel, reduce_kernel, WORKGROUP};
-use super::{eval_scalar, GExpr, GResult, GpuFn, Step};
+use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
+use super::{eval_scalar, ArraySource, GExpr, GResult, GpuFn, Step};
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -505,19 +505,22 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
             si += 1;
         }
     }
-    // Lengths of computed arrays; the arrays a map combines must match.
-    for step in &gf.steps {
-        if let Step::Map { out, inputs, .. } = step {
-            let n = lens[inputs[0] as usize];
-            for k in &inputs[1..] {
-                if lens[*k as usize] != n {
-                    return Err(format!(
-                        "zip_with needs two arrays of the same length, got {} and {}",
-                        n, lens[*k as usize]
-                    ));
-                }
+    // Lengths of computed arrays (in order: each depends on an earlier one).
+    for (a, src) in gf.arrays.iter().enumerate() {
+        if let ArraySource::Computed { len_of } = src {
+            lens[a] = lens[*len_of as usize];
+        }
+    }
+    // The arrays a zip_with combines must match.
+    for group in &gf.same_len {
+        let n = lens[group[0] as usize];
+        for k in &group[1..] {
+            if lens[*k as usize] != n {
+                return Err(format!(
+                    "zip_with needs two arrays of the same length, got {} and {}",
+                    n, lens[*k as usize]
+                ));
             }
-            lens[*out as usize] = n;
         }
     }
     let base = (gf.n_scalar_params + gf.n_reductions) as usize;
@@ -555,9 +558,13 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
                 buffers[*out as usize] = Some(out_buf);
             }
             Step::Reduce {
-                input, op, slot, ..
+                inputs,
+                body,
+                op,
+                slot,
+                ..
             } => {
-                let mut n = lens[*input as usize];
+                let mut n = lens[inputs[0] as usize];
                 if n == 0 {
                     return Err(
                         "`reduce` of an empty array (there's no first element to start from)"
@@ -565,6 +572,9 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
                     );
                 }
                 let pipeline = gpu.pipeline(&reduce_kernel(*op));
+                // The first pass computes the fused map's body, if any.
+                let fused = (!step.is_plain_reduce())
+                    .then(|| fused_reduce_kernel(gf, *op, inputs.len(), body));
                 let out_slot = gf.n_scalar_params + slot;
                 let mut current: Option<wgpu::Buffer> = None;
                 loop {
@@ -572,16 +582,31 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
                     let is_final = groups == 1;
                     let partial = gpu.empty(if is_final { 1 } else { groups });
                     let meta = gpu.meta(n, out_slot, is_final);
-                    let input_buf = match &current {
-                        Some(b) => b,
-                        None => buffers[*input as usize].as_ref().expect("computed"),
-                    };
-                    gpu.dispatch(
-                        &mut enc,
-                        &pipeline,
-                        &[&meta, input_buf, &partial, &scalar_buf],
-                        n,
-                    );
+                    match (&current, &fused) {
+                        (None, Some((src, used))) => {
+                            let first = gpu.pipeline(src);
+                            let mut bound: Vec<&wgpu::Buffer> = vec![&meta];
+                            for k in used {
+                                bound
+                                    .push(buffers[inputs[*k] as usize].as_ref().expect("computed"));
+                            }
+                            bound.push(&partial);
+                            bound.push(&scalar_buf);
+                            gpu.dispatch(&mut enc, &first, &bound, n);
+                        }
+                        _ => {
+                            let input_buf = match &current {
+                                Some(b) => b,
+                                None => buffers[inputs[0] as usize].as_ref().expect("computed"),
+                            };
+                            gpu.dispatch(
+                                &mut enc,
+                                &pipeline,
+                                &[&meta, input_buf, &partial, &scalar_buf],
+                                n,
+                            );
+                        }
+                    }
                     temps.push(meta);
                     if is_final {
                         temps.push(partial);

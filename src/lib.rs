@@ -228,13 +228,9 @@ pub fn gpu_plan(source: &str, wgsl: bool) -> Result<String, FlockError> {
         out.push_str(&gf.describe());
         if wgsl {
             for (i, step) in gf.steps.iter().enumerate() {
-                let src = match step {
-                    gpu::Step::Map { inputs, body, .. } => {
-                        gpu::wgsl::map_kernel(&gf, inputs.len(), body).0
-                    }
-                    gpu::Step::Reduce { op, .. } => gpu::wgsl::reduce_kernel(*op),
-                };
-                out.push_str(&format!("\n// kernel {}\n{src}", i + 1));
+                for src in gpu::wgsl::step_kernels(&gf, step) {
+                    out.push_str(&format!("\n// kernel {}\n{src}", i + 1));
+                }
             }
         }
         out.push('\n');

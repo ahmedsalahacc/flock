@@ -551,19 +551,20 @@ fn gpu_runtime_errors() {
     let file = dir.join("gpuerr.flk");
     fs::write(
         &file,
-        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] top(e))\n",
+        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nfn add2(a: [f32], b: [f32]) -> [f32] { return map(zip_with(map(a, (x) => x * 2.0), b, (x, y) => x + y), (x) => x - 1.0) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] add2(one, two) else [])\nshow(await pod[gpu] top(e))\n",
     )
     .unwrap();
     let (ok, stdout, stderr) = flock_env(&["run", file.to_str().unwrap()], &[]);
     let _ = fs::remove_dir_all(&dir);
     assert!(!ok);
-    assert_eq!(stdout, "[]\n");
+    // The length check still happens when the zip_with is fused with maps.
+    assert_eq!(stdout, "[]\n[]\n");
     assert!(
         stderr.contains("`reduce` of an empty array"),
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("inside `pod[gpu]` #2 (`top`)"),
+        stderr.contains("inside `pod[gpu]` #3 (`top`)"),
         "stderr: {stderr}"
     );
 }
@@ -583,6 +584,43 @@ fn gpu_plan_command() {
         "{stdout}"
     );
     assert!(stdout.contains("kernel 4: map (a1) -> a2"), "{stdout}");
+    // Fusion: map∘map, zip_with fed by maps, and map→reduce are one kernel each;
+    // an array used twice is not fused.
+    let (ok, stdout, _) = flock_env(&["gpu-plan", "tests/gpu/fusion.flk"], &[]);
+    assert!(ok);
+    for (name, kernels) in [
+        ("chain", 1),
+        ("mixed", 1),
+        ("norm", 1),
+        ("dot_mean", 1),
+        ("twice", 3),
+        ("unused", 1),
+        ("same_input", 1),
+    ] {
+        let s = if kernels == 1 { "" } else { "s" };
+        assert!(
+            stdout.contains(&format!("pod[gpu] {name}:")) && stdout.contains(&format!("{name}: ")),
+            "{stdout}"
+        );
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("pod[gpu] {name}:")))
+            .unwrap();
+        assert!(
+            line.ends_with(&format!("{kernels} kernel(s)")),
+            "{line} ({s})"
+        );
+    }
+    assert!(
+        stdout.contains("kernel 1: map (a0) -> a3 (lines 6, 7, 8, fused into one kernel)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "kernel 1: map (a0) and reduce sum -> r0 (lines 20, 21, fused into one kernel)"
+        ),
+        "{stdout}"
+    );
     let (ok, stdout, _) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/softmax.flk"], &[]);
     assert!(ok);
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");

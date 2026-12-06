@@ -1,0 +1,59 @@
+// Fused kernels give the same results as inline. `flock gpu-plan` on this
+// file shows which steps were fused.
+
+// map then map: one kernel
+fn chain(xs: [f32]) -> [f32] {
+  let a = map(xs, (x) => x * 2.0)
+  let b = map(a, (x) => x + 1.0)
+  return map(b, (x) => x * x)
+}
+
+// zip_with fed by two maps of different arrays: one kernel
+fn mixed(xs: [f32], ys: [f32], k: f32) -> [f32] {
+  let a = map(xs, (x) => x * k)
+  let b = map(ys, (y) => y - 1.0)
+  return zip_with(a, b, (p, q) => p + q)
+}
+
+// map then reduce: one kernel (plus the reduce's later passes)
+fn norm(xs: [f32]) -> f32 {
+  let sq = map(xs, (x) => x * x)
+  return sqrt(reduce(sq, (a, b) => a + b))
+}
+
+// zip_with then reduce, and the length of an array that was fused away
+fn dot_mean(xs: [f32], ys: [f32]) -> f32 {
+  let prod = zip_with(xs, ys, (x, y) => x * y)
+  return reduce(prod, (a, b) => a + b) / f32(len(prod))
+}
+
+// used twice: not fused (it's written once and read by both)
+fn twice(xs: [f32]) -> [f32] {
+  let a = map(xs, (x) => x + 1.0)
+  let m = reduce(a, max)
+  return map(a, (x) => x / m)
+}
+
+// a map nobody uses is dropped
+fn unused(xs: [f32]) -> [f32] {
+  let ignored = map(xs, (x) => x * 100.0)
+  return map(xs, (x) => x - 0.5)
+}
+
+// the same input read twice in one fused kernel
+fn same_input(xs: [f32]) -> [f32] {
+  let a = map(xs, (x) => x * 3.0)
+  return zip_with(a, xs, (p, x) => p - x)
+}
+
+fn main() {
+  let xs: [f32] = [1, 2, 3, 4, 5]
+  let ys: [f32] = [10, 20, 30, 40, 50]
+  show(await pod[gpu] chain(xs), chain(xs))
+  show(await pod[gpu] mixed(xs, ys, 0.5), mixed(xs, ys, 0.5))
+  show(await pod[gpu] norm(xs), norm(xs))
+  show(await pod[gpu] dot_mean(xs, ys), dot_mean(xs, ys))
+  show(await pod[gpu] twice(xs), twice(xs))
+  show(await pod[gpu] unused(xs), unused(xs))
+  show(await pod[gpu] same_input(xs), same_input(xs))
+}
