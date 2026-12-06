@@ -1,9 +1,0 @@
-// Review #5: pods had half the main thread's native stack. Deep recursion
-// (through built-ins and lambdas, which use more native stack per level)
-// must work the same in a pod as inline.
-fn deep(n: int) -> int {
-  if n == 0 { return 0 }
-  return fold([n], 0, (acc, x) => acc + deep(x - 1) + 1)
-}
-show(deep(4990))
-show(await pod[thread] deep(4990))

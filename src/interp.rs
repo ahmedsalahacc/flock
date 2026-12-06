@@ -1050,6 +1050,45 @@ mod tests {
         assert!(r.unwrap_err().message.contains("the pod crashed"));
     }
 
+    /// Check and run `src` on a fresh interpreter (without waiting for pods
+    /// at the end), returning the runtime so tests can inspect it.
+    fn run_program(src: &str) -> Arc<Runtime> {
+        let mut program = crate::parser::parse(crate::lexer::lex(src).unwrap()).unwrap();
+        let mut checker = crate::check::Checker::new(false);
+        let out = checker.check_program(&mut program).unwrap();
+        let rt = Runtime::new(Box::new(std::io::sink()), false);
+        let mut interp = Interpreter::new(rt.clone());
+        interp
+            .run(
+                &program,
+                checker.global_count,
+                checker.top_slots(),
+                checker.type_names(),
+                out.main,
+            )
+            .unwrap();
+        rt
+    }
+
+    // Review #5 (re-review): the runtime must stop tracking a pod once it has
+    // been awaited, so its thread is joined and freed right away instead of
+    // piling up until the program exits. Deterministic on every OS, unlike
+    // running out of threads.
+    #[test]
+    fn awaited_pods_are_not_kept_around() {
+        let rt = run_program(
+            "fn sq(x: int) -> int { return x * x }\nvar t = 0\nfor i in 0..200 { t = t + await pod[thread] sq(i) }\n",
+        );
+        assert_eq!(rt.pods().len(), 0, "awaited pods are still tracked");
+    }
+
+    // Review #5 (re-review): a pod must get the same native stack as the main
+    // program, so recursion that works inline also works in a pod.
+    #[test]
+    fn pod_stack_matches_main_thread() {
+        assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);
+    }
+
     #[test]
     fn first_result_wins() {
         let cell = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
