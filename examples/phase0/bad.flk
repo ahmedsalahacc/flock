@@ -1,0 +1,4 @@
+// This program fails on line 3 with a clear error.
+show(1 + 1)
+show(10 / (5 - 5))
+show(99)

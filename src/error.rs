@@ -1,0 +1,91 @@
+//! Errors with source locations, rendered with a snippet and a caret.
+
+use std::fmt;
+
+/// A position in the source: 1-based line and column, plus byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+}
+
+impl Span {
+    pub fn new(line: usize, col: usize, len: usize) -> Self {
+        Span {
+            line,
+            col,
+            len: len.max(1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    Syntax,
+    Runtime,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlockError {
+    pub kind: ErrorKind,
+    pub message: String,
+    pub span: Span,
+}
+
+impl FlockError {
+    pub fn syntax(message: impl Into<String>, span: Span) -> Self {
+        FlockError {
+            kind: ErrorKind::Syntax,
+            message: message.into(),
+            span,
+        }
+    }
+    pub fn runtime(message: impl Into<String>, span: Span) -> Self {
+        FlockError {
+            kind: ErrorKind::Runtime,
+            message: message.into(),
+            span,
+        }
+    }
+
+    /// Render like:
+    /// ```text
+    /// error[runtime]: division by zero
+    ///  --> examples/bad.flk:3:9
+    ///   |
+    /// 3 | show(1 / 0)
+    ///   |        ^
+    /// ```
+    pub fn render(&self, file: &str, source: &str) -> String {
+        let kind = match self.kind {
+            ErrorKind::Syntax => "syntax",
+            ErrorKind::Runtime => "runtime",
+        };
+        let line_text = source
+            .lines()
+            .nth(self.span.line.saturating_sub(1))
+            .unwrap_or("");
+        let line_text = line_text.trim_end_matches('\r');
+        let num = self.span.line.to_string();
+        let pad = " ".repeat(num.len());
+        let caret_pad = " ".repeat(self.span.col.saturating_sub(1));
+        let carets = "^".repeat(self.span.len);
+        format!(
+            "error[{kind}]: {msg}\n{pad}--> {file}:{line}:{col}\n{pad} |\n{num} | {line_text}\n{pad} | {caret_pad}{carets}\n",
+            msg = self.message,
+            line = self.span.line,
+            col = self.span.col,
+        )
+    }
+}
+
+impl fmt::Display for FlockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} at {}:{}",
+            self.message, self.span.line, self.span.col
+        )
+    }
+}

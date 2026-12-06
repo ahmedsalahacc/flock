@@ -1,0 +1,5 @@
+error[runtime]: division by zero
+ --> tests/programs/div_by_zero.flk:2:9
+  |
+2 | show(10 / (5 - 5))
+  |         ^

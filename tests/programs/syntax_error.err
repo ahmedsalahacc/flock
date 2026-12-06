@@ -1,0 +1,5 @@
+error[syntax]: expected an expression, found `)`
+ --> tests/programs/syntax_error.flk:1:10
+  |
+1 | show(1 + )
+  |          ^

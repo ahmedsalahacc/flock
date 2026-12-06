@@ -1,0 +1,5 @@
+error[runtime]: integer overflow
+ --> tests/programs/overflow.flk:1:26
+  |
+1 | show(9223372036854775807 + 1)
+  |                          ^

@@ -1,0 +1,6 @@
+// comments are ignored
+show(1); show(2)   // two statements on one line
+
+show(1 +
+     2)             // an operator at line end continues the expression
+show(1_000_000)

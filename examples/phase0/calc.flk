@@ -1,0 +1,6 @@
+// Phase 0: arithmetic and show
+show(1 + 2 * 3)          // 7
+show((1 + 2) * 3)        // 9
+show(10 / 4)             // 2.5  (`/` always gives a float)
+show(7 % 3, -2 * 4)      // 1 -8
+show(2 * 1.5)            // 3.0  (int * float -> float)

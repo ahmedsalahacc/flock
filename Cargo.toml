@@ -1,0 +1,11 @@
+[package]
+name = "flock"
+version = "0.0.1"
+edition = "2021"
+description = "Flock: a small functional language with call-site placement (threads, isolated pods, GPU)"
+
+[[bin]]
+name = "flock"
+path = "src/main.rs"
+
+[dependencies]
