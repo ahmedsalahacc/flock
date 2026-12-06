@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
-use super::{eval_scalar, ArraySource, GExpr, GResult, GpuFn, Step};
+use super::{ArraySource, GResult, GpuFn, Step};
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -22,6 +22,7 @@ pub struct Gpu {
     /// wgpu's error scopes are shared by every thread using the device, so
     /// GPU pods take turns while they set up and submit work.
     submit: Mutex<()>,
+    uploads: Mutex<UploadCache>,
 }
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
@@ -276,6 +277,7 @@ fn init() -> Result<Gpu, String> {
                     queue,
                     pipelines: Mutex::new(HashMap::new()),
                     submit: Mutex::new(()),
+                    uploads: Mutex::new(UploadCache::default()),
                 });
             }
             Err(e) => last_error = format!("{}: {e}", describe(&infos[i])),
@@ -466,42 +468,183 @@ fn to_f32s(v: &Value) -> Result<Vec<f32>, String> {
     }
 }
 
-/// Run a compiled function on the GPU with these arguments.
-pub fn run(gf: &GpuFn, args: &[Value]) -> Result<Value, String> {
-    let gpu = gpu()?;
-    // Set up and submit the work (any GPU error becomes an error at `await`),
-    // then wait for it without holding up other GPU pods.
-    let (staging, n, scalar_result, temps) = gpu.guarded(|| submit(gpu, gf, args))?;
-    let data = gpu.wait_read(&staging, n)?;
-    drop(temps);
-    Ok(match scalar_result {
-        None => Value::array(data.into_iter().map(Value::F32).collect()),
-        Some(e) => Value::F32(eval_scalar(gf, e, &data)),
-    })
+/// A pod[gpu] argument: a value from the CPU, or the result of an earlier
+/// pod[gpu] that's still on the GPU (future chaining).
+pub enum GpuArg {
+    Value(Value),
+    Gpu(Arc<Resident>),
 }
 
-/// What `submit` leaves to finish: the buffer to read, how many values it
-/// holds, the scalar expression to finish on the CPU (for an `f32` result),
-/// and buffers that must live until the GPU is done.
-type Submitted<'a> = (wgpu::Buffer, u32, Option<&'a GExpr>, Vec<wgpu::Buffer>);
+/// A pod[gpu] result that stays on the GPU until someone needs it on the
+/// CPU: `await` reads it back; another `pod[gpu]` uses it directly.
+pub struct Resident {
+    buffer: wgpu::Buffer,
+    len: u32,
+    /// An `f32` result (one element) rather than an `[f32]`.
+    scalar: bool,
+}
 
-fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>, String> {
+impl Resident {
+    /// Copy the result to the CPU (waiting for the GPU to finish it).
+    pub fn download(&self) -> Result<Value, String> {
+        let gpu = gpu()?;
+        let staging = gpu.guarded(|| {
+            let enc = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            Ok(gpu.submit_read(&self.buffer, self.len, enc))
+        })?;
+        let data = gpu.wait_read(&staging, self.len)?;
+        if self.scalar {
+            return Ok(Value::F32(data.first().copied().unwrap_or(f32::NAN)));
+        }
+        let value = Value::array(data.into_iter().map(Value::F32).collect());
+        // Passing this array to another pod[gpu] won't upload it again.
+        if let Value::Array(items) = &value {
+            gpu.remember(items, &self.buffer, self.len);
+        }
+        Ok(value)
+    }
+}
+
+/// Arrays already on the GPU, by identity: an array passed to several
+/// pod[gpu] calls is uploaded once, and an awaited pod[gpu] result passed
+/// back in isn't uploaded at all. Arrays are values that never change, so
+/// a live array with the same address is the same array. Entries for
+/// arrays that no longer exist are dropped; the cache holds at most
+/// `CACHE_BYTES` (oldest dropped first).
+#[derive(Default)]
+pub(crate) struct UploadCache {
+    entries: Vec<CacheEntry>,
+    bytes: u64,
+}
+
+struct CacheEntry {
+    array: std::sync::Weak<Vec<Value>>,
+    buffer: wgpu::Buffer,
+    len: u32,
+}
+
+const CACHE_BYTES: u64 = 512 << 20;
+
+impl UploadCache {
+    fn find(&mut self, items: &Arc<Vec<Value>>) -> Option<(wgpu::Buffer, u32)> {
+        self.entries.retain(|e| e.array.strong_count() > 0);
+        self.bytes = self.entries.iter().map(|e| e.len as u64 * 4).sum();
+        let hit = self
+            .entries
+            .iter()
+            .find(|e| std::ptr::eq(e.array.as_ptr(), Arc::as_ptr(items)))
+            .map(|e| (e.buffer.clone(), e.len));
+        hit
+    }
+
+    fn insert(&mut self, items: &Arc<Vec<Value>>, buffer: &wgpu::Buffer, len: u32) {
+        let size = len as u64 * 4;
+        if size > CACHE_BYTES {
+            return;
+        }
+        while self.bytes + size > CACHE_BYTES && !self.entries.is_empty() {
+            let old = self.entries.remove(0);
+            self.bytes -= old.len as u64 * 4;
+        }
+        self.entries.push(CacheEntry {
+            array: Arc::downgrade(items),
+            buffer: buffer.clone(),
+            len,
+        });
+        self.bytes += size;
+    }
+}
+
+impl Gpu {
+    fn remember(&self, items: &Arc<Vec<Value>>, buffer: &wgpu::Buffer, len: u32) {
+        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.find(items).is_none() {
+            cache.insert(items, buffer, len);
+        }
+    }
+
+    /// The GPU copy of an array argument: from the cache (`true`), or
+    /// uploaded now.
+    fn upload(&self, v: &Value) -> Result<(wgpu::Buffer, u32, bool), String> {
+        let Value::Array(items) = v else {
+            return Err(format!(
+                "pod[gpu] expected an [f32], got a {}",
+                v.type_name()
+            ));
+        };
+        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((b, n)) = cache.find(items) {
+            return Ok((b, n, true));
+        }
+        let data = to_f32s(v)?;
+        let len = u32::try_from(data.len())
+            .map_err(|_| "this array is too large for the GPU".to_string())?;
+        let buffer = self.storage(&data);
+        cache.insert(items, &buffer, len);
+        Ok((buffer, len, false))
+    }
+}
+
+/// Run a compiled function on the GPU. Returns once the work is submitted:
+/// the result stays on the GPU until it's read back or used by another
+/// pod[gpu]. Work is queued in order, so a later pod[gpu] that uses this
+/// result runs after it without the CPU waiting.
+pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
+    let gpu = gpu()?;
+    // Any GPU error while setting up becomes an error at `await`.
+    gpu.guarded(|| submit(gpu, gf, args))
+}
+
+/// How a pod[gpu]'s array arguments got to the GPU (for `--trace`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    /// Copied from the CPU now.
+    pub uploaded: u32,
+    /// Already on the GPU from an earlier call (same array).
+    pub reused: u32,
+    /// Results of earlier pod[gpu]s, never copied to the CPU.
+    pub chained: u32,
+}
+
+fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
+    let mut moved = Moved::default();
     let n_arrays = gf.arrays.len();
     let mut scalars = vec![0f32; gf.n_scalars().max(1) as usize];
     let mut lens = vec![0u32; n_arrays];
     let mut buffers: Vec<Option<wgpu::Buffer>> = (0..n_arrays).map(|_| None).collect();
+    // Scalar parameters that are still on the GPU: copied in on the GPU.
+    let mut gpu_scalars: Vec<(wgpu::Buffer, usize)> = Vec::new();
 
-    // Upload parameters.
+    // Parameters.
     let (mut si, mut ai) = (0usize, 0usize);
     for (arg, is_array) in args.iter().zip(&gf.param_is_array) {
+        match (arg, *is_array) {
+            (GpuArg::Gpu(r), true) => {
+                buffers[ai] = Some(r.buffer.clone());
+                lens[ai] = r.len;
+                moved.chained += 1;
+            }
+            (GpuArg::Value(v), true) => {
+                let (b, n, reused) = gpu.upload(v)?;
+                buffers[ai] = Some(b);
+                lens[ai] = n;
+                if reused {
+                    moved.reused += 1;
+                } else {
+                    moved.uploaded += 1;
+                }
+            }
+            (GpuArg::Gpu(r), false) => {
+                gpu_scalars.push((r.buffer.clone(), si));
+                moved.chained += 1;
+            }
+            (GpuArg::Value(v), false) => scalars[si] = to_f32(v)?,
+        }
         if *is_array {
-            let data = to_f32s(arg)?;
-            lens[ai] = u32::try_from(data.len())
-                .map_err(|_| "this array is too large for the GPU".to_string())?;
-            buffers[ai] = Some(gpu.storage(&data));
             ai += 1;
         } else {
-            scalars[si] = to_f32(arg)?;
             si += 1;
         }
     }
@@ -532,6 +675,9 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    for (src, index) in &gpu_scalars {
+        enc.copy_buffer_to_buffer(src, 0, &scalar_buf, *index as u64 * 4, 4);
+    }
     let mut temps = Vec::new(); // keep intermediate buffers alive until submit
     for step in &gf.steps {
         match step {
@@ -624,19 +770,34 @@ fn submit<'a>(gpu: &Gpu, gf: &'a GpuFn, args: &[Value]) -> Result<Submitted<'a>,
         }
     }
 
-    Ok(match &gf.result {
-        GResult::Array(a) => {
-            let n = lens[*a as usize];
-            let buf = buffers[*a as usize].as_ref().expect("computed");
-            (gpu.submit_read(buf, n, enc), n, None, temps)
-        }
+    let result = match &gf.result {
+        GResult::Array(a) => Resident {
+            buffer: buffers[*a as usize].clone().expect("computed"),
+            len: lens[*a as usize],
+            scalar: false,
+        },
         GResult::Scalar(e) => {
-            let n = scalars.len() as u32;
-            temps.push(scalar_buf);
-            let buf = temps.last().expect("just pushed");
-            (gpu.submit_read(buf, n, enc), n, Some(e), temps)
+            // One GPU thread computes the result from the reductions.
+            let out = gpu.empty(1);
+            let (src, _, uses_scalars) = map_kernel(gf, 0, e);
+            let pipeline = gpu.pipeline(&src);
+            let meta = gpu.meta(1, 0, false);
+            let mut bound: Vec<&wgpu::Buffer> = vec![&meta, &out];
+            if uses_scalars {
+                bound.push(&scalar_buf);
+            }
+            gpu.dispatch(&mut enc, &pipeline, &bound, 1);
+            temps.push(meta);
+            Resident {
+                buffer: out,
+                len: 1,
+                scalar: true,
+            }
         }
-    })
+    };
+    gpu.queue.submit([enc.finish()]);
+    drop(temps);
+    Ok((result, moved))
 }
 
 #[cfg(test)]

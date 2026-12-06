@@ -203,6 +203,40 @@ impl Runtime {
 
 /// Makes sure a pod's future is always completed, even if the pod's thread
 /// panics somewhere unexpected, so `await` can never hang.
+/// A pod's future argument, once ready. For a pod[gpu], an earlier
+/// pod[gpu]'s result stays on the GPU; otherwise it's read back.
+fn wait_argument(
+    cell: &FutureCell,
+    to_gpu: bool,
+    span: Span,
+) -> Result<crate::gpu::device::GpuArg, FlockError> {
+    use crate::gpu::device::GpuArg;
+    let r = match cell.wait_ready() {
+        crate::value::Ready::Gpu(g) if to_gpu => return Ok(GpuArg::Gpu(g)),
+        crate::value::Ready::Gpu(_) => cell.wait(),
+        crate::value::Ready::Value(r) => r,
+    };
+    r.map(GpuArg::Value).map_err(|mut e| {
+        e.notes.push(format!(
+            "this happened inside `pod[{}]` #{} (`{}`, line {}), whose result this pod (line {}) was waiting for",
+            cell.kind.name(),
+            cell.id,
+            cell.what,
+            cell.span.line,
+            span.line
+        ));
+        e
+    })
+}
+
+/// An argument as a CPU value (thread and isolated pods never get GPU ones).
+fn cpu_value(a: crate::gpu::device::GpuArg) -> Value {
+    match a {
+        crate::gpu::device::GpuArg::Value(v) => v,
+        crate::gpu::device::GpuArg::Gpu(_) => unreachable!("waited for on the CPU"),
+    }
+}
+
 struct CompleteOnDrop {
     cell: Arc<FutureCell>,
     span: Span,
@@ -555,10 +589,12 @@ impl Interpreter {
                 // Arguments are evaluated here, so the pod gets a snapshot of them.
                 let f = self.eval(callee)?;
                 let mut values = Vec::with_capacity(args.len());
+                let mut waits = Vec::with_capacity(args.len());
                 for a in args {
                     values.push(self.eval(a)?);
+                    waits.push(matches!(a.kind, ExprKind::PodWait(_)));
                 }
-                self.spawn(*kind, f, values, span)
+                self.spawn(*kind, f, values, waits, span)
             }
             ExprKind::Await { future, fallback } => match self.eval(future)? {
                 Value::Future(cell) => match (self.await_future(&cell, span), fallback) {
@@ -585,6 +621,8 @@ impl Interpreter {
                 Value::Int(n) => Ok(Value::Float(n as f64)),
                 other => Ok(other),
             },
+            // The future itself: the pod waits for it (see `spawn`).
+            ExprKind::PodWait(inner) => self.eval(inner),
             ExprKind::ToF32(inner) => match self.eval(inner)? {
                 Value::Int(n) => Ok(Value::F32(n as f32)),
                 Value::Float(x) => Ok(Value::F32(x as f32)),
@@ -695,7 +733,16 @@ impl Interpreter {
     }
 
     /// Start `f(args)` on a new thread and return its future.
-    fn spawn(&mut self, kind: PodKind, f: Value, args: Vec<Value>, span: Span) -> R<Value> {
+    /// Start a pod. `waits[i]`: argument `i` is a future whose value the
+    /// function takes; the pod waits for it (the caller doesn't).
+    fn spawn(
+        &mut self,
+        kind: PodKind,
+        f: Value,
+        args: Vec<Value>,
+        waits: Vec<bool>,
+        span: Span,
+    ) -> R<Value> {
         let id = self.rt.next_pod.fetch_add(1, Ordering::Relaxed);
         let what = match &f {
             Value::Func(c) => c.def.name.clone().unwrap_or_else(|| "a lambda".to_string()),
@@ -726,12 +773,18 @@ impl Interpreter {
             span,
         };
         // An isolated pod gets everything it needs as bytes, encoded here so
-        // a value that can't be sent (a future) is reported right away.
+        // a value that can't be sent (a future) is reported right away. With
+        // future arguments, the arguments are encoded once they're ready.
         let request = if kind == PodKind::Isolated {
             let (repl, sources) = self.rt.program();
             let encode_one = |v: &Value| {
                 let mut e = crate::wire::Enc::default();
                 crate::wire::encode_value(&mut e, v).map(|_| e.buf)
+            };
+            let args = if waits.contains(&true) {
+                Vec::new()
+            } else {
+                crate::wire::encode_values(&args, false).map_err(|m| rt(m, span))?
             };
             Some(crate::wire::Request {
                 pod_id: id,
@@ -741,7 +794,7 @@ impl Interpreter {
                 globals: crate::wire::encode_values(&self.globals, true)
                     .map_err(|m| rt(m, span))?,
                 callee: encode_one(&f).map_err(|m| rt(m, span))?,
-                args: crate::wire::encode_values(&args, false).map_err(|m| rt(m, span))?,
+                args,
                 span,
             })
         } else {
@@ -766,15 +819,53 @@ impl Interpreter {
             .stack_size(POD_STACK_SIZE)
             .spawn(move || {
                 let start = Instant::now();
-                let r = catch_unwind(AssertUnwindSafe(|| match (&request, &gpu_fn) {
-                    (Some(req), _) => run_isolated(&worker.rt, req, id),
-                    (None, Some(gf)) => {
-                        crate::gpu::device::run(gf, &args).map_err(|m| FlockError::runtime(m, span))
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    // Wait for future arguments; a pod[gpu] result stays on
+                    // the GPU when it goes to another pod[gpu].
+                    let mut ready = Vec::with_capacity(args.len());
+                    for (v, wait) in args.into_iter().zip(&waits) {
+                        ready.push(match (v, wait) {
+                            (Value::Future(cell), true) => {
+                                match wait_argument(&cell, gpu_fn.is_some(), span) {
+                                    Ok(a) => a,
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                            (v, _) => crate::gpu::device::GpuArg::Value(v),
+                        });
                     }
-                    (None, None) => match worker.call_value(f, args, span) {
-                        Ok(v) => Ok(v),
-                        Err(c) => Err(worker.top_level(c)),
-                    },
+                    match (&request, &gpu_fn) {
+                        (Some(req), _) => {
+                            if waits.contains(&true) {
+                                let values: Vec<Value> = ready.into_iter().map(cpu_value).collect();
+                                let mut req = req.clone();
+                                req.args = crate::wire::encode_values(&values, false)
+                                    .map_err(|m| FlockError::runtime(m, span))?;
+                                run_isolated(&worker.rt, &req, id)
+                            } else {
+                                run_isolated(&worker.rt, req, id)
+                            }
+                        }
+                        (None, Some(gf)) => {
+                            let (r, moved) = crate::gpu::device::run(gf, &ready)
+                                .map_err(|m| FlockError::runtime(m, span))?;
+                            worker.rt.trace(|| {
+                                format!(
+                                    "pod #{id} submitted to the GPU: {} array(s) uploaded, {} already on the GPU, {} result(s) of earlier pod[gpu]s used on the GPU",
+                                    moved.uploaded, moved.reused, moved.chained
+                                )
+                            });
+                            guard.cell.complete_on_gpu(Arc::new(r));
+                            Ok(Value::Unit) // ignored: the cell has its result
+                        }
+                        (None, None) => {
+                            let values = ready.into_iter().map(cpu_value).collect();
+                            match worker.call_value(f, values, span) {
+                                Ok(v) => Ok(v),
+                                Err(c) => Err(worker.top_level(c)),
+                            }
+                        }
+                    }
                 }));
                 let r = r.unwrap_or_else(|_| {
                     Err(FlockError::runtime("internal error: the pod crashed", span))

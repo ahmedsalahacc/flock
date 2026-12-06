@@ -1,0 +1,10 @@
+// When a future argument fails, the pod that was waiting for it fails too,
+// and `await ... else` still works.
+fn boom(x: int) -> int { return [1, 2][x] }
+fn inc(x: int) -> int { return x + 1 }
+
+fn main() {
+  let bad = pod[thread] boom(5)
+  show(await pod[thread] inc(bad) else -1)
+  show(await pod[thread] inc(bad))
+}

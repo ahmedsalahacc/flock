@@ -1,0 +1,15 @@
+// An array changed after being sent to the GPU is sent again: the GPU never
+// sees a stale copy (arrays are values; changing one makes a new one).
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+
+fn main() {
+  var xs: [f32] = [1, 2, 3]
+  show(await pod[gpu] total(xs))
+  xs[0] = 100
+  show(await pod[gpu] total(xs))
+  var ys = await pod[gpu] total_and_keep(xs)
+  ys[1] = 0
+  show(await pod[gpu] total(ys), total(ys))
+}
+
+fn total_and_keep(xs: [f32]) -> [f32] { return map(xs, (x) => x) }

@@ -551,21 +551,67 @@ fn gpu_runtime_errors() {
     let file = dir.join("gpuerr.flk");
     fs::write(
         &file,
-        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nfn add2(a: [f32], b: [f32]) -> [f32] { return map(zip_with(map(a, (x) => x * 2.0), b, (x, y) => x + y), (x) => x - 1.0) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] add2(one, two) else [])\nshow(await pod[gpu] top(e))\n",
+        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nfn add2(a: [f32], b: [f32]) -> [f32] { return map(zip_with(map(a, (x) => x * 2.0), b, (x, y) => x + y), (x) => x - 1.0) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] add2(one, two) else [])\nshow(await pod[gpu] top(pod[gpu] add(one, two)) else -1)\nshow(await pod[gpu] top(e))\n",
     )
     .unwrap();
     let (ok, stdout, stderr) = flock_env(&["run", file.to_str().unwrap()], &[]);
     let _ = fs::remove_dir_all(&dir);
     assert!(!ok);
     // The length check still happens when the zip_with is fused with maps.
-    assert_eq!(stdout, "[]\n[]\n");
+    // ... and a pod[gpu] waiting for a failed one fails too.
+    assert_eq!(stdout, "[]\n[]\n-1.0\n");
     assert!(
         stderr.contains("`reduce` of an empty array"),
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("inside `pod[gpu]` #3 (`top`)"),
+        stderr.contains("inside `pod[gpu]` #5 (`top`)"),
         "stderr: {stderr}"
+    );
+}
+
+// pod[gpu] results passed to other pod[gpu] calls stay on the GPU, and an
+// array already on the GPU isn't uploaded again (see `--trace`).
+#[test]
+fn gpu_data_stays_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let (ok, _, stderr) = flock_env(&["run", "--trace", "tests/gpu/chaining.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let submitted: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("submitted to the GPU"))
+        .collect();
+    assert!(submitted.len() >= 6, "{stderr}");
+    // `xs` is uploaded once, by the first pod; every later use finds it.
+    let uploads = submitted
+        .iter()
+        .filter(|l| !l.contains(": 0 array(s) uploaded"))
+        .count();
+    assert_eq!(uploads, 1, "{stderr}");
+    assert!(submitted[0].contains("1 array(s) uploaded"), "{stderr}");
+    // `total(a)` gets `a` straight from the GPU; `shift(xs, s)` too for `s`.
+    assert!(
+        submitted[1].contains("1 result(s) of earlier pod[gpu]s used on the GPU"),
+        "{stderr}"
+    );
+    assert!(
+        submitted[2].contains("1 already on the GPU, 1 result(s)"),
+        "{stderr}"
+    );
+    // The loop's steps chain two results each (`step(w, w)`).
+    assert!(
+        submitted.iter().any(|l| l.contains("2 result(s)")),
+        "{stderr}"
+    );
+    // `total(r)`, with `r` awaited from an earlier pod[gpu], finds it on the GPU.
+    assert!(
+        submitted
+            .last()
+            .unwrap()
+            .contains("0 array(s) uploaded, 1 already on the GPU, 0 result(s)"),
+        "{stderr}"
     );
 }
 

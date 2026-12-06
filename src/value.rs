@@ -4,6 +4,7 @@
 //! and copied only when someone mutates them (copy-on-write). This is the
 //! same rule pods will use: a pod always gets a snapshot.
 
+use crate::gpu::device::Resident;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -53,8 +54,19 @@ pub struct FutureCell {
     /// The name of the function the pod runs (or "a lambda").
     pub what: String,
     result: Mutex<Option<Result<Value, FlockError>>>,
+    /// A pod[gpu] that has submitted its work: the result is on the GPU,
+    /// read back the first time someone needs it on the CPU.
+    on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
     awaited: AtomicBool,
+}
+
+/// What a future holds once its pod is done.
+pub enum Ready {
+    /// A value on the CPU (or the pod's error).
+    Value(Result<Value, FlockError>),
+    /// A pod[gpu] result that's still on the GPU.
+    Gpu(Arc<Resident>),
 }
 
 impl FutureCell {
@@ -65,6 +77,7 @@ impl FutureCell {
             span,
             what,
             result: Mutex::new(None),
+            on_gpu: Mutex::new(None),
             ready: Condvar::new(),
             awaited: AtomicBool::new(false),
         }
@@ -73,20 +86,63 @@ impl FutureCell {
     /// Called by the pod when it finishes. Only the first result counts.
     pub fn complete_if_empty(&self, r: Result<Value, FlockError>) {
         let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_none() {
+        let on_gpu = self
+            .on_gpu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if slot.is_none() && !on_gpu {
             *slot = Some(r);
         }
         self.ready.notify_all();
     }
 
-    /// Block until the pod has finished, then return (a copy of) its result.
+    /// Called by a pod[gpu] once its work is submitted.
+    pub fn complete_on_gpu(&self, r: Arc<Resident>) {
+        let slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *self.on_gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        }
+        self.ready.notify_all();
+    }
+
+    /// Block until the pod is done; a pod[gpu] result stays on the GPU.
+    pub fn wait_ready(&self) -> Ready {
+        self.awaited.store(true, Ordering::Relaxed);
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = &*slot {
+                return Ready::Value(r.clone());
+            }
+            if let Some(g) = &*self.on_gpu.lock().unwrap_or_else(|e| e.into_inner()) {
+                return Ready::Gpu(g.clone());
+            }
+            slot = self.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Block until the pod has finished, then return (a copy of) its result,
+    /// reading a pod[gpu] result back from the GPU the first time.
     pub fn wait(&self) -> Result<Value, FlockError> {
         self.awaited.store(true, Ordering::Relaxed);
         let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
-        while slot.is_none() {
+        loop {
+            if let Some(r) = &*slot {
+                return r.clone();
+            }
+            let gpu = self
+                .on_gpu
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(g) = gpu {
+                // Holding `slot`, so it's read back once even with many waiters.
+                let r = g.download().map_err(|m| FlockError::runtime(m, self.span));
+                *slot = Some(r.clone());
+                return r;
+            }
             slot = self.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
         }
-        slot.clone().expect("checked above")
     }
 
     pub fn was_awaited(&self) -> bool {

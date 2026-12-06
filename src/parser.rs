@@ -896,6 +896,7 @@ mod tests {
             ExprKind::StructLit { name, fields, .. } => format!("({name} {})", fields.len()),
             ExprKind::ToFloat(x) => format!("(float {})", sexpr(x)),
             ExprKind::ToF32(x) => format!("(f32 {})", sexpr(x)),
+            ExprKind::PodWait(x) => format!("(wait {})", sexpr(x)),
             ExprKind::TypeOf { arg, .. } => format!("(type_of {})", sexpr(arg)),
             ExprKind::Pod { kind, callee, args } => {
                 format!("(pod[{}] {} {})", kind.name(), sexpr(callee), args.len())

@@ -1,0 +1,14 @@
+// A pod[gpu] future passed to a thread or isolated pod is read back for it.
+fn scale(xs: [f32], k: f32) -> [f32] { return map(xs, (x) => x * k) }
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+fn sum_cpu(xs: [f32]) -> f32 { return fold(xs, f32(0), (acc, x) => acc + x) }
+fn half(x: f32) -> f32 { return x / 2 }
+
+fn main() {
+  let xs: [f32] = [1, 2, 3, 4]
+  let a = pod[gpu] scale(xs, 2.0)
+  show(await pod[thread] sum_cpu(a))
+  show(await pod[isolated] sum_cpu(a))
+  show(await pod[isolated] half(pod[gpu] total(a)))
+  show(await a)
+}

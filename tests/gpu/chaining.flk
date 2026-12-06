@@ -1,0 +1,34 @@
+// pod[gpu] results passed (un-awaited) to other pod[gpu] calls stay on the
+// GPU; only `await` copies a result back. Same results as inline.
+fn scale(xs: [f32], k: f32) -> [f32] { return map(xs, (x) => x * k) }
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+fn shift(xs: [f32], d: f32) -> [f32] { return map(xs, (x) => x + d) }
+fn step(w: [f32], g: [f32]) -> [f32] { return zip_with(w, g, (a, b) => a - 0.25 * b) }
+fn loss(w: [f32]) -> f32 { return reduce(map(w, (x) => x * x), (a, b) => a + b) }
+
+fn main() {
+  let xs: [f32] = [1, 2, 3, 4]
+
+  let a = pod[gpu] scale(xs, 2.0)     // xs uploaded
+  let s = pod[gpu] total(a)           // a stays on the GPU
+  let b = pod[gpu] shift(xs, s)       // xs already there; s (an f32) stays on the GPU
+  show(await b, shift(xs, total(scale(xs, 2.0))))
+
+  // A training-style loop: queue steps, check the loss every 4 steps.
+  var w = pod[gpu] scale(xs, 1.0)
+  var steps = 0
+  for i in 0..40 {
+    w = pod[gpu] step(w, w)
+    steps = steps + 1
+    if i % 4 == 3 {
+      if await pod[gpu] loss(w) < 0.5 { break }
+    }
+  }
+  var v = scale(xs, 1.0)
+  for i in 0..steps { v = step(v, v) }
+  show(steps, await w, v)
+
+  // An awaited result passed to another pod[gpu] isn't uploaded again.
+  let r = await pod[gpu] scale(xs, 3.0)
+  show(await pod[gpu] total(r), total(r))
+}

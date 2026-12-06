@@ -454,6 +454,12 @@ impl Checker {
     /// float is expected is converted automatically.
     fn check_against(&mut self, e: &mut Expr, expected: &Ty) -> CResult<()> {
         let t = self.check_expr(e, Some(expected))?;
+        self.fit(e, &t, expected)
+    }
+
+    /// Make `e`, already checked as type `t`, fit where `expected` is needed.
+    fn fit(&mut self, e: &mut Expr, t: &Ty, expected: &Ty) -> CResult<()> {
+        let t = t.clone();
         if self.tt.resolve(expected) == Ty::Float && self.tt.resolve(&t) == Ty::Int {
             wrap_to_float(e);
             return Ok(());
@@ -1125,6 +1131,7 @@ impl Checker {
                 self.check_expr(inner, None)?;
                 Ok(Ty::Float)
             }
+            ExprKind::PodWait(inner) => self.check_expr(inner, None),
             ExprKind::ToF32(inner) => {
                 self.check_expr(inner, None)?;
                 Ok(Ty::F32)
@@ -1333,7 +1340,7 @@ impl Checker {
                         return Ok(Ty::Future(Box::new(Ty::Str)));
                     }
                 }
-                let t = self.check_call(callee, args, None, span)?;
+                let t = self.check_call_in(callee, args, None, span, true)?;
                 Ok(Ty::Future(Box::new(t)))
             }
             ExprKind::Await { future, fallback } => {
@@ -1503,6 +1510,17 @@ impl Checker {
         expected: Option<&Ty>,
         span: Span,
     ) -> CResult<Ty> {
+        self.check_call_in(callee, args, expected, span, false)
+    }
+
+    fn check_call_in(
+        &mut self,
+        callee: &mut Expr,
+        args: &mut [Expr],
+        expected: Option<&Ty>,
+        span: Span,
+        pod: bool,
+    ) -> CResult<Ty> {
         if let ExprKind::Var { name, res } = &mut callee.kind {
             let (r, t, _) = self.lookup(name, callee.span)?;
             *res = r;
@@ -1510,13 +1528,22 @@ impl Checker {
                 return self.builtin_call(b, args, expected, span);
             }
             let what = format!("`{name}`");
-            return self.call_type(&t, args, span, &what);
+            return self.call_type_in(&t, args, span, &what, pod);
         }
         let t = self.check_expr(callee, None)?;
-        self.call_type(&t, args, span, "this function")
+        self.call_type_in(&t, args, span, "this function", pod)
     }
 
-    fn call_type(&mut self, t: &Ty, args: &mut [Expr], span: Span, what: &str) -> CResult<Ty> {
+    /// `pod`: the call is `pod[...] f(args)`, where an argument can also be a
+    /// future of what the function takes: the pod waits for it.
+    fn call_type_in(
+        &mut self,
+        t: &Ty,
+        args: &mut [Expr],
+        span: Span,
+        what: &str,
+        pod: bool,
+    ) -> CResult<Ty> {
         let ft = match self.tt.resolve(t) {
             Ty::Fn(ps, r) => Ty::Fn(ps, r),
             Ty::Var(_) => {
@@ -1544,7 +1571,24 @@ impl Checker {
             );
         }
         for (a, p) in args.iter_mut().zip(ps.iter()) {
-            self.check_against(a, p)?;
+            if !pod {
+                self.check_against(a, p)?;
+                continue;
+            }
+            let t = self.check_expr(a, Some(p))?;
+            match (self.tt.resolve(&t), self.tt.resolve(p)) {
+                (Ty::Future(inner), param) if !matches!(param, Ty::Future(_) | Ty::Var(_)) => {
+                    if self.tt.unify(&inner, p).is_err() {
+                        let (want, found) = (self.show(p), self.show(&Ty::Future(inner)));
+                        return err(
+                            format!("expected {want} (or a Future[{want}], which the pod waits for), found {found}"),
+                            a.span,
+                        );
+                    }
+                    wrap(a, ExprKind::PodWait);
+                }
+                _ => self.fit(a, &t, p)?,
+            }
         }
         Ok(*r)
     }
