@@ -207,9 +207,11 @@ impl Gpu {
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         let data = slice.get_mapped_range();
-        data.chunks_exact(4)
+        let (words, _) = data.as_chunks::<4>();
+        words
+            .iter()
             .take(n as usize)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .map(|c| f32::from_le_bytes(*c))
             .collect()
     }
 }
