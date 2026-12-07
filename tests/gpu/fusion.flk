@@ -46,6 +46,18 @@ fn same_input(xs: [f32]) -> [f32] {
   return zip_with(a, xs, (p, x) => p - x)
 }
 
+// eight arrays: fusing everything would read 8 arrays in one kernel, more
+// than the 8 storage buffers (inputs + output + scalars) every GPU allows
+fn wide(a: [f32], b: [f32], c: [f32], d: [f32], e: [f32], f: [f32], g: [f32], h: [f32]) -> [f32] {
+  let ab = zip_with(a, b, (x, y) => x + y)
+  let cd = zip_with(c, d, (x, y) => x + y)
+  let ef = zip_with(e, f, (x, y) => x + y)
+  let gh = zip_with(g, h, (x, y) => x + y)
+  let abcd = zip_with(ab, cd, (x, y) => x * y)
+  let efgh = zip_with(ef, gh, (x, y) => x * y)
+  return zip_with(abcd, efgh, (x, y) => x - y)
+}
+
 // GPUs may round sqrt and division differently in the last digit (Metal
 // does), so those results are compared with a tolerance.
 fn near(a: f32, b: f32) -> bool { return abs(a - b) <= 0.000001 * max(abs(b), 1) }
@@ -63,4 +75,5 @@ fn main() {
   show(all_near(await pod[gpu] twice(xs), twice(xs)))
   show(await pod[gpu] unused(xs), unused(xs))
   show(await pod[gpu] same_input(xs), same_input(xs))
+  show(await pod[gpu] wide(xs, ys, xs, ys, xs, ys, xs, xs), wide(xs, ys, xs, ys, xs, ys, xs, xs))
 }

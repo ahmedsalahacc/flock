@@ -1381,7 +1381,22 @@ impl Checker {
                         return Ok(Ty::Future(Box::new(Ty::Str)));
                     }
                 }
-                let t = self.check_call_in(callee, args, None, span, true)?;
+                let builtin = match &callee.kind {
+                    ExprKind::Var { name, .. } => {
+                        let name = name.clone();
+                        self.is_builtin_name(&name)
+                    }
+                    _ => false,
+                };
+                let t = self.check_call_in(callee, args, None, span, true).map_err(|mut e| {
+                    // Only calls of functions wait for future arguments.
+                    if builtin && e.message.contains("Future[") {
+                        e.notes.push(
+                            "a pod waits for future arguments only when it calls a function: `await` the future first, or put the call in a function (`fn f(xs: [int]) -> [int] { return map(xs, ...) }`) and run `pod[...] f(future)`".into(),
+                        );
+                    }
+                    e
+                })?;
                 Ok(Ty::Future(Box::new(t)))
             }
             ExprKind::Await { future, fallback } => {

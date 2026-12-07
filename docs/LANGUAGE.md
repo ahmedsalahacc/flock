@@ -560,7 +560,7 @@ show(await c)
 
 This lets you queue a whole chain of work and wait once, at the end. Rules:
 
-- Only `pod[...]` calls do this. A plain call still needs the value: `combine(a, b)` with futures is a type error ("did you forget `await`?").
+- Only `pod[...]` calls of functions do this. A plain call still needs the value: `combine(a, b)` with futures is a type error ("did you forget `await`?"). So does a pod that calls a built-in directly (`pod[thread] map(fut, f)`): put the call in a function, or `await` first.
 - If a future argument fails, the pod fails with that error (and a note saying which pod it was waiting for), so `await c else fallback` still works.
 - The original futures can still be awaited.
 - A function whose parameter is declared as a `Future[...]` gets the future itself.
@@ -689,7 +689,7 @@ for i in 0..1000 {
 }
 ```
 
-Only `await` copies a result back to the CPU. Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and the main program runs at most 256 pods at once (starting another waits for one to finish; pods started by pods don't wait). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
 ### Fused kernels
 
@@ -698,7 +698,7 @@ Steps that feed one another are merged into one GPU kernel, so intermediate arra
 - `map` of a `map`, or a `zip_with` fed by `map`s → one kernel;
 - `reduce` of a `map` / `zip_with` → one kernel (plus the reduction's later passes).
 
-An array used by two later steps is computed once and kept. `flock gpu-plan` shows what was fused:
+An array used by two later steps is computed once and kept. A fused kernel reads at most 6 arrays (with its output and the scalars, that's the 8 storage buffers every GPU supports); past that, steps stay separate. `flock gpu-plan` shows what was fused:
 
 ```
 pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
@@ -740,6 +740,7 @@ output                     -          same          same          same          
 - A run that fails or exits says so: in `examples/phase6/pipeline.flk`, the detector calls `exit` on some frames, which only stops an isolated pod; inline or on a thread, it ends the whole run.
 - A program that prints its own timings always "differs"; print results, not times, for a useful comparison (see `examples/phase6/softmax.flk`).
 - The gpu column is skipped when there's no GPU.
+- In the isolated column, pods started *inside* an isolated pod run as written (they're in the worker process), and their time counts as part of that pod's.
 
 ---
 

@@ -2,6 +2,7 @@
 //! OpenGL, whichever the machine has).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use wgpu::util::DeviceExt;
@@ -23,7 +24,14 @@ pub struct Gpu {
     /// GPU pods take turns while they set up and submit work.
     submit: Mutex<()>,
     uploads: Mutex<UploadCache>,
+    /// pod[gpu] submissions that may not have finished (oldest first), and
+    /// the most there have been at once.
+    queued: Mutex<std::collections::VecDeque<wgpu::SubmissionIndex>>,
+    peak_in_flight: AtomicUsize,
 }
+
+/// The most pod[gpu] submissions queued on the GPU at once.
+pub const MAX_IN_FLIGHT: usize = 16;
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
 
@@ -278,6 +286,8 @@ fn init() -> Result<Gpu, String> {
                     pipelines: Mutex::new(HashMap::new()),
                     submit: Mutex::new(()),
                     uploads: Mutex::new(UploadCache::default()),
+                    queued: Mutex::new(Default::default()),
+                    peak_in_flight: AtomicUsize::new(0),
                 });
             }
             Err(e) => last_error = format!("{}: {e}", describe(&infos[i])),
@@ -565,9 +575,10 @@ impl Gpu {
         }
     }
 
-    /// The GPU copy of an array argument: from the cache (`true`), or
-    /// uploaded now.
-    fn upload(&self, v: &Value) -> Result<(wgpu::Buffer, u32, bool), String> {
+    /// The GPU copy of an array argument: from the cache, or uploaded now.
+    /// A new upload is cached by [`Gpu::keep`] only once the whole
+    /// submission has succeeded (a failed one may leave a broken buffer).
+    fn upload(&self, v: &Value) -> Result<Upload, String> {
         let Value::Array(items) = v else {
             return Err(format!(
                 "pod[gpu] expected an [f32], got a {}",
@@ -575,16 +586,47 @@ impl Gpu {
             ));
         };
         let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((b, n)) = cache.find(items) {
-            return Ok((b, n, true));
+        if let Some((buffer, len)) = cache.find(items) {
+            return Ok(Upload {
+                buffer,
+                len,
+                new: None,
+            });
         }
+        drop(cache);
         let data = to_f32s(v)?;
         let len = u32::try_from(data.len())
             .map_err(|_| "this array is too large for the GPU".to_string())?;
         let buffer = self.storage(&data);
-        cache.insert(items, &buffer, len);
-        Ok((buffer, len, false))
+        Ok(Upload {
+            buffer,
+            len,
+            new: Some(items.clone()),
+        })
     }
+
+    /// Cache arrays uploaded by a submission that succeeded.
+    fn keep(&self, uploads: Vec<Upload>) {
+        for u in uploads {
+            if let Some(items) = &u.new {
+                self.remember(items, &u.buffer, u.len);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn is_cached(&self, v: &Value) -> bool {
+        let Value::Array(items) = v else { return false };
+        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        cache.find(items).is_some()
+    }
+}
+
+/// An array argument on the GPU; `new`: uploaded just now (not cached yet).
+struct Upload {
+    buffer: wgpu::Buffer,
+    len: u32,
+    new: Option<Arc<Vec<Value>>>,
 }
 
 /// Run a compiled function on the GPU. Returns once the work is submitted:
@@ -594,7 +636,9 @@ impl Gpu {
 pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
     let gpu = gpu()?;
     // Any GPU error while setting up becomes an error at `await`.
-    gpu.guarded(|| submit(gpu, gf, args))
+    let (resident, moved, uploads) = gpu.guarded(|| submit(gpu, gf, args))?;
+    gpu.keep(uploads);
+    Ok((resident, moved))
 }
 
 /// How a pod[gpu]'s array arguments got to the GPU (for `--trace`).
@@ -608,8 +652,11 @@ pub struct Moved {
     pub chained: u32,
 }
 
-fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
+type Submitted = (Resident, Moved, Vec<Upload>);
+
+fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     let mut moved = Moved::default();
+    let mut uploads = Vec::new();
     let n_arrays = gf.arrays.len();
     let mut scalars = vec![0f32; gf.n_scalars().max(1) as usize];
     let mut lens = vec![0u32; n_arrays];
@@ -627,9 +674,11 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), S
                 moved.chained += 1;
             }
             (GpuArg::Value(v), true) => {
-                let (b, n, reused) = gpu.upload(v)?;
-                buffers[ai] = Some(b);
-                lens[ai] = n;
+                let up = gpu.upload(v)?;
+                buffers[ai] = Some(up.buffer.clone());
+                lens[ai] = up.len;
+                let reused = up.new.is_none();
+                uploads.push(up);
                 if reused {
                     moved.reused += 1;
                 } else {
@@ -795,9 +844,24 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), S
             }
         }
     };
-    gpu.queue.submit([enc.finish()]);
+    // Results stay on the GPU and the future completes now, so a loop can
+    // queue work faster than the GPU runs it: past a limit, wait for the
+    // oldest submission to finish first. (Called under the submit lock.)
+    let mut queued = gpu.queued.lock().unwrap_or_else(|e| e.into_inner());
+    while queued.len() >= MAX_IN_FLIGHT {
+        let oldest = queued.pop_front().expect("not empty");
+        gpu.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            })
+            .map_err(|e| format!("the GPU stopped responding: {e}"))?;
+    }
+    queued.push_back(gpu.queue.submit([enc.finish()]));
+    gpu.peak_in_flight
+        .fetch_max(queued.len(), Ordering::Relaxed);
     drop(temps);
-    Ok((result, moved))
+    Ok((result, moved, uploads))
 }
 
 #[cfg(test)]
@@ -862,6 +926,45 @@ mod tests {
         assert_eq!(cards[1].name, "Microsoft Basic Render Driver");
         assert_eq!(cards[1].kind, DeviceType::Cpu);
         assert_eq!(cards[1].entries, vec![3]);
+    }
+
+    /// An array uploaded by a submission that failed with a GPU error isn't
+    /// cached (the buffer may be broken), so the next call uploads it again.
+    #[test]
+    fn failed_uploads_are_not_cached() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        let arr = Value::array(vec![Value::F32(1.0), Value::F32(2.0)]);
+        let r = gpu.guarded(|| {
+            let up = gpu.upload(&arr)?;
+            let _ = gpu.pipeline("this is not WGSL either");
+            Ok(up)
+        });
+        assert!(r.is_err());
+        assert!(!gpu.is_cached(&arr));
+        // After a submission that succeeds, it is.
+        let up = gpu.guarded(|| gpu.upload(&arr).map(|u| vec![u])).unwrap();
+        gpu.keep(up);
+        assert!(gpu.is_cached(&arr));
+    }
+
+    /// A loop that queues pod[gpu] steps without awaiting doesn't queue
+    /// more than MAX_IN_FLIGHT submissions on the GPU.
+    #[test]
+    fn queued_gpu_work_is_bounded() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        let src = "fn step(w: [f32]) -> [f32] { return map(w, (x) => x * 0.5 + 1.0) }\nvar w = pod[gpu] step(map(0..1000, (i) => f32(i)))\nfor i in 0..100 { w = pod[gpu] step(w) }\nshow(len(await w))\n";
+        crate::run_source(src, Box::new(std::io::sink()), false).unwrap();
+        let peak = gpu.peak_in_flight.load(Ordering::Relaxed);
+        assert!(
+            peak <= MAX_IN_FLIGHT,
+            "{peak} submissions were queued at once"
+        );
     }
 
     /// GPU errors (here: invalid shader code) become errors, not panics.

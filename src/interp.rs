@@ -48,6 +48,29 @@ pub struct Runtime {
     defs: Mutex<Arc<Defs>>,
     /// `flock bench`: run every pod call one way, and time it.
     bench: OnceLock<Bench>,
+    /// Pods whose thread is running (or waiting for its arguments), and
+    /// the most there have been at once.
+    live: Mutex<usize>,
+    live_changed: std::sync::Condvar,
+    peak_live: AtomicU64,
+}
+
+/// The most pods the main program keeps running at once: starting another
+/// waits for one to finish. A loop like `w = pod[gpu] step(w)` can queue
+/// work much faster than it runs; this keeps it from using up threads and
+/// memory. Pods started by pods don't wait (a pod waiting for a slot that
+/// its own children hold would never finish).
+pub const MAX_LIVE_PODS: usize = 256;
+
+/// Counts a pod as live until its thread ends.
+struct LivePod(Arc<Runtime>);
+
+impl Drop for LivePod {
+    fn drop(&mut self) {
+        let mut live = self.0.live.lock().unwrap_or_else(|e| e.into_inner());
+        *live -= 1;
+        self.0.live_changed.notify_all();
+    }
 }
 
 /// How `flock bench` runs every `pod[...]` call.
@@ -107,7 +130,30 @@ impl Runtime {
             program: Mutex::new((false, Vec::new())),
             defs: Mutex::new(Arc::new(Defs::default())),
             bench: OnceLock::new(),
+            live: Mutex::new(0),
+            live_changed: std::sync::Condvar::new(),
+            peak_live: AtomicU64::new(0),
         })
+    }
+
+    /// A slot for a new pod; the main program waits while
+    /// [`MAX_LIVE_PODS`] are running.
+    fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        while from_main && *live >= MAX_LIVE_PODS {
+            live = self
+                .live_changed
+                .wait(live)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        *live += 1;
+        self.peak_live.fetch_max(*live as u64, Ordering::Relaxed);
+        LivePod(self.clone())
+    }
+
+    /// The most pods that were running at once.
+    pub fn peak_live_pods(&self) -> u64 {
+        self.peak_live.load(Ordering::Relaxed)
     }
 
     /// Turn on `flock bench` mode (before running anything).
@@ -259,8 +305,6 @@ impl Runtime {
     }
 }
 
-/// Makes sure a pod's future is always completed, even if the pod's thread
-/// panics somewhere unexpected, so `await` can never hang.
 /// A pod's future argument, once ready. For a pod[gpu], an earlier
 /// pod[gpu]'s result stays on the GPU; otherwise it's read back.
 fn wait_argument(
@@ -295,6 +339,8 @@ fn cpu_value(a: crate::gpu::device::GpuArg) -> Value {
     }
 }
 
+/// Makes sure a pod's future is always completed, even if the pod's thread
+/// panics somewhere unexpected, so `await` can never hang.
 struct CompleteOnDrop {
     cell: Arc<FutureCell>,
     span: Span,
@@ -817,8 +863,10 @@ impl Interpreter {
                     return self.run_inline(cell, f, args, &waits, span);
                 }
                 BenchMode::Pod(PodKind::Gpu) => match &f {
+                    // Only named functions: a lambda's `global` is 0, the
+                    // first named function's slot.
                     Value::Func(c)
-                        if self.gpu_fns.contains_key(&c.def.global) && c.captured.is_empty() =>
+                        if c.def.name.is_some() && self.gpu_fns.contains_key(&c.def.global) =>
                     {
                         kind = PodKind::Gpu
                     }
@@ -913,11 +961,15 @@ impl Interpreter {
             None
         };
         let what_for_bench = what.clone();
+        let live = self.rt.start_pod(self.thread_id == 0);
         let handle = std::thread::Builder::new()
             .name(format!("flock-pod-{id}"))
             .stack_size(POD_STACK_SIZE)
             .spawn(move || {
+                let _live = live;
                 let start = Instant::now();
+                // `flock bench` times the pod from when its arguments are ready.
+                let mut running_since = start;
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     // Wait for future arguments; a pod[gpu] result stays on
                     // the GPU when it goes to another pod[gpu].
@@ -933,6 +985,7 @@ impl Interpreter {
                             (v, _) => crate::gpu::device::GpuArg::Value(v),
                         });
                     }
+                    running_since = Instant::now();
                     match (&request, &gpu_fn) {
                         (Some(req), _) => {
                             if waits.contains(&true) {
@@ -970,7 +1023,7 @@ impl Interpreter {
                     Err(FlockError::runtime("internal error: the pod crashed", span))
                 });
                 if let Some(b) = worker.rt.bench() {
-                    b.record(&what_for_bench, 1, start.elapsed());
+                    b.record(&what_for_bench, 1, running_since.elapsed());
                 }
                 worker.rt.trace(|| {
                     let how = if r.is_ok() { "finished" } else { "failed" };
@@ -1030,13 +1083,18 @@ impl Interpreter {
 
     fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
         let start = Instant::now();
-        let r = cell.wait();
-        // `flock bench`: time spent waiting for a GPU result is GPU time.
-        if cell.kind == PodKind::Gpu {
-            if let Some(b) = self.rt.bench() {
-                b.record(&cell.what, 0, start.elapsed());
+        // `flock bench`: once a pod[gpu] has submitted its work (its own
+        // thread times that), waiting for the GPU and reading back is GPU time.
+        let r = match self.rt.bench() {
+            Some(b) if cell.kind == PodKind::Gpu => {
+                let _ = cell.wait_ready();
+                let gpu_wait = Instant::now();
+                let r = cell.wait();
+                b.record(&cell.what, 0, gpu_wait.elapsed());
+                r
             }
-        }
+            _ => cell.wait(),
+        };
         self.rt.forget(cell.id);
         let me = self.thread_id;
         self.rt.trace(|| {
@@ -1641,6 +1699,20 @@ mod tests {
 
     // Review #5 (re-review): a pod must get the same native stack as the main
     // program, so recursion that works inline also works in a pod.
+    // Review of PR #10: a loop that queues pods much faster than they run
+    // (each waits for a slow one) must not start them all at once.
+    #[test]
+    fn main_program_waits_for_a_pod_slot() {
+        let rt = run_program(
+            "fn slow() -> int {\n  var s = 0\n  for i in 0..200_000 { s = s + 1 }\n  return s\n}\nfn inc(x: int) -> int { return x + 1 }\nlet first = pod[thread] slow()\nlet rest = map(0..600, (i) => pod[thread] inc(first))\nshow(fold(rest, 0, (acc, f) => acc + await f))\n",
+        );
+        let peak = rt.peak_live_pods();
+        assert!(
+            peak as usize <= MAX_LIVE_PODS,
+            "{peak} pods were running at once"
+        );
+    }
+
     #[test]
     fn pod_stack_matches_main_thread() {
         assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);

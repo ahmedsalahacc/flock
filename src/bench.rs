@@ -257,7 +257,8 @@ pub fn report(file: &str, runs: &[(&str, Result<Run, String>)]) -> String {
     }
     text.push_str(
         "\nEach column runs the whole program once (in its own process), with every pod[...] call made that way.\n\
-         A function's time is the time spent running its calls (for the GPU: submitting the work, plus waiting for results at `await`).\n",
+         A function's time is the time spent running its calls (for the GPU: submitting the work, plus waiting for results at `await`).\n\
+         In the isolated column, pods started inside an isolated pod run as written and count as part of that pod's time.\n",
     );
     let mut seen = std::collections::HashSet::new();
     notes.retain(|n| seen.insert(n.clone()));
@@ -337,6 +338,11 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("* isolated: no luck"), "{text}");
+        // Pods inside isolated pods run in the worker process, as written.
+        assert!(
+            text.contains("pods started inside an isolated pod run as written"),
+            "{text}"
+        );
         assert!(
             text.contains("* thread: printed something different from `as written`: line 2 is `3` instead of `2`"),
             "{text}"

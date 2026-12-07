@@ -1,0 +1,46 @@
+// A long chain of fused maps whose lambdas read their argument twice. Fusion
+// used to copy the whole earlier chain into each read, doubling the kernel
+// at every step (2^30 nodes here), so checking never finished.
+fn chain(xs: [f32]) -> [f32] {
+  let a0 = map(xs, (x) => x + 1.0)
+  let a1 = map(a0, (x) => x * 0.5 + x * 0.25)
+  let a2 = map(a1, (x) => x * 0.5 + x * 0.25)
+  let a3 = map(a2, (x) => x * 0.5 + x * 0.25)
+  let a4 = map(a3, (x) => x * 0.5 + x * 0.25)
+  let a5 = map(a4, (x) => x * 0.5 + x * 0.25)
+  let a6 = map(a5, (x) => x * 0.5 + x * 0.25)
+  let a7 = map(a6, (x) => x * 0.5 + x * 0.25)
+  let a8 = map(a7, (x) => x * 0.5 + x * 0.25)
+  let a9 = map(a8, (x) => x * 0.5 + x * 0.25)
+  let a10 = map(a9, (x) => x * 0.5 + x * 0.25)
+  let a11 = map(a10, (x) => x * 0.5 + x * 0.25)
+  let a12 = map(a11, (x) => x * 0.5 + x * 0.25)
+  let a13 = map(a12, (x) => x * 0.5 + x * 0.25)
+  let a14 = map(a13, (x) => x * 0.5 + x * 0.25)
+  let a15 = map(a14, (x) => x * 0.5 + x * 0.25)
+  let a16 = map(a15, (x) => x * 0.5 + x * 0.25)
+  let a17 = map(a16, (x) => x * 0.5 + x * 0.25)
+  let a18 = map(a17, (x) => x * 0.5 + x * 0.25)
+  let a19 = map(a18, (x) => x * 0.5 + x * 0.25)
+  let a20 = map(a19, (x) => x * 0.5 + x * 0.25)
+  let a21 = map(a20, (x) => x * 0.5 + x * 0.25)
+  let a22 = map(a21, (x) => x * 0.5 + x * 0.25)
+  let a23 = map(a22, (x) => x * 0.5 + x * 0.25)
+  let a24 = map(a23, (x) => x * 0.5 + x * 0.25)
+  let a25 = map(a24, (x) => x * 0.5 + x * 0.25)
+  let a26 = map(a25, (x) => x * 0.5 + x * 0.25)
+  let a27 = map(a26, (x) => x * 0.5 + x * 0.25)
+  let a28 = map(a27, (x) => x * 0.5 + x * 0.25)
+  let a29 = map(a28, (x) => x * 0.5 + x * 0.25)
+  let a30 = map(a29, (x) => x * 0.5 + x * 0.25)
+  return a30
+}
+
+fn near(a: f32, b: f32) -> bool { return abs(a - b) <= 0.00001 * max(abs(b), 0.001) }
+
+fn main() {
+  let xs: [f32] = [1, 2, 4, 8]
+  let inline = chain(xs)
+  let gpu = await pod[gpu] chain(xs) else inline     // inline when there's no GPU
+  show(fold(zip_with(gpu, inline, near), true, (acc, ok) => acc and ok))
+}

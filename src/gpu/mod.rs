@@ -34,6 +34,12 @@ pub enum GExpr {
     Len(u32),
     /// Inside a map: the current element of input `n`.
     Elem(u32),
+    /// A value bound earlier in the same kernel (see `Let`).
+    Local(u32),
+    /// Only at the top of a step's body: compute `lets` in order (each can
+    /// use the ones before it as `Local(i)`), then the value. Fusion binds a
+    /// merged map's result here, so a value used twice is computed once.
+    Let(Vec<GExpr>, Box<GExpr>),
     Neg(Box<GExpr>),
     Not(Box<GExpr>),
     Bin(BinOp, Box<GExpr>, Box<GExpr>),
@@ -65,19 +71,40 @@ impl GExpr {
         found
     }
 
-    /// This expression with every `Elem(k)` replaced by `f(k)`.
-    pub fn subst(&self, f: &dyn Fn(u32) -> GExpr) -> GExpr {
-        let b = |e: &GExpr| Box::new(e.subst(f));
+    /// This expression with every `Elem` and `Local` leaf replaced by what
+    /// `f` returns for it (`None`: keep it).
+    pub fn rewrite(&self, f: &dyn Fn(&GExpr) -> Option<GExpr>) -> GExpr {
+        if let Some(e) = f(self) {
+            return e;
+        }
+        let b = |e: &GExpr| Box::new(e.rewrite(f));
         match self {
-            GExpr::Elem(k) => f(*k),
             GExpr::Neg(a) => GExpr::Neg(b(a)),
             GExpr::Not(a) => GExpr::Not(b(a)),
             GExpr::Bin(op, x, y) => GExpr::Bin(*op, b(x), b(y)),
             GExpr::Logic(op, x, y) => GExpr::Logic(*op, b(x), b(y)),
-            GExpr::Call(name, args) => GExpr::Call(name, args.iter().map(|a| a.subst(f)).collect()),
+            GExpr::Call(name, args) => {
+                GExpr::Call(name, args.iter().map(|a| a.rewrite(f)).collect())
+            }
             GExpr::Select(c, x, y) => GExpr::Select(b(c), b(x), b(y)),
+            GExpr::Let(lets, v) => GExpr::Let(lets.iter().map(|l| l.rewrite(f)).collect(), b(v)),
             other => other.clone(),
         }
+    }
+
+    /// The `Let` bindings and the value of a step's body.
+    pub fn split_lets(&self) -> (&[GExpr], &GExpr) {
+        match self {
+            GExpr::Let(lets, v) => (lets, v),
+            e => (&[], e),
+        }
+    }
+
+    /// How many nodes this expression has (fusion keeps it linear).
+    pub fn size(&self) -> usize {
+        let mut n = 0;
+        self.walk(&mut |_| n += 1);
+        n
     }
 
     fn walk(&self, f: &mut dyn FnMut(&GExpr)) {
@@ -93,6 +120,10 @@ impl GExpr {
                 c.walk(f);
                 a.walk(f);
                 b.walk(f);
+            }
+            GExpr::Let(lets, v) => {
+                lets.iter().for_each(|l| l.walk(f));
+                v.walk(f);
             }
             _ => {}
         }
@@ -402,65 +433,109 @@ pub fn fuse(gf: &mut GpuFn) {
             GResult::Array(a) => Some(a),
             GResult::Scalar(_) => None,
         };
-        let single = gf.steps.iter().position(|st| match st {
-            Step::Map { out, .. } => uses[*out as usize] <= 1 && result != Some(*out),
-            _ => false,
-        });
-        let Some(i) = single else { break };
-        let Step::Map {
-            out: a,
-            inputs: p_inputs,
-            body: p_body,
-            lines: p_lines,
-        } = gf.steps.remove(i)
-        else {
-            unreachable!()
-        };
-        if uses[a as usize] == 0 {
-            continue; // unused: just drop it
-        }
-        let j = gf.steps[i..]
-            .iter()
-            .position(|st| st.inputs().contains(&a))
-            .map(|k| k + i)
-            .expect("the step that uses it");
-        let consumer = &mut gf.steps[j];
-        let (c_inputs, c_body, c_lines) = match consumer {
-            Step::Map {
-                inputs,
-                body,
-                lines,
-                ..
+        let mut changed = false;
+        for i in 0..gf.steps.len() {
+            let Step::Map { out: a, .. } = &gf.steps[i] else {
+                continue;
+            };
+            let a = *a;
+            if result == Some(a) || uses[a as usize] > 1 {
+                continue;
             }
-            | Step::Reduce {
-                inputs,
-                body,
-                lines,
-                ..
-            } => (inputs, body, lines),
-        };
-        let mut merged: Vec<u32> = c_inputs.iter().copied().filter(|x| *x != a).collect();
-        for x in &p_inputs {
-            if !merged.contains(x) {
-                merged.push(*x);
+            if uses[a as usize] == 0 {
+                gf.steps.remove(i); // nobody uses it: drop it
+                changed = true;
+                break;
+            }
+            let j = gf.steps[i + 1..]
+                .iter()
+                .position(|st| st.inputs().contains(&a))
+                .map(|k| k + i + 1)
+                .expect("the step that uses it");
+            if merge_into(&mut gf.steps, i, j, a) {
+                changed = true;
+                break;
             }
         }
-        let index = |x: u32| GExpr::Elem(merged.iter().position(|m| *m == x).unwrap() as u32);
-        let produced = p_body.subst(&|q| index(p_inputs[q as usize]));
-        let old_inputs = c_inputs.clone();
-        *c_body = c_body.subst(&|k| {
-            let x = old_inputs[k as usize];
-            if x == a {
-                produced.clone()
-            } else {
-                index(x)
-            }
-        });
-        *c_inputs = merged;
-        c_lines.extend(p_lines);
-        c_lines.sort_unstable();
-        c_lines.dedup();
+        if !changed {
+            break;
+        }
     }
+}
+
+/// The most arrays one fused kernel reads. With its output and the scalars
+/// that's 8 storage buffers, the least every GPU supports per kernel.
+pub const MAX_FUSED_INPUTS: usize = 6;
+
+/// Compute map step `i` (which makes array `a`) inside step `j`, its only
+/// user. Returns false (and changes nothing) when the fused kernel would
+/// read too many arrays.
+fn merge_into(steps: &mut Vec<Step>, i: usize, j: usize, a: u32) -> bool {
+    let Step::Map {
+        inputs: p_inputs,
+        body: p_body,
+        lines: p_lines,
+        ..
+    } = &steps[i]
+    else {
+        return false;
+    };
+    let (c_inputs, c_body) = match &steps[j] {
+        Step::Map { inputs, body, .. } | Step::Reduce { inputs, body, .. } => (inputs, body),
+    };
+    let mut merged: Vec<u32> = c_inputs.iter().copied().filter(|x| *x != a).collect();
+    for x in p_inputs {
+        if !merged.contains(x) {
+            merged.push(*x);
+        }
+    }
+    if merged.len() > MAX_FUSED_INPUTS {
+        return false;
+    }
+    let index = |x: u32| GExpr::Elem(merged.iter().position(|m| *m == x).unwrap() as u32);
+    // The producer's lets come first, then its value as one more let; the
+    // consumer reads that let wherever it read the producer's array, so the
+    // body grows by the producer's size once, however often it's read.
+    let (p_lets, p_value) = p_body.split_lets();
+    let (c_lets, c_value) = c_body.split_lets();
+    let shift = p_lets.len() as u32 + 1;
+    let from_p = |e: &GExpr| match e {
+        GExpr::Elem(q) => Some(index(p_inputs[*q as usize])),
+        _ => None,
+    };
+    let from_c = |e: &GExpr| match e {
+        GExpr::Elem(k) if c_inputs[*k as usize] == a => Some(GExpr::Local(shift - 1)),
+        GExpr::Elem(k) => Some(index(c_inputs[*k as usize])),
+        GExpr::Local(l) => Some(GExpr::Local(l + shift)),
+        _ => None,
+    };
+    let mut lets: Vec<GExpr> = p_lets.iter().map(|l| l.rewrite(&from_p)).collect();
+    lets.push(p_value.rewrite(&from_p));
+    lets.extend(c_lets.iter().map(|l| l.rewrite(&from_c)));
+    let body = GExpr::Let(lets, Box::new(c_value.rewrite(&from_c)));
+    let p_lines = p_lines.clone();
+    match &mut steps[j] {
+        Step::Map {
+            inputs,
+            body: b,
+            lines,
+            ..
+        }
+        | Step::Reduce {
+            inputs,
+            body: b,
+            lines,
+            ..
+        } => {
+            *inputs = merged;
+            *b = body;
+            lines.extend(p_lines);
+            lines.sort_unstable();
+            lines.dedup();
+        }
+    }
+    steps.remove(i);
+    true
 }
 
 impl Compiler {
@@ -806,64 +881,5 @@ fn reduction_op(f: &Expr) -> Option<RedOp> {
             }
         }
         _ => None,
-    }
-}
-
-/// Evaluate a scalar result on the CPU, from the scalars buffer.
-pub fn eval_scalar(gf: &GpuFn, e: &GExpr, scalars: &[f32]) -> f32 {
-    let b = |v: bool| if v { 1.0 } else { 0.0 };
-    match e {
-        GExpr::Const(x) => *x,
-        GExpr::Bool(v) => b(*v),
-        GExpr::Param(_) | GExpr::Reduced(_) | GExpr::Len(_) => {
-            scalars[gf.scalar_index(e).expect("scalar") as usize]
-        }
-        GExpr::Elem(_) => f32::NAN,
-        GExpr::Neg(x) => -eval_scalar(gf, x, scalars),
-        GExpr::Not(x) => b(eval_scalar(gf, x, scalars) == 0.0),
-        GExpr::Bin(op, x, y) => {
-            let (x, y) = (eval_scalar(gf, x, scalars), eval_scalar(gf, y, scalars));
-            match op {
-                BinOp::Add => x + y,
-                BinOp::Sub => x - y,
-                BinOp::Mul => x * y,
-                BinOp::Div => x / y,
-                BinOp::Rem => x % y,
-                BinOp::Eq => b(x == y),
-                BinOp::NotEq => b(x != y),
-                BinOp::Lt => b(x < y),
-                BinOp::Le => b(x <= y),
-                BinOp::Gt => b(x > y),
-                BinOp::Ge => b(x >= y),
-            }
-        }
-        GExpr::Logic(op, x, y) => {
-            let (x, y) = (
-                eval_scalar(gf, x, scalars) != 0.0,
-                eval_scalar(gf, y, scalars) != 0.0,
-            );
-            b(match op {
-                LogicOp::And => x && y,
-                LogicOp::Or => x || y,
-            })
-        }
-        GExpr::Call(name, args) => {
-            let a: Vec<f32> = args.iter().map(|x| eval_scalar(gf, x, scalars)).collect();
-            match *name {
-                "sqrt" => a[0].sqrt(),
-                "exp" => a[0].exp(),
-                "abs" => a[0].abs(),
-                "pow" => a[0].powf(a[1]),
-                "min" => a[0].min(a[1]),
-                _ => a[0].max(a[1]),
-            }
-        }
-        GExpr::Select(c, t, o) => {
-            if eval_scalar(gf, c, scalars) != 0.0 {
-                eval_scalar(gf, t, scalars)
-            } else {
-                eval_scalar(gf, o, scalars)
-            }
-        }
     }
 }

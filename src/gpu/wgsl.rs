@@ -23,6 +23,9 @@ fn expr(gf: &GpuFn, e: &GExpr) -> String {
             format!("fk_scalars[{}u]", gf.scalar_index(e).expect("scalar"))
         }
         GExpr::Elem(k) => format!("e{k}"),
+        GExpr::Local(l) => format!("t{l}"),
+        // Only at the top of a body, where the kernel binds the lets.
+        GExpr::Let(_, v) => expr(gf, v),
         GExpr::Neg(x) => format!("(-{})", expr(gf, x)),
         GExpr::Not(x) => format!("(!{})", expr(gf, x)),
         GExpr::Bin(op, a, b) => format!("({} {} {})", expr(gf, a), op.symbol(), expr(gf, b)),
@@ -89,7 +92,11 @@ pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usi
     for k in &used {
         s.push_str(&format!("  let e{k} = fk_in{k}[i];\n"));
     }
-    s.push_str(&format!("  fk_out[i] = {};\n}}\n", expr(gf, body)));
+    let (lets, value) = body.split_lets();
+    for (l, e) in lets.iter().enumerate() {
+        s.push_str(&format!("  let t{l} = {};\n", expr(gf, e)));
+    }
+    s.push_str(&format!("  fk_out[i] = {};\n}}\n", expr(gf, value)));
     (s, used, uses_scalars)
 }
 
@@ -156,7 +163,11 @@ pub fn fused_reduce_kernel(
     for k in &used {
         load.push_str(&format!("let e{k} = fk_in{k}[i]; "));
     }
-    load.push_str(&format!("v = {};", expr(gf, body)));
+    let (lets, value) = body.split_lets();
+    for (l, e) in lets.iter().enumerate() {
+        load.push_str(&format!("let t{l} = {}; ", expr(gf, e)));
+    }
+    load.push_str(&format!("v = {};", expr(gf, value)));
     s.push_str(&reduce_main(op, &load));
     (s, used)
 }

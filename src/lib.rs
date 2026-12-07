@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Flock: a small functional language with call-site placement.
 //!
 //! Pipeline: source → [`lexer`] → [`parser`] → [`check`] (types, scoping,

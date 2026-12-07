@@ -643,6 +643,21 @@ fn bench_command() {
             "{stdout}"
         );
     }
+    // A lambda run in a pod isn't mistaken for the first named function.
+    if gpu_available() {
+        let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/lambda.flk"], &[]);
+        assert!(ok, "{stderr}");
+        let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["output", "-", "same", "same", "same", "same"],
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("* gpu: `a lambda` ran as written"),
+            "{stdout}"
+        );
+    }
     // Without a GPU, that column is skipped and the others still run.
     let (ok, stdout, _) = flock_env(&["bench", "tests/bench/small.flk"], &[("FLOCK_GPU", "off")]);
     assert!(ok);
@@ -701,6 +716,32 @@ fn examples_check() {
     }
 }
 
+/// The "as written" time of `name` in a `flock bench` report, in ms.
+fn bench_ms(report: &str, name: &str) -> f64 {
+    let row = report
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(name))
+        .unwrap_or_else(|| panic!("no row for {name}:\n{report}"));
+    row.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+// `flock bench` times a pod from when its future arguments are ready, and
+// doesn't count a pod[gpu]'s submission twice.
+#[test]
+fn bench_doesnt_count_waiting_for_arguments() {
+    let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/waiting.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let (slow, inc) = (bench_ms(&stdout, "slow"), bench_ms(&stdout, "inc"));
+    assert!(inc < slow / 4.0, "inc {inc} ms, slow {slow} ms:\n{stdout}");
+    if gpu_available() {
+        let (make, total) = (bench_ms(&stdout, "make"), bench_ms(&stdout, "total"));
+        assert!(
+            total < make / 2.0,
+            "total {total} ms, make {make} ms:\n{stdout}"
+        );
+    }
+}
+
 // `flock gpu-plan` shows how a GPU function is split into kernels (no GPU needed).
 #[test]
 fn gpu_plan_command() {
@@ -728,6 +769,7 @@ fn gpu_plan_command() {
         ("twice", 3),
         ("unused", 1),
         ("same_input", 1),
+        ("wide", 2),
     ] {
         let s = if kernels == 1 { "" } else { "s" };
         assert!(
@@ -753,6 +795,20 @@ fn gpu_plan_command() {
         ),
         "{stdout}"
     );
+    // No fused kernel reads more than 6 arrays (+ output + scalars = 8).
+    for line in stdout
+        .lines()
+        .filter(|l| l.contains("kernel ") && l.contains("map ("))
+    {
+        let inputs = line
+            .split("map (")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        assert!(inputs.split(", ").count() <= 6, "{line}");
+    }
     let (ok, stdout, _) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/softmax.flk"], &[]);
     assert!(ok);
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");
