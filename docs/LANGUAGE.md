@@ -575,7 +575,7 @@ This lets you queue a whole chain of work and wait once, at the end. Rules:
 
 ### Under the hood
 
-**Thread pods:** each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient, and a thread pool is planned. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient (the main program runs at most 256 pods at once), and a thread pool is planned for Phase 8. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
 **Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call and its arguments as bytes on its stdin, and reads output lines and the result back from its stdout. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
@@ -884,7 +884,10 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 9 |
-| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels | Not scheduled yet |
-| Native compilation (`flock build`) | Phase 10 |
-| Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |
+| Generic functions and structs, enums with `match`, `Option`/`Result`, tuples, maps and sets, modules / imports, string interpolation, `1e9` notation | Phase 7 |
+| A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
+| A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
+| Games: window, input, 2D drawing, sound | Phase 9 |
+| Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |
+| Native compilation (`flock build`) | Phase 11 |
+| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, methods on structs, block comments, negative indexes | Not scheduled yet |
