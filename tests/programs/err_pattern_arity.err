@@ -1,0 +1,5 @@
+error[check]: `Circle` holds 1 value, but this pattern has 2
+ --> tests/programs/err_pattern_arity.flk:4:20
+  |
+4 |   return match s { Circle(a, b) => 1, _ => 2 }
+  |                    ^^^^^^

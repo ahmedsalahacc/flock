@@ -1,0 +1,51 @@
+// Enums and `match`: a floor-plan paint estimate.
+//
+// An enum lists the kinds of value something can be. Each kind (a
+// "variant") can hold data: here each room shape holds its measurements.
+
+enum Room {
+  Rect { width: float, length: float },
+  Circle(float),                                   // one value: the radius
+  LShape { width: float, length: float, cutout: float },
+  Hallway { length: float },                       // hallways are 1.2 m wide
+}
+
+fn floor_area(room: Room) -> float {
+  // `match` picks the arm for the room's variant and unpacks its data.
+  return match room {
+    Rect { width, length } => width * length,
+    Circle(r) => 3.14159 * r * r,                  // r = the value inside Circle(...)
+    LShape { width, length, cutout } => {
+      let full = width * length
+      full - cutout * cutout                       // a block's last line is the arm's value
+    },
+    Hallway { length } => 1.2 * length,
+  }
+}
+
+fn name(room: Room) -> str {
+  return match room {
+    Rect { width, length } => if width == length { "square room" } else { "rectangular room" },
+    Circle(_) => "round room",                     // `_`: the radius isn't needed here
+    LShape { .. } => "L-shaped room",              // `..`: skip the fields
+    Hallway { .. } => "hallway",
+  }
+}
+
+fn main() {
+  let plan = [
+    Rect { width: 4.0, length: 5.0 },
+    Rect { width: 3.0, length: 3.0 },
+    Circle(2.0),
+    LShape { width: 6.0, length: 4.0, cutout: 2.0 },
+    Hallway { length: 8.0 },
+  ]
+
+  var total = 0.0
+  for room in plan {
+    let a = floor_area(room)
+    show(name(room), ":", a, "m²")
+    total = total + a
+  }
+  show("total", total, "m², paint needed:", total / 10.0, "litres")
+}

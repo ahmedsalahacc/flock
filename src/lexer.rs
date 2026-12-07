@@ -25,6 +25,8 @@ pub enum Keyword {
     Struct,
     Pod,
     Await,
+    Enum,
+    Match,
 }
 
 impl Keyword {
@@ -49,6 +51,8 @@ impl Keyword {
             "struct" => Keyword::Struct,
             "pod" => Keyword::Pod,
             "await" => Keyword::Await,
+            "enum" => Keyword::Enum,
+            "match" => Keyword::Match,
             _ => return None,
         })
     }
@@ -74,6 +78,8 @@ impl Keyword {
             Keyword::Struct => "struct",
             Keyword::Pod => "pod",
             Keyword::Await => "await",
+            Keyword::Enum => "enum",
+            Keyword::Match => "match",
         }
     }
 }
@@ -109,6 +115,10 @@ pub enum TokenKind {
     RBracket,
     LBrace,
     RBrace,
+    /// `|` between alternatives in a `match` pattern.
+    Pipe,
+    /// `?` after a `Result`/`Option`: return early on `Err`/`None`.
+    Question,
     /// End of a statement: a newline or `;`.
     Newline,
     Eof,
@@ -154,6 +164,8 @@ impl TokenKind {
             TokenKind::RBracket => "]",
             TokenKind::LBrace => "{",
             TokenKind::RBrace => "}",
+            TokenKind::Pipe => "|",
+            TokenKind::Question => "?",
             _ => "?",
         }
     }
@@ -348,6 +360,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                     Span::new(line, col, 1),
                 ))
             }
+            '|' if next != Some('|') => TokenKind::Pipe,
+            '?' => TokenKind::Question,
             '&' | '|' => {
                 return Err(FlockError::syntax(
                     format!("unexpected `{c}` (Flock uses `and` / `or`)"),

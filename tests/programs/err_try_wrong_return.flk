@@ -1,0 +1,6 @@
+// `?` on a Result returns the Err early, so the function must return a Result.
+fn half(s: str) -> int {
+  let n = parse(s)?
+  return n / 2
+}
+fn parse(s: str) -> Result[int, str] { return Ok(int(s)) }

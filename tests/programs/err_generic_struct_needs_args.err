@@ -1,0 +1,5 @@
+error[check]: `Pair` takes 2 types, e.g. `Pair[int, str]`
+ --> tests/programs/err_generic_struct_needs_args.flk:3:8
+  |
+3 | let p: Pair = Pair { first: 1, second: 2 }
+  |        ^^^^

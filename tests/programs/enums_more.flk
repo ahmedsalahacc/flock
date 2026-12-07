@@ -1,0 +1,46 @@
+// Recursive enums, qualified names, nested patterns, enums in arrays and pods.
+enum Tree { Leaf(int), Node(Tree, Tree) }
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+enum Light { Red, Yellow, Green }
+
+fn sum(t: Tree) -> int {
+  return match t {
+    Leaf(n) => n,
+    Node(l, r) => sum(l) + sum(r),
+  }
+}
+
+fn next(l: Light) -> Light {
+  return match l {
+    Red => Green,
+    Green => Yellow,
+    Yellow => Red,
+  }
+}
+
+fn radius(o: Option[Shape]) -> float {
+  return match o {
+    Some(Circle(r)) => r,
+    Some(Rect { width, .. }) => width / 2.0,
+    Some(Empty) | None => 0.0,
+  }
+}
+
+fn area(s: Shape) -> float {
+  return match s {
+    Shape.Circle(r) => r * r * 3.0,            // the qualified name works too
+    Shape.Rect { width, length } => width * length,
+    Shape.Empty => 0.0,
+  }
+}
+
+fn main() {
+  let t = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+  show(sum(t), t)
+  show(next(Red), next(next(Red)), type_of(next(Red)), Red == Red, Red == Green)
+  let shapes = [Circle(1.0), Shape.Rect { width: 2.0, length: 3.0 }, Shape.Empty]
+  show(shapes)
+  show(map(shapes, (s) => radius(Some(s))), radius(None))
+  show(await pod[thread] area(Circle(2.0)), await pod[isolated] area(shapes[1]))
+  show(await pod[isolated] next(Yellow))
+}

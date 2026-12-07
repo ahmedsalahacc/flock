@@ -1,0 +1,3 @@
+// A variant with named fields is built like a struct, not called.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+let s = Rect(1.0, 2.0)

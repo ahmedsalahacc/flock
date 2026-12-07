@@ -125,6 +125,7 @@ const T_BUILTIN: u8 = 10;
 const T_UNINIT: u8 = 11;
 const T_UNSENT: u8 = 12;
 const T_F32: u8 = 13;
+const T_ENUM: u8 = 14;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod.
@@ -168,6 +169,14 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             e.u32(s.layout.id);
             e.u32(s.fields.len() as u32);
             for f in &s.fields {
+                encode_value(e, f)?;
+            }
+        }
+        Value::Enum(v) => {
+            e.u8(T_ENUM);
+            e.u32(v.layout.enum_id);
+            e.u32(v.layout.index);
+            for f in &v.fields {
                 encode_value(e, f)?;
             }
         }
@@ -224,6 +233,19 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
                 fields.push(decode_value(d, defs)?);
             }
             Value::Struct(Arc::new(StructValue { layout, fields }))
+        }
+        T_ENUM => {
+            let key = (d.u32()?, d.u32()?);
+            let layout = defs
+                .variants
+                .get(&key)
+                .ok_or("unknown enum variant")?
+                .clone();
+            let mut fields = Vec::with_capacity(layout.arity as usize);
+            for _ in 0..layout.arity {
+                fields.push(decode_value(d, defs)?);
+            }
+            Value::Enum(Arc::new(crate::value::EnumValue { layout, fields }))
         }
         T_FN => {
             let slot = d.u32()?;

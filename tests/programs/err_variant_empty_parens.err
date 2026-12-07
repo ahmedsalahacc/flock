@@ -1,0 +1,5 @@
+error[syntax]: `Red()` holds nothing: write just `Red`
+ --> tests/programs/err_variant_empty_parens.flk:2:14
+  |
+2 | enum Light { Red(), Green }
+  |              ^^^

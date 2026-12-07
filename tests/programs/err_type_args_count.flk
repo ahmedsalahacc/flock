@@ -1,0 +1,2 @@
+// Option takes one type argument.
+let x: Option[int, str] = None

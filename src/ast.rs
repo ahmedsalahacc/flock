@@ -99,6 +99,8 @@ pub enum Res {
     Global(u32),
     /// A built-in function.
     Builtin(&'static str),
+    /// An enum variant used as a value or constructor: (enum id, variant).
+    Variant(u32, u32),
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,8 @@ pub struct Param {
 #[derive(Debug)]
 pub struct FnDef {
     pub name: Option<String>,
+    /// `fn first[T](...)`: the names of the type parameters.
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
@@ -138,6 +142,8 @@ pub struct FieldDef {
 #[derive(Debug, Clone)]
 pub struct StructDef {
     pub name: String,
+    /// `struct Pair[A, B] { ... }`: the names of the type parameters.
+    pub params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub span: Span,
 }
@@ -188,7 +194,19 @@ pub enum ExprKind {
         fields: Vec<(String, Expr, Span)>,
         positions: Vec<u32>,
         layout: Option<Arc<StructLayout>>,
+        /// Set instead of `layout` when this builds an enum variant with
+        /// named fields: `Rect { width: 4.0, length: 5.0 }`.
+        variant: Option<Arc<VariantLayout>>,
     },
+    /// `match value { pattern => result, ... }`: the first arm whose pattern
+    /// fits (and whose `if` guard holds) gives the result.
+    Match {
+        value: Box<Expr>,
+        arms: Vec<Arm>,
+    },
+    /// `expr?`: the value inside `Ok(...)` / `Some(...)`, or return the
+    /// `Err` / `None` from the current function.
+    Try(Box<Expr>),
     Lambda(Arc<FnDef>),
     If {
         cond: Box<Expr>,
@@ -225,6 +243,102 @@ pub enum ExprKind {
     },
 }
 
+/// One arm of a `match`.
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    /// `_`: anything, not kept.
+    Wildcard,
+    /// `name`: anything, kept in a new local (slot set by the checker).
+    /// A bare name that is a variant without data (`None`, `Empty`) becomes
+    /// a `Variant` pattern instead.
+    Bind {
+        name: String,
+        slot: u32,
+    },
+    Int(i64),
+    Str(Arc<str>),
+    Bool(bool),
+    /// `400..500`: an int in the range (end excluded).
+    Range(i64, i64),
+    /// `Circle(r)`, `Rect { width, length }`, `None`, `Shape.Empty`.
+    Variant {
+        /// `Shape` in `Shape.Circle(r)`.
+        qualifier: Option<String>,
+        name: String,
+        args: VariantPats,
+        /// (enum id, variant index), set by the checker.
+        resolved: (u32, u32),
+    },
+    /// `a | b | c`: any of them (can't bind names).
+    Or(Vec<Pattern>),
+}
+
+#[derive(Debug, Clone)]
+pub enum VariantPats {
+    /// `None`
+    Unit,
+    /// `Circle(r)`, `Rect(w, h)`
+    Positional(Vec<Pattern>),
+    /// `Rect { width, length: l, .. }`: (field, pattern, field index set by
+    /// the checker); `rest` is the trailing `..`.
+    Named {
+        fields: Vec<(String, Pattern, u32)>,
+        rest: bool,
+    },
+}
+
+/// One variant of an enum, shared by all its values at run time.
+#[derive(Debug)]
+pub struct VariantLayout {
+    /// The enum's position among all enums declared (the same in every
+    /// process that checks the same source).
+    pub enum_id: u32,
+    pub enum_name: String,
+    /// The variant's position in the enum.
+    pub index: u32,
+    pub name: String,
+    /// Field names, for a variant declared with `{ name: type, ... }`.
+    pub field_names: Option<Vec<String>>,
+    pub arity: u32,
+}
+
+/// `enum Shape[T] { Circle(float), Rect { width: float, length: float }, Empty }`
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub params: Vec<String>,
+    pub variants: Vec<VariantDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantDef {
+    pub name: String,
+    pub fields: VariantFields,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum VariantFields {
+    Unit,
+    Positional(Vec<TypeExpr>),
+    Named(Vec<FieldDef>),
+}
+
 /// Field names of a struct, shared by all its values at run time.
 #[derive(Debug)]
 pub struct StructLayout {
@@ -242,6 +356,8 @@ pub struct Defs {
     pub fns: std::collections::HashMap<u32, Arc<FnDef>>,
     pub lambdas: std::collections::HashMap<u32, Arc<FnDef>>,
     pub layouts: std::collections::HashMap<u32, Arc<StructLayout>>,
+    /// Enum variants by (enum id, variant index).
+    pub variants: std::collections::HashMap<(u32, u32), Arc<VariantLayout>>,
 }
 
 impl Defs {
@@ -263,7 +379,7 @@ impl Defs {
                 self.fns.insert(def.global, def.clone());
                 self.visit_block(&def.body);
             }
-            StmtKind::Struct(_) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Struct(_) | StmtKind::Enum(_) | StmtKind::Break | StmtKind::Continue => {}
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.visit_expr(e);
@@ -298,7 +414,17 @@ impl Defs {
             ExprKind::Unary(_, x)
             | ExprKind::ToFloat(x)
             | ExprKind::ToF32(x)
-            | ExprKind::PodWait(x) => self.visit_expr(x),
+            | ExprKind::PodWait(x)
+            | ExprKind::Try(x) => self.visit_expr(x),
+            ExprKind::Match { value, arms } => {
+                self.visit_expr(value);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                }
+            }
             ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) | ExprKind::Range(a, b) => {
                 self.visit_expr(a);
                 self.visit_expr(b);
@@ -312,9 +438,17 @@ impl Defs {
                 self.visit_expr(index);
             }
             ExprKind::Field { target, .. } => self.visit_expr(target),
-            ExprKind::StructLit { fields, layout, .. } => {
+            ExprKind::StructLit {
+                fields,
+                layout,
+                variant,
+                ..
+            } => {
                 if let Some(l) = layout {
                     self.layouts.insert(l.id, l.clone());
+                }
+                if let Some(v) = variant {
+                    self.variants.insert((v.enum_id, v.index), v.clone());
                 }
                 fields.iter().for_each(|(_, x, _)| self.visit_expr(x));
             }
@@ -372,6 +506,7 @@ pub enum StmtKind {
     },
     Fn(Arc<FnDef>),
     Struct(StructDef),
+    Enum(EnumDef),
     Return(Option<Expr>),
     Break,
     Continue,

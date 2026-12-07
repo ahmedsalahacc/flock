@@ -1,0 +1,52 @@
+// Option and Result are built in, and `?` returns early on None / Err.
+fn parse_age(s: str) -> Result[int, str] {
+  if len(s) == 0 { return Err("empty") }
+  let n = int(s)
+  if n < 0 { return Err("negative: " + s) }
+  return Ok(n)
+}
+
+fn older(a: str, b: str) -> Result[int, str] {
+  let x = parse_age(a)?          // an Err here is returned right away
+  let y = parse_age(b)?
+  return Ok(if x > y { x } else { y })
+}
+
+fn index_of(xs: [str], x: str) -> Option[int] {
+  for i in 0..len(xs) {
+    if xs[i] == x { return Some(i) }
+  }
+  return None
+}
+
+fn second_after(xs: [str], x: str) -> Option[str] {
+  let i = index_of(xs, x)?
+  if i + 2 >= len(xs) { return None }
+  return Some(xs[i + 2])
+}
+
+fn or_default(o: Option[int], d: int) -> int {
+  return match o {
+    Some(n) => n,
+    None => d,
+  }
+}
+
+fn main() {
+  show(older("30", "41"), older("", "3"), older("5", "-2"))
+  let names = ["ada", "bo", "cy", "di"]
+  show(second_after(names, "ada"), second_after(names, "cy"), second_after(names, "zed"))
+  show(or_default(index_of(names, "cy"), -1), or_default(None, -1))
+  let r: Result[int, str] = Err("x")
+  show(r == Err("x"), Some(2) == Some(2), None == Some(1), type_of(r))
+  // `?` in a lambda returns from the lambda
+  let both = (a: Option[int], b: Option[int]) => {
+    let x = a?
+    let y = b?
+    Some(x + y)
+  }
+  show(both(Some(1), Some(2)), both(Some(1), None))
+  // through pods, including isolated processes
+  let checked = pod[isolated] older("7", "9")
+  show(await checked, await pod[thread] parse_age(""))
+}

@@ -1,0 +1,8 @@
+// Every variant of an enum must be handled (or `_`).
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn area(s: Shape) -> float {
+  return match s {
+    Circle(r) => r * r,
+    Rect { width, length } => width * length,
+  }
+}

@@ -1,0 +1,5 @@
+error[syntax]: enum `Nothing` needs at least one variant
+ --> tests/programs/err_enum_empty.flk:2:1
+  |
+2 | enum Nothing {}
+  | ^^^^

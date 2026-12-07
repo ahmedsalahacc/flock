@@ -1,0 +1,7 @@
+Some(3) Some("a") Some([1.5])
+Pair { first: 1, second: "one" } Pair { first: "one", second: 1 } Pair[str, int]
+["ab", "ab", "ab"] [Box { value: 1 }, Box { value: 1 }]
+true false true
+18 hi!!
+42 Box[int]
+Pair { first: None, second: ["x"] } Pair[Option[int], [str]]

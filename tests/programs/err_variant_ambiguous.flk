@@ -1,0 +1,4 @@
+// Two enums with a variant of the same name: write which one.
+enum A { Empty, One }
+enum B { Empty, Two }
+let x = Empty

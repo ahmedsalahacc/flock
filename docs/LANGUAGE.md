@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result` and generics)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -13,6 +13,10 @@ This describes **everything Flock supports today (Phase 6)**. Features planned f
 - [Functions](#functions)
 - [Lambdas](#lambdas)
 - [Structs](#structs)
+- [Enums](#enums)
+- [`match`](#match)
+- [Option and Result](#option-and-result)
+- [Generics](#generics)
 - [Type inference and conversions](#type-inference-and-conversions)
 - [Unused values](#unused-values)
 - [Pods: running calls on other threads and processes](#pods-running-calls-on-other-threads-and-processes)
@@ -380,9 +384,265 @@ struct Line { from: Point, to: Point, label: str }
 
 ---
 
+## Enums
+
+A **struct** is one shape of data: every `Point` has an `x` and a `y`. An **enum** is a value that is *one of several shapes*. Each shape is a **variant**, and each variant can carry its own data:
+
+```
+enum Room {
+  Rect { width: float, length: float },               // named fields, like a struct
+  Circle(float),                                      // one unnamed value: the radius
+  LShape { width: float, length: float, cutout: float },
+  Hallway { length: float },
+  Closet,                                             // no data at all
+}
+```
+
+`Room` is one type. `Rect`, `Circle`, `LShape`, `Hallway` and `Closet` are not separate types: they are the ways to make a `Room`, so they can all go in one `[Room]` array or be passed to one `fn area(room: Room)`.
+
+### Making enum values
+
+Each variant name is how you build that variant. You give it the data its declaration asks for:
+
+```
+let kitchen = Rect { width: 4.0, length: 5.0 }    // named fields: written like a struct
+let lobby = Circle(2.0)                           // unnamed values: written like a call
+let storage = Closet                              // no data: just the name
+let plan = [kitchen, lobby, storage]              // all three are Rooms
+```
+
+The data is checked like a function's arguments: `Circle("big")` is a type error, because `Circle` holds a `float`.
+
+**Named or unnamed?** Both work, and you choose per variant:
+
+- **Named fields** `Rect { width: float, length: float }` say what each value means, both when you build it and when you take it apart. Use them whenever a variant holds two or more values.
+- **Unnamed values** `Circle(float)` are shorter. They suit a variant with one obvious value (and `Some(x)`, `Ok(v)`, `Err(msg)`). With several unnamed values, their meaning comes only from their order: in `Rect(float, float)`, nothing says which float is the width, which is easy to mix up.
+
+### Full names
+
+If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
+
+### Printing and comparing
+
+- `show` prints a variant the way you'd write it: `Circle(2.0)`, `Rect { width: 4.0, length: 5.0 }`, `Closet`. `type_of` gives the enum's name: `"Room"`.
+- `==` is true when both are the same variant holding equal data: `Circle(1.0) == Circle(1.0)` is `true`, `Circle(1.0) == Closet` is `false`.
+- Enums can hold arrays, structs and other enums, including themselves: `enum Tree { Leaf(int), Node(Tree, Tree) }`.
+- Enum values can be sent to every kind of pod.
+
+An enum's data can't be read with `.` (`lobby.radius` is an error): to get at it, use `match`.
+
+---
+
+## `match`
+
+`match` looks at a value, picks the first **arm** whose **pattern** fits it, and gives that arm's result:
+
+```
+fn floor_area(room: Room) -> float {
+  return match room {
+    Rect { width, length } => width * length,
+    Circle(r) => 3.14159 * r * r,
+    LShape { width, length, cutout } => {
+      let full = width * length
+      full - cutout * cutout        // a block's last line is the arm's result
+    },
+    Hallway { length } => 1.2 * length,
+    Closet => 0.0,
+  }
+}
+```
+
+Each arm is `pattern => result`. The result is any expression, or a `{ ... }` block whose last line is the result (like an `if` branch). Arms are separated by commas or new lines.
+
+### Where the names in a pattern come from
+
+A pattern like `Circle(r)` does two things: it asks "is this value a `Circle`?", and if so, it **unpacks** the data stored inside and gives it a name for that arm.
+
+```
+let lobby = Circle(2.0)        // 2.0 is stored inside the value
+
+match lobby {
+  Circle(r) => ...             // this arm runs, with r = 2.0
+  ...
+}
+```
+
+So `r` is not a special word and not the whole value: it's the value that went in at `Circle(2.0)`, coming back out. You pick the name; `Circle(radius)` means the same thing. The whole value is still `lobby`.
+
+**With several values**, it depends on how the variant was declared:
+
+- **Named fields** are unpacked **by name**, in any order: `Rect { width, length }` gives you `width` and `length`. Use `width: w` to pick a different name, and end with `..` to skip fields you don't need: `LShape { cutout, .. }`.
+- **Unnamed values** are unpacked **by position**: with `enum Labelled { Two(int, str) }`, the pattern `Two(n, label)` puts the first value in `n` and the second in `label`, because that's the order the declaration lists them.
+
+```
+match room {
+  Rect { width: w, length: l } => w * l,     // renamed
+  LShape { cutout, .. } => cutout,           // just one field
+  Circle(_) => 0.0,                          // `_`: there's a value, but I don't need it
+  _ => 0.0,                                  // `_` alone: any other value
+}
+```
+
+These names exist only inside their arm, and they are ordinary `let`s: they can't be reassigned.
+
+### Every case must be handled
+
+The checker makes sure every possible value fits some arm:
+
+```
+error[check]: this `match` doesn't handle `Closet` (add an arm for it, or `_ => ...` at the end for everything else)
+```
+
+- An arm that can never run is an error too: one after `_ => ...`, or a variant that an earlier arm already handles in full.
+- This goes inside patterns: `Some(Circle(r)) => ...` doesn't cover a `Some` holding a `Rect`, and the error says `Some(Rect { .. })` isn't handled.
+- Arms with an `if` guard (below) don't count as handling anything, because the guard might be false.
+
+### Matching plain values
+
+Patterns can also be plain values, with no enum involved:
+
+```
+fn describe(code: int) -> str {
+  return match code {
+    200 => "OK",
+    201 | 204 => "OK, no content",       // `|`: any of these
+    404 => "not found",
+    400..500 => "client error",          // a range: 400 up to 499
+    500..600 => "server error",
+    _ => "unknown status",               // everything else
+  }
+}
+```
+
+| Pattern | Matches |
+|---|---|
+| `3`, `-1`, `"en"`, `true` | that exact `int`, `str` or `bool` |
+| `400..500` | an `int` in the range (the end is excluded) |
+| `a \| b \| c` | any of them; these can't name values |
+| `n` | anything, and names it `n` |
+| `_` | anything, without naming it |
+| `Circle(r)`, `Rect { width, .. }`, `Closet`, `Room.Closet` | that variant, unpacking its data |
+| `Some(Circle(r))` | patterns inside patterns |
+
+- **Order:** arms are tried from the top, so write `404 => ...` before `400..500 => ...`.
+- **Ints and strings** have too many values to list, so a `match` on them needs a `_` (or a name) arm at the end. A `match` on a `bool` needs `true` and `false`, or `_`.
+- **Floats** can't be matched exactly; use `if` with `<` and `>`.
+
+### Guards
+
+`pattern if condition => result` runs the arm only when the condition is true too. The names from the pattern can be used in the condition:
+
+```
+match n {
+  0 => "zero",
+  x if x < 0 => "negative",
+  _ => "positive",
+}
+```
+
+### `match` as a statement
+
+When its result isn't used, a `match` can just do things in each arm:
+
+```
+match light {
+  Red => show("stop"),
+  Green => { count = count + 1 },
+  _ => {},
+}
+```
+
+### Pods in arms
+
+An arm is an ordinary expression, so it runs on the current thread unless it starts a pod. Any arm can start one:
+
+```
+match shape {
+  Circle(r) => r * r * 3.14,                                 // same thread
+  Mesh(triangles) => float(await pod[gpu] mesh_area(triangles)),   // on the GPU
+}
+```
+
+Placement still lives on a call, so to run an arm's work elsewhere, put it in a function and run that with `pod[...]`.
+
+---
+
+## Option and Result
+
+Two enums are built in, because so many functions need them:
+
+```
+enum Option[T] { Some(T), None }          // a value, or nothing
+enum Result[T, E] { Ok(T), Err(E) }       // a value, or an error explaining what went wrong
+```
+
+Use `Option` when "no answer" is normal (looking something up), and `Result` when something can fail and the caller should know why:
+
+```
+fn index_of(xs: [str], x: str) -> Option[int] {
+  for i in 0..len(xs) {
+    if xs[i] == x { return Some(i) }
+  }
+  return None
+}
+
+fn parse_age(s: str) -> Result[int, str] {
+  if len(s) == 0 { return Err("empty") }
+  return Ok(int(s))
+}
+
+match parse_age(input) {
+  Ok(age) => show("age", age),
+  Err(why) => show("couldn't read the age:", why),
+}
+```
+
+### `?`: pass the problem on
+
+Inside a function that returns a `Result`, `expr?` takes the value out of an `Ok(...)`, or **returns the `Err` right away**:
+
+```
+fn older(a: str, b: str) -> Result[int, str] {
+  let x = parse_age(a)?          // if this is Err("empty"), older returns Err("empty") here
+  let y = parse_age(b)?
+  return Ok(if x > y { x } else { y })
+}
+```
+
+`?` works the same on an `Option` inside a function that returns an `Option`: it takes the value out of `Some(...)`, or returns `None`. The function's own return type must be the same kind: `?` on a `Result[int, str]` needs a function that returns some `Result[..., str]`. In a lambda, `?` returns from the lambda.
+
+---
+
+## Generics
+
+A function, struct or enum can take **type parameters** in `[...]`. That way one definition works for every type:
+
+```
+fn first[T](xs: [T]) -> Option[T] {
+  if len(xs) == 0 { return None }
+  return Some(xs[0])
+}
+
+struct Pair[A, B] { first: A, second: B }
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] {
+  return Pair { first: p.second, second: p.first }
+}
+
+show(first([3, 4]), first(["a"]))                 // Some(3) Some("a")
+let p = Pair { first: 1, second: "one" }          // a Pair[int, str]
+show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second: 1 } Pair[str, int]
+```
+
+- **Types are worked out at each use**: `first([3, 4])` uses `T = int`, and `first(["a"])` uses `T = str`. You don't write them at the call.
+- **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
+- **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
+
+---
+
 ## Type inference and conversions
 
-You write types on **function parameters** and **struct fields**. Everywhere else they are inferred:
+You write types on **function parameters**, **struct fields** and **enum variants**. Everywhere else they are inferred:
 
 ```
 let n = 3                          // int
@@ -877,7 +1137,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 ## Keywords
 
-`let` `var` `fn` `struct` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
+`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
 
 ---
 
@@ -888,4 +1148,5 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 9 |
 | `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels | Not scheduled yet |
 | Native compilation (`flock build`) | Phase 10 |
-| Generic functions (e.g. one `twice` for every type), methods on structs, enums, modules / imports, block comments, string interpolation, `1e9` notation, negative indexes, maps/dictionaries | Not scheduled yet |
+| Tuples, maps and sets, modules / imports, string interpolation, `1e9` notation, the standard library | Phase 7 |
+| Methods on structs, block comments, negative indexes | Not scheduled yet |

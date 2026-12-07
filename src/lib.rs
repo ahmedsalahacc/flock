@@ -99,6 +99,11 @@ impl Session {
         for l in self.checker.struct_layouts() {
             self.defs.layouts.insert(l.id, l);
         }
+        let variants = self.checker.variant_layouts();
+        for v in &variants {
+            self.defs.variants.insert((v.enum_id, v.index), v.clone());
+        }
+        self.interp.set_variants(&variants);
         self.interp
             .runtime()
             .add_source(self.repl, source, self.defs.clone());
@@ -215,6 +220,10 @@ pub fn run_worker() -> std::process::ExitCode {
     for l in checker.struct_layouts() {
         defs.layouts.insert(l.id, l);
     }
+    let variants = checker.variant_layouts();
+    for v in &variants {
+        defs.variants.insert((v.enum_id, v.index), v.clone());
+    }
     // Nested isolated pods need the definitions too.
     if let Some(last) = req.sources.last() {
         rt.drop_last_source();
@@ -223,6 +232,7 @@ pub fn run_worker() -> std::process::ExitCode {
 
     let mut interp = Interpreter::new(rt.clone());
     interp.set_gpu_fns(checker.gpu_fns());
+    interp.set_variants(&variants);
     interp.prepare(
         &programs,
         checker.global_count,

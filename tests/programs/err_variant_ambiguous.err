@@ -1,0 +1,5 @@
+error[check]: `Empty` is a variant of more than one enum: write `A.Empty` or `B.Empty`
+ --> tests/programs/err_variant_ambiguous.flk:4:9
+  |
+4 | let x = Empty
+  |         ^^^^^

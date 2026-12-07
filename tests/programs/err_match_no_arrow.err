@@ -1,0 +1,5 @@
+error[syntax]: expected `=>` and the arm's result, found a string
+ --> tests/programs/err_match_no_arrow.flk:3:21
+  |
+3 | let s = match n { 1 "one", _ => "many" }
+  |                     ^^^^^

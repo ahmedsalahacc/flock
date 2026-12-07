@@ -1,0 +1,2 @@
+// An enum needs at least one variant.
+enum Nothing {}

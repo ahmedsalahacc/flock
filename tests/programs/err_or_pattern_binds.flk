@@ -1,0 +1,4 @@
+// Alternatives joined with `|` can't name values.
+fn f(o: Option[int]) -> int {
+  return match o { Some(1) | Some(n) => 1, _ => 0 }
+}

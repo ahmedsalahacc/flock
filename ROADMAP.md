@@ -208,9 +208,9 @@ Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for 
 - **Written in Flock where possible.** Once the language features below exist, most of the library lives in `std/*.flk` and doubles as a large test suite; Rust is kept for speed-critical code and I/O primitives.
 
 **Step A: language features the library needs**
-- **Generics** on functions and structs: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
-- **Enums with data + `match`** (checked for exhaustiveness): `enum Shape { Circle(float), Rect(float, float) }`.
-- **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
+- ✅ **Generics** on functions, structs and enums: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
+- ✅ **Enums with data + `match`** (checked for exhaustiveness, including nested patterns): `enum Shape { Circle(float), Rect { width: float, length: float } }`. Variants hold unnamed values (matched by position) or named fields (matched by name, `..` skips the rest); patterns also cover ints, strings, bools, ranges, `|` and `if` guards; arms are expressions, so any arm can start a pod.
+- ✅ **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
 - **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
 - **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.

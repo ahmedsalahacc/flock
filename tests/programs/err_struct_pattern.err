@@ -1,0 +1,5 @@
+error[check]: `Point` is a struct: a pattern can't take it apart (use a name, e.g. `p`, and read `p.field`)
+ --> tests/programs/err_struct_pattern.flk:4:25
+  |
+4 |   return match o { Some(Point { x, y }) => x, None => 0 }
+  |                         ^^^^^

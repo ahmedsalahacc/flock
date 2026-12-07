@@ -1,0 +1,2 @@
+// `?` returns early from a function, so it can't be used at the top level.
+let x = Some(1)?

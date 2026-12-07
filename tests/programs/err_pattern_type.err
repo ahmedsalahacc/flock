@@ -1,0 +1,5 @@
+error[check]: this pattern is an int, but the value being matched is a str
+ --> tests/programs/err_pattern_type.flk:2:40
+  |
+2 | fn f(x: str) -> int { return match x { 1 => 1, _ => 0 } }
+  |                                        ^
