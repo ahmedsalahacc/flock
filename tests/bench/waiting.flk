@@ -16,7 +16,12 @@ fn make(n: int) -> [f32] {
 
 fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
 
+// Starts the GPU (which can take seconds on a software GPU) before `total`.
+fn warm(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+
 fn main() {
+  let one: [f32] = [1]
+  show(await pod[gpu] warm(one) else -1)
   let s = pod[thread] slow(1_000_000)
   show(await pod[thread] inc(s))
   let xs = pod[thread] make(3_000_000)
