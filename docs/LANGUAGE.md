@@ -776,6 +776,7 @@ xs[0]            // 10
 
 - Indexes start at `0` and must be `int`s. Negative indexes are not supported.
 - Out-of-range indexes are a runtime error (`index 3 is out of bounds (length is 3)`).
+- Indexing is instant for arrays, ranges and ASCII strings. A string with non-ASCII characters is walked from the start, so looping over a long non-ASCII string by index is slow; `for ch in s` is fast for any string.
 
 ### Changing arrays
 
@@ -802,12 +803,12 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | Function | Type | Description |
 |---|---|---|
 | `show(a, b, ...)` | any values → `()` | Prints the values separated by spaces, then a newline. Strings print without quotes (but are quoted inside arrays). |
-| `len(xs)` | iterable → `int` | Number of elements, characters, or numbers in a range. |
+| `len(xs)` | iterable → `int` | Number of elements, characters, or numbers in a range. Instant, except on strings with non-ASCII characters, which are counted. |
 | `map(xs, f)` | iterable of `A`, `fn(A) -> B` → `[B]` | New array of `f(x)` for each element. |
 | `filter(xs, f)` | iterable of `A`, `fn(A) -> bool` → `[A]` | New array of the elements where `f(x)` is `true`. |
 | `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. |
 | `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
-| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. |
+| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` on a variable is fast: when nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. |
 | `zip_with(xs, ys, f)` | iterables of `A` and `B`, `fn(A, B) -> C` → `[C]` | New array of `f(x, y)` for each pair of elements. The two must have the same length (runtime error otherwise). |
 | `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |

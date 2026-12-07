@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::value::{Closure, FutureCell, StructValue, Value};
+use crate::value::{Closure, FStr, FutureCell, StructValue, Value};
 
 /// Native stack reserved for each pod thread: the same as the main
 /// interpreter thread, so the same recursion depth works inline and in a pod.
@@ -524,6 +524,9 @@ impl Interpreter {
                 Ok(Value::Unit)
             }
             StmtKind::Assign { target, value } => {
+                if let Some((slot, item)) = push_in_place(target, value) {
+                    return self.push_into(slot, item);
+                }
                 let v = self.eval(value)?;
                 self.assign(target, v)?;
                 Ok(Value::Unit)
@@ -614,6 +617,35 @@ impl Interpreter {
             }
         }
         Ok(last)
+    }
+
+    /// `xs = push(xs, item)`: append to the array in local `slot` without
+    /// copying it when this is its only reference. (The array is moved out
+    /// of the variable first, so `Arc::make_mut` doesn't see the variable's
+    /// own reference.) Otherwise it's copied, as `push` always does.
+    fn push_into(&mut self, slot: usize, item: &Expr) -> R<Value> {
+        // The item first: it may read the array (`xs = push(xs, len(xs))`).
+        let v = self.eval(item)?;
+        let current = std::mem::replace(&mut self.frame()[slot], Value::Unit);
+        let updated = match current {
+            Value::Array(mut items) => {
+                Arc::make_mut(&mut items).push(v);
+                Value::Array(items)
+            }
+            other => {
+                let mut items = match items(&other, item.span) {
+                    Ok(items) => items.into_owned(),
+                    Err(e) => {
+                        self.frame()[slot] = other;
+                        return Err(e);
+                    }
+                };
+                items.push(v);
+                Value::array(items)
+            }
+        };
+        self.frame()[slot] = updated;
+        Ok(Value::Unit)
     }
 
     fn assign(&mut self, target: &Expr, value: Value) -> R<()> {
@@ -719,7 +751,7 @@ impl Interpreter {
             },
             ExprKind::TypeOf { arg, id } => {
                 self.eval(arg)?; // still runs any side effects in the argument
-                Ok(Value::Str(self.type_names[*id as usize].clone()))
+                Ok(Value::Str(FStr::new(self.type_names[*id as usize].clone())))
             }
             ExprKind::ToFloat(inner) => match self.eval(inner)? {
                 Value::Int(n) => Ok(Value::Float(n as f64)),
@@ -1206,7 +1238,7 @@ impl Interpreter {
             "clock" => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
             "len" => match &args[0] {
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
-                Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Range(a, b) => Ok(Value::Int((b - a).max(0))),
                 other => Err(rt(
                     format!("`len` doesn't work on a {}", other.type_name()),
@@ -1216,46 +1248,47 @@ impl Interpreter {
             "map" => {
                 let items = items(&args[0], span)?;
                 let mut out = Vec::with_capacity(items.len());
-                for v in items {
-                    out.push(self.call_value(args[1].clone(), vec![v], span)?);
+                for v in items.iter() {
+                    out.push(self.call_value(args[1].clone(), vec![v.clone()], span)?);
                 }
                 Ok(Value::array(out))
             }
             "filter" => {
                 let items = items(&args[0], span)?;
                 let mut out = Vec::new();
-                for v in items {
+                for v in items.iter() {
                     if self
                         .call_value(args[1].clone(), vec![v.clone()], span)?
                         .as_bool()
                     {
-                        out.push(v);
+                        out.push(v.clone());
                     }
                 }
                 Ok(Value::array(out))
             }
             "reduce" => {
-                let mut it = items(&args[0], span)?.into_iter();
-                let Some(mut acc) = it.next() else {
+                let items = items(&args[0], span)?;
+                let Some((first, rest)) = items.split_first() else {
                     return Err(rt(
                         "`reduce` of an empty array (use `fold` with a starting value)",
                         span,
                     ));
                 };
-                for v in it {
-                    acc = self.call_value(args[1].clone(), vec![acc, v], span)?;
+                let mut acc = first.clone();
+                for v in rest {
+                    acc = self.call_value(args[1].clone(), vec![acc, v.clone()], span)?;
                 }
                 Ok(acc)
             }
             "fold" => {
                 let mut acc = args[1].clone();
-                for v in items(&args[0], span)? {
-                    acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
+                for v in items(&args[0], span)?.iter() {
+                    acc = self.call_value(args[2].clone(), vec![acc, v.clone()], span)?;
                 }
                 Ok(acc)
             }
             "push" => {
-                let mut v = items(&args[0], span)?;
+                let mut v = items(&args[0], span)?.into_owned();
                 v.push(args[1].clone());
                 Ok(Value::array(v))
             }
@@ -1309,8 +1342,8 @@ impl Interpreter {
                     ));
                 }
                 let mut out = Vec::with_capacity(xs.len());
-                for (x, y) in xs.into_iter().zip(ys) {
-                    out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    out.push(self.call_value(args[2].clone(), vec![x.clone(), y.clone()], span)?);
                 }
                 Ok(Value::array(out))
             }
@@ -1472,16 +1505,47 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
 }
 
 /// The elements of an array, range or string, for `map`/`filter`/etc.
-fn items(v: &Value, span: Span) -> R<Vec<Value>> {
+/// `xs = push(xs, item)` on a local variable: (its slot, the item).
+fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(usize, &'a Expr)> {
+    let ExprKind::Var {
+        res: Res::Local(slot),
+        ..
+    } = &target.kind
+    else {
+        return None;
+    };
+    let ExprKind::Call { callee, args } = &value.kind else {
+        return None;
+    };
+    let ExprKind::Var {
+        res: Res::Builtin("push"),
+        ..
+    } = &callee.kind
+    else {
+        return None;
+    };
+    match &args[..] {
+        [xs, item] if matches!(&xs.kind, ExprKind::Var { res: Res::Local(s), .. } if s == slot) => {
+            Some((*slot as usize, item))
+        }
+        _ => None,
+    }
+}
+
+/// The elements of an array (borrowed, not copied), a range or a string.
+fn items(v: &Value, span: Span) -> R<std::borrow::Cow<'_, [Value]>> {
+    use std::borrow::Cow;
     match v {
-        Value::Array(a) => Ok(a.as_ref().clone()),
+        Value::Array(a) => Ok(Cow::Borrowed(&a[..])),
         Value::Range(a, b) => {
             if b - a > 100_000_000 {
                 return Err(rt("range is too large to turn into an array", span));
             }
-            Ok((*a..*b).map(Value::Int).collect())
+            Ok(Cow::Owned((*a..*b).map(Value::Int).collect()))
         }
-        Value::Str(s) => Ok(s.chars().map(|c| Value::str(&c.to_string())).collect()),
+        Value::Str(s) => Ok(Cow::Owned(
+            s.chars().map(|c| Value::str(&c.to_string())).collect(),
+        )),
         other => Err(rt(
             format!(
                 "expected an array, range or string, found {}",
@@ -1507,9 +1571,11 @@ fn index_value(t: &Value, i: &Value) -> Result<Value, String> {
     match t {
         Value::Array(items) => Ok(items[check_index(i, items.len())?].clone()),
         Value::Str(s) => {
-            let n = s.chars().count();
-            let k = check_index(i, n)?;
-            Ok(Value::str(&s.chars().nth(k).expect("checked").to_string()))
+            let k = check_index(i, s.char_len())?;
+            let mut buf = [0u8; 4];
+            Ok(Value::str(
+                s.char_at(k).expect("checked").encode_utf8(&mut buf),
+            ))
         }
         Value::Range(a, b) => {
             let k = check_index(i, (b - a).max(0) as usize)?;
@@ -1732,6 +1798,21 @@ mod tests {
 
     // Review #5 (re-review): a pod must get the same native stack as the main
     // program, so recursion that works inline also works in a pod.
+    // Phase 7 step 0: array built-ins iterate the array in place; they used
+    // to copy the whole array before every map / filter / fold.
+    #[test]
+    fn array_builtins_borrow_their_input() {
+        let arr = Value::array(vec![Value::Int(1), Value::Int(2)]);
+        let Value::Array(inner) = &arr else {
+            unreachable!()
+        };
+        let Ok(got) = items(&arr, Span::new(1, 1, 1)) else {
+            panic!("items failed")
+        };
+        assert!(matches!(got, std::borrow::Cow::Borrowed(_)));
+        assert!(std::ptr::eq(got.as_ptr(), inner.as_ptr()));
+    }
+
     #[test]
     fn pod_stack_matches_main_thread() {
         assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);

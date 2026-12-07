@@ -635,7 +635,7 @@ impl Parser {
             }
             TokenKind::Str(s) => {
                 self.advance();
-                ExprKind::Str(s)
+                ExprKind::Str(crate::value::FStr::new(s))
             }
             TokenKind::Kw(Keyword::True) => {
                 self.advance();

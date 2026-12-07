@@ -1,0 +1,12 @@
+// limit: 5s
+// Appending with `xs = push(xs, v)` in a loop must be linear: push used to
+// copy the whole array every time (40k pushes: 5 s in release, 37 s in debug).
+fn build(n: int) -> [int] {
+  var xs = []
+  for i in 0..n { xs = push(xs, i * 2) }
+  return xs
+}
+var ys = []
+for i in 0..40_000 { ys = push(ys, i) }
+let xs = build(40_000)
+show(len(xs), xs[39_999], len(ys), ys[39_999])

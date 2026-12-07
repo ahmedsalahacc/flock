@@ -1,0 +1,36 @@
+// `xs = push(xs, v)` appends in place when nothing else holds the array, but
+// arrays are still values: anything that saw the array before keeps it.
+fn grow(n: int) -> [int] {
+  var xs = []
+  for i in 0..n { xs = push(xs, i) }
+  return xs
+}
+
+fn main() {
+  var xs = [1, 2]
+  let before = xs
+  let lambda_sees = () => xs           // captures a snapshot
+  xs = push(xs, 3)
+  show(before, xs, lambda_sees())
+
+  // a pod started before the push keeps its own copy
+  let f = pod[thread] grow(3)
+  var ys = await f
+  let kept = ys
+  ys = push(ys, 99)
+  show(kept, ys)
+
+  // the item can read the array itself
+  var zs = [10]
+  zs = push(zs, len(zs))
+  zs = push(zs, zs[0] + zs[1])
+  show(zs)
+
+  // a struct field and an array element aren't moved
+  var grid = [[1], [2]]
+  var row = grid[0]
+  row = push(row, 5)
+  show(grid, row)
+
+  show(len(grow(10_000)))
+}
