@@ -1,0 +1,8 @@
+// A future of the wrong type is still a type error.
+fn half(x: float) -> float { return x / 2 }
+fn name() -> str { return "flock" }
+
+fn main() {
+  let n = pod[thread] name()
+  show(await pod[thread] half(n))
+}

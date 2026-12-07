@@ -1,0 +1,10 @@
+// `flock bench`'s gpu column must not mistake a lambda for the first named
+// function: lambdas and the first function used to share number 0.
+fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
+
+fn main() {
+  let xs: [f32] = [1, 2, 3]
+  let plus_one = (v: [f32]) => map(v, (x) => x + 1.0)
+  show(await pod[thread] double(xs))
+  show(await pod[thread] plus_one(xs))
+}

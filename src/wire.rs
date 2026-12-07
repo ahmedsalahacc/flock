@@ -298,6 +298,7 @@ pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
 // ---------- request ----------
 
 /// Everything a worker process needs to run one call.
+#[derive(Clone)]
 pub struct Request {
     pub pod_id: u64,
     pub trace: bool,

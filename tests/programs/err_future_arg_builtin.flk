@@ -1,0 +1,8 @@
+// A pod that calls a built-in doesn't wait for future arguments; the error
+// says what to do instead.
+fn nums() -> [int] { return [1, 2, 3] }
+
+fn main() {
+  let f = pod[thread] nums()
+  show(await pod[thread] map(f, (x) => x * 2))
+}

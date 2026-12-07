@@ -1,0 +1,7 @@
+error[runtime]: index 5 is out of bounds (length is 2)
+ --> tests/programs/future_arg_failed.flk:3:39
+  |
+3 | fn boom(x: int) -> int { return [1, 2][x] }
+  |                                       ^
+  = note: this happened inside `pod[thread]` #1 (`boom`, line 7), whose result this pod (line 9) was waiting for
+  = note: this happened inside `pod[thread]` #3 (`inc`), started at line 9 and awaited at line 9

@@ -134,6 +134,8 @@ pub struct Checker {
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
     gpu_calls: Vec<(u32, Span)>,
+    /// Every named function some `pod[...]` call runs (for `flock bench`).
+    pod_fns: Vec<u32>,
     /// Functions compiled for the GPU, by global slot.
     gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
 }
@@ -164,6 +166,7 @@ impl Checker {
             deferred_unused: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
+            pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
         }
     }
@@ -370,6 +373,37 @@ impl Checker {
         self.gpu_fns.clone()
     }
 
+    /// For `flock bench`: every function a pod runs, compiled for the GPU
+    /// where possible, and why the others can't run there (by name).
+    pub fn gpu_candidates(
+        &mut self,
+    ) -> (
+        HashMap<u32, Arc<crate::gpu::GpuFn>>,
+        HashMap<String, String>,
+    ) {
+        let mut fns = self.gpu_fns.clone();
+        let mut reasons = HashMap::new();
+        for slot in self.pod_fns.clone() {
+            if fns.contains_key(&slot) {
+                continue;
+            }
+            let def = self.fn_defs[&slot].clone();
+            let name = def.name.clone().unwrap_or_default();
+            let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
+                continue;
+            };
+            match crate::gpu::compile(&def, &params, &ret) {
+                Ok(gf) => {
+                    fns.insert(slot, Arc::new(gf));
+                }
+                Err(e) => {
+                    reasons.insert(name, format!("{} (line {})", e.message, e.span.line));
+                }
+            }
+        }
+        (fns, reasons)
+    }
+
     // ---------- types ----------
 
     fn resolve_type(&mut self, t: &TypeExpr) -> CResult<Ty> {
@@ -454,6 +488,12 @@ impl Checker {
     /// float is expected is converted automatically.
     fn check_against(&mut self, e: &mut Expr, expected: &Ty) -> CResult<()> {
         let t = self.check_expr(e, Some(expected))?;
+        self.fit(e, &t, expected)
+    }
+
+    /// Make `e`, already checked as type `t`, fit where `expected` is needed.
+    fn fit(&mut self, e: &mut Expr, t: &Ty, expected: &Ty) -> CResult<()> {
+        let t = t.clone();
         if self.tt.resolve(expected) == Ty::Float && self.tt.resolve(&t) == Ty::Int {
             wrap_to_float(e);
             return Ok(());
@@ -1125,6 +1165,7 @@ impl Checker {
                 self.check_expr(inner, None)?;
                 Ok(Ty::Float)
             }
+            ExprKind::PodWait(inner) => self.check_expr(inner, None),
             ExprKind::ToF32(inner) => {
                 self.check_expr(inner, None)?;
                 Ok(Ty::F32)
@@ -1274,6 +1315,13 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
+                if let ExprKind::Var { name, .. } = &callee.kind {
+                    if !self.is_local(name) {
+                        if let Some(g) = self.globals.get(name.as_str()).filter(|g| g.is_fn) {
+                            self.pod_fns.push(g.slot);
+                        }
+                    }
+                }
                 if *kind == PodKind::Gpu {
                     // The function itself is compiled for the GPU once the
                     // whole program is checked (see `compile_gpu_calls`).
@@ -1333,7 +1381,22 @@ impl Checker {
                         return Ok(Ty::Future(Box::new(Ty::Str)));
                     }
                 }
-                let t = self.check_call(callee, args, None, span)?;
+                let builtin = match &callee.kind {
+                    ExprKind::Var { name, .. } => {
+                        let name = name.clone();
+                        self.is_builtin_name(&name)
+                    }
+                    _ => false,
+                };
+                let t = self.check_call_in(callee, args, None, span, true).map_err(|mut e| {
+                    // Only calls of functions wait for future arguments.
+                    if builtin && e.message.contains("Future[") {
+                        e.notes.push(
+                            "a pod waits for future arguments only when it calls a function: `await` the future first, or put the call in a function (`fn f(xs: [int]) -> [int] { return map(xs, ...) }`) and run `pod[...] f(future)`".into(),
+                        );
+                    }
+                    e
+                })?;
                 Ok(Ty::Future(Box::new(t)))
             }
             ExprKind::Await { future, fallback } => {
@@ -1503,6 +1566,17 @@ impl Checker {
         expected: Option<&Ty>,
         span: Span,
     ) -> CResult<Ty> {
+        self.check_call_in(callee, args, expected, span, false)
+    }
+
+    fn check_call_in(
+        &mut self,
+        callee: &mut Expr,
+        args: &mut [Expr],
+        expected: Option<&Ty>,
+        span: Span,
+        pod: bool,
+    ) -> CResult<Ty> {
         if let ExprKind::Var { name, res } = &mut callee.kind {
             let (r, t, _) = self.lookup(name, callee.span)?;
             *res = r;
@@ -1510,13 +1584,22 @@ impl Checker {
                 return self.builtin_call(b, args, expected, span);
             }
             let what = format!("`{name}`");
-            return self.call_type(&t, args, span, &what);
+            return self.call_type_in(&t, args, span, &what, pod);
         }
         let t = self.check_expr(callee, None)?;
-        self.call_type(&t, args, span, "this function")
+        self.call_type_in(&t, args, span, "this function", pod)
     }
 
-    fn call_type(&mut self, t: &Ty, args: &mut [Expr], span: Span, what: &str) -> CResult<Ty> {
+    /// `pod`: the call is `pod[...] f(args)`, where an argument can also be a
+    /// future of what the function takes: the pod waits for it.
+    fn call_type_in(
+        &mut self,
+        t: &Ty,
+        args: &mut [Expr],
+        span: Span,
+        what: &str,
+        pod: bool,
+    ) -> CResult<Ty> {
         let ft = match self.tt.resolve(t) {
             Ty::Fn(ps, r) => Ty::Fn(ps, r),
             Ty::Var(_) => {
@@ -1544,7 +1627,24 @@ impl Checker {
             );
         }
         for (a, p) in args.iter_mut().zip(ps.iter()) {
-            self.check_against(a, p)?;
+            if !pod {
+                self.check_against(a, p)?;
+                continue;
+            }
+            let t = self.check_expr(a, Some(p))?;
+            match (self.tt.resolve(&t), self.tt.resolve(p)) {
+                (Ty::Future(inner), param) if !matches!(param, Ty::Future(_) | Ty::Var(_)) => {
+                    if self.tt.unify(&inner, p).is_err() {
+                        let (want, found) = (self.show(p), self.show(&Ty::Future(inner)));
+                        return err(
+                            format!("expected {want} (or a Future[{want}], which the pod waits for), found {found}"),
+                            a.span,
+                        );
+                    }
+                    wrap(a, ExprKind::PodWait);
+                }
+                _ => self.fit(a, &t, p)?,
+            }
         }
         Ok(*r)
     }

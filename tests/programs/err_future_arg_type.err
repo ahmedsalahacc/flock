@@ -1,0 +1,5 @@
+error[check]: expected float (or a Future[float], which the pod waits for), found Future[str]
+ --> tests/programs/err_future_arg_type.flk:7:31
+  |
+7 |   show(await pod[thread] half(n))
+  |                               ^

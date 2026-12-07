@@ -4,7 +4,7 @@ A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
 
-**Current status: Phase 5** — `pod[thread]`, `pod[isolated]` and `pod[gpu]`: run any call on another thread, in a separate process, or on any GPU (Vulkan, Metal, DX12 or OpenGL via `wgpu`).
+**Current status: Phase 6** — `pod[thread]`, `pod[isolated]` and `pod[gpu]`: run any call on another thread, in a separate process, or on any GPU (Vulkan, Metal, DX12 or OpenGL via `wgpu`). Pods can take other pods' futures, GPU results stay on the GPU between `pod[gpu]` calls, GPU kernels are fused, and `flock bench` compares every placement.
 
 ## Build and try it
 
@@ -20,6 +20,9 @@ cargo run -- gpus                                           # the GPUs Flock can
 cargo run -- run examples/phase5/saxpy.flk                  # the same function inline and on the GPU
 cargo run -- gpu-plan examples/phase5/softmax.flk           # how softmax becomes 4 GPU kernels
 cargo run --release -- run examples/phase5/bench.flk        # inline vs GPU timings
+cargo run --release -- run examples/phase6/pipeline.flk     # GPU -> isolated -> thread pipeline; crashes lose one frame
+cargo run --release -- run examples/phase6/train.flk        # chained GPU steps vs awaiting each one
+cargo run --release -- bench examples/phase6/softmax.flk    # the same program inline / thread / isolated / gpu
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
 cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
@@ -105,6 +108,14 @@ fn softmax(x: [f32]) -> [f32] {
 let probs = await pod[gpu] softmax(scores) else softmax(scores)   // inline if there's no GPU
 ```
 
+Pods can take other pods' futures and wait for them themselves, so a whole pipeline can be queued with one `await` at the end. Between `pod[gpu]` calls the data never leaves the GPU:
+
+```
+var w = pod[gpu] step(f32(0), xs, ys)
+for i in 0..1000 { w = pod[gpu] step(w, xs, ys) }      // queued on the GPU, no waiting
+show(await w)
+```
+
 See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes) and [GPU pods](docs/LANGUAGE.md#gpu-pods-podgpu).
 
 ## Speed
@@ -118,7 +129,7 @@ Phase 3 made values thread-safe (atomic reference counts), which costs about 10%
 
 ```
 src/
-  main.rs      CLI: run, check, repl, --version
+  main.rs      CLI: run, check, repl, gpus, gpu-plan, bench, --version
   lib.rs       Session: lex -> parse -> check -> interpret
   lexer.rs     source -> tokens
   parser.rs    tokens -> AST (recursive descent + Pratt precedence)
@@ -128,12 +139,14 @@ src/
   value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
   interp.rs    tree-walking interpreter; one per thread. Also starts pods and awaits them
   error.rs     errors with file:line:col and a caret snippet
-  gpu/         pod[gpu]: compiler to GPU steps (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
+  gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
+  bench.rs     flock bench: one run per placement, and the report
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
-  gpu/         programs that run on a GPU (skipped when none is available)
-examples/phase0/ ... examples/phase5/
+  gpu/         programs that run on a GPU (skipped when none is available; required on CI)
+  bench/       a small program for the `flock bench` test
+examples/phase0/ ... examples/phase6/
 docs/LANGUAGE.md  the language reference
 vscode-flock/     VS Code syntax highlighting
 ```

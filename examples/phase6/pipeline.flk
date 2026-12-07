@@ -1,0 +1,83 @@
+// A sensor pipeline that uses every placement:
+//
+//   frames ─▶ pod[gpu] denoise ─▶ pod[isolated] detect ─▶ pod[thread] summarize
+//
+// - denoise runs on the GPU.
+// - detect stands in for a flaky third-party detector: it runs in its own
+//   process, so when it crashes (here: on every 7th frame) only that frame is
+//   lost and the pipeline carries on.
+// - Nothing waits in between: each detect pod gets the GPU's future and waits
+//   for it itself, so the main thread just queues work and collects results.
+//
+//   flock run examples/phase6/pipeline.flk
+//   flock run --trace examples/phase6/pipeline.flk     (watch the pods overlap)
+
+struct Detection { frame: int, spikes: int, peak: f32 }
+struct Summary { frames: int, lost: int, spikes: int, peak: f32 }
+
+// A synthetic sensor frame: low noise, plus a spike every ~1000 samples.
+fn make_frame(seed: int, n: int) -> [f32] {
+  return map(0..n, (i) => {
+    let noise = f32((i * 7919 + seed * 104729) % 1000) * 0.001
+    let spike = if (i + seed * 37) % 997 == 0 { f32(5) } else { f32(0) }
+    noise + spike
+  })
+}
+
+// GPU: remove the frame's average and keep only what stands out.
+fn denoise(frame: [f32], threshold: f32) -> [f32] {
+  let mean = reduce(frame, (a, b) => a + b) / f32(len(frame))
+  return map(frame, (v) => if v - mean > threshold { v - mean } else { 0.0 })
+}
+
+// Isolated: count the spikes. Crashes on some frames, like real flaky code.
+fn detect(frame: int, signal: [f32]) -> Detection {
+  if frame % 7 == 6 {
+    exit(3)
+  }
+  let spikes = filter(signal, (v) => v > 0.0)
+  let peak = if len(spikes) > 0 { reduce(spikes, max) } else { f32(0) }
+  return Detection { frame: frame, spikes: len(spikes), peak: peak }
+}
+
+// Thread: combine the detections (a lost frame has spikes = -1).
+fn summarize(ds: [Detection]) -> Summary {
+  let found = filter(ds, (d) => d.spikes >= 0)
+  return Summary {
+    frames: len(ds),
+    lost: len(ds) - len(found),
+    spikes: fold(found, 0, (acc, d) => acc + d.spikes),
+    peak: fold(found, f32(0), (acc, d) => max(acc, d.peak)),
+  }
+}
+
+fn main() {
+  let frames = 14
+  let n = 200_000
+
+  let t0 = clock()
+  let raw = map(0..frames, (i) => make_frame(i, n))
+  let t1 = clock()
+
+  // Queue the whole pipeline: no `await` until the results are collected.
+  let detections = map(0..frames, (i) => {
+    let clean = pod[gpu] denoise(raw[i], 1.5)
+    pod[isolated] detect(i, clean)
+  })
+  let results = map(0..frames, (i) => {
+    await detections[i] else Detection { frame: i, spikes: -1, peak: f32(0) }
+  })
+  let summary = await pod[thread] summarize(results)
+  let t2 = clock()
+
+  for d in results {
+    if d.spikes < 0 {
+      show("frame " + str(d.frame) + ": lost (the detector crashed)")
+    } else {
+      show("frame " + str(d.frame) + ":", d.spikes, "spikes, peak", d.peak)
+    }
+  }
+  show("")
+  show(summary.frames, "frames,", summary.lost, "lost,", summary.spikes, "spikes, highest peak", summary.peak)
+  show("generate:", int((t1 - t0) * 1000), "ms   pipeline:", int((t2 - t1) * 1000), "ms")
+}

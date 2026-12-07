@@ -7,3 +7,8 @@ show(await pod[gpu] total(big), total(big))
 show(await pod[gpu] biggest(big))
 let t = await pod[gpu] twice(big)
 show(len(t), t[299_999], t == twice(big))
+// A map fused into a multi-pass reduce, and a zip_with fed by a fused map.
+fn sum_sq(xs: [f32]) -> f32 { return reduce(map(xs, (x) => x * x), (a, b) => a + b) }
+fn shifted(xs: [f32], ys: [f32]) -> [f32] { return zip_with(map(xs, (x) => x + 1.0), ys, (a, b) => a * b) }
+show(await pod[gpu] sum_sq(big), sum_sq(big))
+show(await pod[gpu] shifted(big, big) == shifted(big, big))

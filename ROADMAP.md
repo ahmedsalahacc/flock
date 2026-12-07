@@ -172,7 +172,7 @@ flock check examples/phase5/bad_gpu.flk      # "show is not allowed in pod[gpu]"
 # Run the same files on the Mac to prove portability.
 ```
 
-### Phase 6 — Efficiency + the validation demo  *(~1–2 weekends)*
+### Phase 6 — Efficiency + the validation demo  *(~1–2 weekends)*  ✅ done
 - GPU fusion: `map∘map` and `map -> reduce` become one kernel.
 - Keep arrays resident on the GPU between consecutive `pod[gpu]` calls (no round trip to CPU).
 - **Future chaining**: passing an un-awaited `pod[gpu]` future into another `pod[gpu]` call queues it on the GPU with no CPU sync. Only `await` forces a sync.
@@ -187,11 +187,14 @@ flock check examples/phase5/bad_gpu.flk      # "show is not allowed in pod[gpu]"
   ```
 - `flock bench <file>` times each kind (standalone / thread / cpu / gpu) of the same function.
 - Demo: a **pipeline** that uses all placements together, with a timing report. For example: generate/read frames → `pod[gpu]` filter → `pod[isolated]` detector (a crash doesn't stop the pipeline) → `pod[thread]` aggregation → results. This is where Flock's model clearly beats the alternatives.
+- *Done as: fusion merges a map into the one later step that uses it (map∘map, maps feeding a zip_with, map/zip_with→reduce); arrays used twice are kept, unused maps dropped; `flock gpu-plan` shows fused lines. Future chaining works for **every** pod kind: a pod call takes a `Future[T]` where `T` is expected and waits for it inside the pod (plain calls still need `await`). A `pod[gpu]` future completes when its work is submitted; the result stays on the GPU (f32 results too, computed by one GPU thread) and is read back only by `await`, so GPU→GPU chains never touch the CPU. Arrays are remembered on the GPU by identity (weak references, 512 MB cap), so the same array or an awaited GPU result isn't uploaded again; `--trace` reports uploaded / reused / chained per GPU pod. `flock bench` runs the whole program in a fresh process per placement (as written, inline, thread, isolated, gpu), forcing every pod call that way and falling back (with the reason) when a function can't. Demos: `pipeline.flk` (synthetic sensor frames), `train.flk` (chained gradient descent), `softmax.flk` (bench). Not done: fusing an array that's used twice (recomputing it), a thread pool.*
 
 **Done when / try it yourself**
 ```
 flock bench examples/phase6/softmax.flk      # inline vs thread vs pod vs gpu table
 flock run   examples/phase6/pipeline.flk     # the "pitch" program: a mixed-placement pipeline
+flock run   examples/phase6/train.flk        # chained GPU steps vs awaiting every step
+flock gpu-plan tests/gpu/fusion.flk          # which kernels were fused
 ```
 
 ### Phase 7 — Standard library  *(~4–6 weekends, in three steps)*

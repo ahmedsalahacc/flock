@@ -1,0 +1,27 @@
+// A pod call can take a future where the function takes its value: the pod
+// waits for it, the caller doesn't.
+fn slow_square(x: int) -> int {
+  var s = 0
+  for i in 0..x { s = s + x }
+  return s
+}
+
+fn add(a: int, b: int) -> int { return a + b }
+
+fn total(xs: [int]) -> int { return fold(xs, 0, (acc, x) => acc + x) }
+
+fn main() {
+  let a = pod[thread] slow_square(300)
+  let b = pod[thread] slow_square(400)
+  let c = pod[thread] add(a, b)            // waits for a and b inside the pod
+  show(await c)
+
+  // a chain, mixing kinds and plain values
+  let xs = pod[thread] map(0..5, (i) => i * 10)
+  let t = pod[isolated] total(xs)
+  let u = pod[thread] add(t, 1)
+  show(await u)
+
+  // the original futures can still be awaited
+  show(await a, await b)
+}

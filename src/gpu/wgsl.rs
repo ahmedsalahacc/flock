@@ -23,6 +23,9 @@ fn expr(gf: &GpuFn, e: &GExpr) -> String {
             format!("fk_scalars[{}u]", gf.scalar_index(e).expect("scalar"))
         }
         GExpr::Elem(k) => format!("e{k}"),
+        GExpr::Local(l) => format!("t{l}"),
+        // Only at the top of a body, where the kernel binds the lets.
+        GExpr::Let(_, v) => expr(gf, v),
         GExpr::Neg(x) => format!("(-{})", expr(gf, x)),
         GExpr::Not(x) => format!("(!{})", expr(gf, x)),
         GExpr::Bin(op, a, b) => format!("({} {} {})", expr(gf, a), op.symbol(), expr(gf, b)),
@@ -89,7 +92,11 @@ pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usi
     for k in &used {
         s.push_str(&format!("  let e{k} = fk_in{k}[i];\n"));
     }
-    s.push_str(&format!("  fk_out[i] = {};\n}}\n", expr(gf, body)));
+    let (lets, value) = body.split_lets();
+    for (l, e) in lets.iter().enumerate() {
+        s.push_str(&format!("  let t{l} = {};\n", expr(gf, e)));
+    }
+    s.push_str(&format!("  fk_out[i] = {};\n}}\n", expr(gf, value)));
     (s, used, uses_scalars)
 }
 
@@ -119,9 +126,57 @@ pub fn reduce_kernel(op: RedOp) -> String {
     s.push_str("@group(0) @binding(1) var<storage, read> fk_input: array<f32>;\n");
     s.push_str("@group(0) @binding(2) var<storage, read_write> fk_partial: array<f32>;\n");
     s.push_str("@group(0) @binding(3) var<storage, read_write> fk_scalars: array<f32>;\n");
-    s.push_str(&format!("var<workgroup> tmp: array<f32, {WORKGROUP}>;\n"));
+    s.push_str(&reduce_main(op, "v = fk_input[i];"));
+    s
+}
+
+/// The first pass of a reduction fused with the map that feeds it: each
+/// thread computes `body` for its element, then the workgroup combines them.
+/// Bindings: the uniform, the inputs the body reads, the partial results,
+/// then the scalars. Returns the code and which inputs it binds.
+pub fn fused_reduce_kernel(
+    gf: &GpuFn,
+    op: RedOp,
+    n_inputs: usize,
+    body: &GExpr,
+) -> (String, Vec<usize>) {
+    let used: Vec<usize> = (0..n_inputs)
+        .filter(|k| body.uses_elem(*k as u32))
+        .collect();
+    let mut s = String::from(HEADER);
+    s.push_str(&pow_helper());
+    for (b, k) in used.iter().enumerate() {
+        s.push_str(&format!(
+            "@group(0) @binding({}) var<storage, read> fk_in{k}: array<f32>;\n",
+            b + 1
+        ));
+    }
+    let next = used.len() + 1;
     s.push_str(&format!(
-        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ v = fk_input[i]; }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  // A 2-D dispatch can launch more workgroups than there are partial\n  // results; those don't write. (Every thread still reaches each barrier:\n  // returning early before one crashes some drivers, e.g. WARP.)\n  if (lid.x == 0u && wg < (fk_meta.n + {}u) / {WORKGROUP}u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
+        "@group(0) @binding({next}) var<storage, read_write> fk_partial: array<f32>;\n"
+    ));
+    s.push_str(&format!(
+        "@group(0) @binding({}) var<storage, read_write> fk_scalars: array<f32>;\n",
+        next + 1
+    ));
+    let mut load = String::new();
+    for k in &used {
+        load.push_str(&format!("let e{k} = fk_in{k}[i]; "));
+    }
+    let (lets, value) = body.split_lets();
+    for (l, e) in lets.iter().enumerate() {
+        load.push_str(&format!("let t{l} = {}; ", expr(gf, e)));
+    }
+    load.push_str(&format!("v = {};", expr(gf, value)));
+    s.push_str(&reduce_main(op, &load));
+    (s, used)
+}
+
+/// The body of a reduction pass; `load` sets `v` for element `i`.
+fn reduce_main(op: RedOp, load: &str) -> String {
+    let mut s = format!("var<workgroup> tmp: array<f32, {WORKGROUP}>;\n");
+    s.push_str(&format!(
+        "@compute @workgroup_size({WORKGROUP})\nfn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {{\n  let wg = wid.x + wid.y * nwg.x;\n  let i = wg * {WORKGROUP}u + lid.x;\n  var v = {};\n  if (i < fk_meta.n) {{ {load} }}\n  tmp[lid.x] = v;\n  workgroupBarrier();\n  for (var s = {}u; s > 0u; s = s >> 1u) {{\n    if (lid.x < s) {{ tmp[lid.x] = {}; }}\n    workgroupBarrier();\n  }}\n  // A 2-D dispatch can launch more workgroups than there are partial\n  // results; those don't write. (Every thread still reaches each barrier:\n  // returning early before one crashes some drivers, e.g. WARP.)\n  if (lid.x == 0u && wg < (fk_meta.n + {}u) / {WORKGROUP}u) {{\n    if (fk_meta.is_final == 1u) {{ fk_scalars[fk_meta.out_slot] = tmp[0]; }} else {{ fk_partial[wg] = tmp[0]; }}\n  }}\n}}\n",
         identity(op),
         WORKGROUP / 2,
         combine(op, "tmp[lid.x]", "tmp[lid.x + s]"),
@@ -130,10 +185,29 @@ pub fn reduce_kernel(op: RedOp) -> String {
     s
 }
 
+/// The code of every shader a step uses, in order (a reduction whose first
+/// pass is fused with a map uses two: the fused pass, then plain passes).
+pub fn step_kernels(gf: &GpuFn, step: &super::Step) -> Vec<String> {
+    match step {
+        super::Step::Map { inputs, body, .. } => vec![map_kernel(gf, inputs.len(), body).0],
+        super::Step::Reduce {
+            inputs, body, op, ..
+        } => {
+            if step.is_plain_reduce() {
+                vec![reduce_kernel(*op)]
+            } else {
+                vec![
+                    fused_reduce_kernel(gf, *op, inputs.len(), body).0,
+                    reduce_kernel(*op),
+                ]
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Span;
     use crate::gpu::{ArraySource, GResult, Step};
 
     /// Parse and validate WGSL with naga, the same front end wgpu uses.
@@ -156,14 +230,16 @@ mod tests {
             arrays: vec![
                 ArraySource::Param(0),
                 ArraySource::Param(1),
-                ArraySource::Computed,
+                ArraySource::Computed { len_of: 0 },
             ],
+            same_len: vec![],
             n_reductions: 1,
             steps: vec![Step::Reduce {
-                input: 0,
+                inputs: vec![0],
+                body: GExpr::Elem(0),
                 op: RedOp::Max,
                 slot: 0,
-                span: Span::new(1, 1, 1),
+                lines: vec![1],
             }],
             result: GResult::Array(2),
         }
@@ -209,6 +285,29 @@ mod tests {
         for op in [RedOp::Sum, RedOp::Product, RedOp::Max, RedOp::Min] {
             validate(&reduce_kernel(op));
         }
+    }
+
+    #[test]
+    fn fused_reduce_kernels_are_valid_wgsl() {
+        use crate::ast::BinOp;
+        let gf = sample_fn();
+        // (x * y + param) reduced with max, reading inputs 0 and 1
+        let body = GExpr::Bin(
+            BinOp::Add,
+            Box::new(GExpr::Bin(
+                BinOp::Mul,
+                Box::new(GExpr::Elem(0)),
+                Box::new(GExpr::Elem(1)),
+            )),
+            Box::new(GExpr::Param(0)),
+        );
+        let (src, used) = fused_reduce_kernel(&gf, RedOp::Max, 2, &body);
+        assert_eq!(used, vec![0, 1]);
+        validate(&src);
+        // only input 1 read
+        let (src, used) = fused_reduce_kernel(&gf, RedOp::Sum, 2, &GExpr::Elem(1));
+        assert_eq!(used, vec![1]);
+        validate(&src);
     }
 
     /// Above 65,535 × 256 elements the dispatch is 2-D and launches more

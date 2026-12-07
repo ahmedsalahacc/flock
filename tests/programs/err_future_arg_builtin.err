@@ -1,0 +1,6 @@
+error[check]: cannot map over a Future[[int]] (use an array, range or string)
+ --> tests/programs/err_future_arg_builtin.flk:7:30
+  |
+7 |   show(await pod[thread] map(f, (x) => x * 2))
+  |                              ^
+  = note: a pod waits for future arguments only when it calls a function: `await` the future first, or put the call in a function (`fn f(xs: [int]) -> [int] { return map(xs, ...) }`) and run `pod[...] f(future)`

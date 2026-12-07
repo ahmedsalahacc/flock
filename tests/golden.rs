@@ -551,21 +551,195 @@ fn gpu_runtime_errors() {
     let file = dir.join("gpuerr.flk");
     fs::write(
         &file,
-        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] top(e))\n",
+        "fn top(xs: [f32]) -> f32 { return reduce(xs, max) }\nfn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }\nfn add2(a: [f32], b: [f32]) -> [f32] { return map(zip_with(map(a, (x) => x * 2.0), b, (x, y) => x + y), (x) => x - 1.0) }\nlet e: [f32] = []\nlet one: [f32] = [1]\nlet two: [f32] = [1, 2]\nshow(await pod[gpu] add(one, two) else [])\nshow(await pod[gpu] add2(one, two) else [])\nshow(await pod[gpu] top(pod[gpu] add(one, two)) else -1)\nshow(await pod[gpu] top(e))\n",
     )
     .unwrap();
     let (ok, stdout, stderr) = flock_env(&["run", file.to_str().unwrap()], &[]);
     let _ = fs::remove_dir_all(&dir);
     assert!(!ok);
-    assert_eq!(stdout, "[]\n");
+    // The length check still happens when the zip_with is fused with maps.
+    // ... and a pod[gpu] waiting for a failed one fails too.
+    assert_eq!(stdout, "[]\n[]\n-1.0\n");
     assert!(
         stderr.contains("`reduce` of an empty array"),
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("inside `pod[gpu]` #2 (`top`)"),
+        stderr.contains("inside `pod[gpu]` #5 (`top`)"),
         "stderr: {stderr}"
     );
+}
+
+// pod[gpu] results passed to other pod[gpu] calls stay on the GPU, and an
+// array already on the GPU isn't uploaded again (see `--trace`).
+#[test]
+fn gpu_data_stays_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let (ok, _, stderr) = flock_env(&["run", "--trace", "tests/gpu/chaining.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let submitted: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("submitted to the GPU"))
+        .collect();
+    assert!(submitted.len() >= 6, "{stderr}");
+    // `xs` is uploaded once, by the first pod; every later use finds it.
+    let uploads = submitted
+        .iter()
+        .filter(|l| !l.contains(": 0 array(s) uploaded"))
+        .count();
+    assert_eq!(uploads, 1, "{stderr}");
+    assert!(submitted[0].contains("1 array(s) uploaded"), "{stderr}");
+    // `total(a)` gets `a` straight from the GPU; `shift(xs, s)` too for `s`.
+    assert!(
+        submitted[1].contains("1 result(s) of earlier pod[gpu]s used on the GPU"),
+        "{stderr}"
+    );
+    assert!(
+        submitted[2].contains("1 already on the GPU, 1 result(s)"),
+        "{stderr}"
+    );
+    // The loop's steps chain two results each (`step(w, w)`).
+    assert!(
+        submitted.iter().any(|l| l.contains("2 result(s)")),
+        "{stderr}"
+    );
+    // `total(r)`, with `r` awaited from an earlier pod[gpu], finds it on the GPU.
+    assert!(
+        submitted
+            .last()
+            .unwrap()
+            .contains("0 array(s) uploaded, 1 already on the GPU, 0 result(s)"),
+        "{stderr}"
+    );
+}
+
+// `flock bench` runs the program once per placement and compares.
+#[test]
+fn bench_command() {
+    let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/small.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let header = stdout.lines().nth(2).unwrap();
+    for col in ["as written", "inline", "thread", "isolated", "gpu"] {
+        assert!(header.contains(col), "{stdout}");
+    }
+    assert!(
+        stdout.lines().any(|l| l.starts_with("whole program")),
+        "{stdout}"
+    );
+    assert!(stdout.lines().any(|l| l.starts_with("scale")), "{stdout}");
+    assert!(stdout.lines().any(|l| l.starts_with("count")), "{stdout}");
+    let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+    if gpu_available() {
+        // Every run printed the same thing, and `count` can't go to the GPU.
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["output", "-", "same", "same", "same", "same"],
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("* gpu: `count` ran as written: pod[gpu] functions take `f32` and `[f32]` parameters"),
+            "{stdout}"
+        );
+    }
+    // A lambda run in a pod isn't mistaken for the first named function.
+    if gpu_available() {
+        let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/lambda.flk"], &[]);
+        assert!(ok, "{stderr}");
+        let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["output", "-", "same", "same", "same", "same"],
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("* gpu: `a lambda` ran as written"),
+            "{stdout}"
+        );
+    }
+    // Without a GPU, that column is skipped and the others still run.
+    let (ok, stdout, _) = flock_env(&["bench", "tests/bench/small.flk"], &[("FLOCK_GPU", "off")]);
+    assert!(ok);
+    let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+    assert_eq!(
+        output.split_whitespace().collect::<Vec<_>>(),
+        // `as written` fails at the pod[gpu]'s await; the others don't use the GPU.
+        ["output", "failed", "-", "same", "same", "-"],
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("* gpu: no GPU available: disabled by FLOCK_GPU=off"),
+        "{stdout}"
+    );
+}
+
+// The Phase 6 demo: GPU -> isolated -> thread, where the isolated detector
+// crashes on some frames and only those frames are lost.
+#[test]
+fn pipeline_demo_loses_only_crashed_frames() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let (ok, stdout, stderr) = flock_env(&["run", "examples/phase6/pipeline.flk"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("frame 6: lost (the detector crashed)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("frame 13: lost (the detector crashed)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("frame 7: 200 spikes"), "{stdout}");
+    assert!(
+        stdout.contains("14 frames, 2 lost, 2403 spikes"),
+        "{stdout}"
+    );
+}
+
+// Every example checks, except the ones that show an error on purpose.
+#[test]
+fn examples_check() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let on_purpose = ["bad.flk", "type_err.flk", "unused.flk", "bad_gpu.flk"];
+    for dir in fs::read_dir(&root).unwrap() {
+        for f in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = f.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !name.ends_with(".flk") || on_purpose.contains(&name.as_str()) {
+                continue;
+            }
+            let (ok, _, stderr) = flock_env(&["check", path.to_str().unwrap()], &[]);
+            assert!(ok, "{name}: {stderr}");
+        }
+    }
+}
+
+/// The "as written" time of `name` in a `flock bench` report, in ms.
+fn bench_ms(report: &str, name: &str) -> f64 {
+    let row = report
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(name))
+        .unwrap_or_else(|| panic!("no row for {name}:\n{report}"));
+    row.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+// `flock bench` times a pod from when its future arguments are ready, and
+// doesn't count a pod[gpu]'s submission twice.
+#[test]
+fn bench_doesnt_count_waiting_for_arguments() {
+    let (ok, stdout, stderr) = flock_env(&["bench", "tests/bench/waiting.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let (slow, inc) = (bench_ms(&stdout, "slow"), bench_ms(&stdout, "inc"));
+    assert!(inc < slow / 4.0, "inc {inc} ms, slow {slow} ms:\n{stdout}");
+    if gpu_available() {
+        let (make, total) = (bench_ms(&stdout, "make"), bench_ms(&stdout, "total"));
+        assert!(
+            total < make / 2.0,
+            "total {total} ms, make {make} ms:\n{stdout}"
+        );
+    }
 }
 
 // `flock gpu-plan` shows how a GPU function is split into kernels (no GPU needed).
@@ -583,6 +757,58 @@ fn gpu_plan_command() {
         "{stdout}"
     );
     assert!(stdout.contains("kernel 4: map (a1) -> a2"), "{stdout}");
+    // Fusion: map∘map, zip_with fed by maps, and map→reduce are one kernel each;
+    // an array used twice is not fused.
+    let (ok, stdout, _) = flock_env(&["gpu-plan", "tests/gpu/fusion.flk"], &[]);
+    assert!(ok);
+    for (name, kernels) in [
+        ("chain", 1),
+        ("mixed", 1),
+        ("norm", 1),
+        ("dot_mean", 1),
+        ("twice", 3),
+        ("unused", 1),
+        ("same_input", 1),
+        ("wide", 2),
+    ] {
+        let s = if kernels == 1 { "" } else { "s" };
+        assert!(
+            stdout.contains(&format!("pod[gpu] {name}:")) && stdout.contains(&format!("{name}: ")),
+            "{stdout}"
+        );
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("pod[gpu] {name}:")))
+            .unwrap();
+        assert!(
+            line.ends_with(&format!("{kernels} kernel(s)")),
+            "{line} ({s})"
+        );
+    }
+    assert!(
+        stdout.contains("kernel 1: map (a0) -> a3 (lines 6, 7, 8, fused into one kernel)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "kernel 1: map (a0) and reduce sum -> r0 (lines 20, 21, fused into one kernel)"
+        ),
+        "{stdout}"
+    );
+    // No fused kernel reads more than 6 arrays (+ output + scalars = 8).
+    for line in stdout
+        .lines()
+        .filter(|l| l.contains("kernel ") && l.contains("map ("))
+    {
+        let inputs = line
+            .split("map (")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        assert!(inputs.split(", ").count() <= 6, "{line}");
+    }
     let (ok, stdout, _) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/softmax.flk"], &[]);
     assert!(ok);
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");

@@ -1,0 +1,7 @@
+// Only pod calls wait for future arguments; a plain call needs `await`.
+fn inc(x: int) -> int { return x + 1 }
+
+fn main() {
+  let f = pod[thread] inc(1)
+  show(inc(f))
+}

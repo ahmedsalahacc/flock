@@ -207,6 +207,9 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    /// A future passed as an argument of a `pod[...]` call where the function
+    /// takes its value (inserted by the checker): the pod waits for it.
+    PodWait(Box<Expr>),
     /// `await future` waits for a pod's result; `await future else value`
     /// gives `value` instead if the pod failed or crashed.
     Await {
@@ -291,7 +294,10 @@ impl Defs {
             | ExprKind::Str(_)
             | ExprKind::Var { .. } => {}
             ExprKind::Array(items) => items.iter().for_each(|x| self.visit_expr(x)),
-            ExprKind::Unary(_, x) | ExprKind::ToFloat(x) | ExprKind::ToF32(x) => self.visit_expr(x),
+            ExprKind::Unary(_, x)
+            | ExprKind::ToFloat(x)
+            | ExprKind::ToF32(x)
+            | ExprKind::PodWait(x) => self.visit_expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) | ExprKind::Range(a, b) => {
                 self.visit_expr(a);
                 self.visit_expr(b);
