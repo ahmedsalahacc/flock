@@ -977,7 +977,11 @@ impl Interpreter {
                     for (v, wait) in args.into_iter().zip(&waits) {
                         ready.push(match (v, wait) {
                             (Value::Future(cell), true) => {
-                                match wait_argument(&cell, gpu_fn.is_some(), span) {
+                                let arg = wait_argument(&cell, gpu_fn.is_some(), span);
+                                // Like `await`: stop tracking it, so its result
+                                // is freed once nothing else uses it.
+                                worker.rt.forget(cell.id);
+                                match arg {
                                     Ok(a) => a,
                                     Err(e) => return Err(e),
                                 }
@@ -1697,8 +1701,6 @@ mod tests {
         assert_eq!(rt.pods().len(), 0, "awaited pods are still tracked");
     }
 
-    // Review #5 (re-review): a pod must get the same native stack as the main
-    // program, so recursion that works inline also works in a pod.
     // Review of PR #10: a loop that queues pods much faster than they run
     // (each waits for a slow one) must not start them all at once.
     #[test]
@@ -1713,6 +1715,23 @@ mod tests {
         );
     }
 
+    // Review of PR #10: a pod that has waited for its future argument must
+    // stop tracking it, like `await` does. Otherwise a chain of pod[gpu]s
+    // keeps up to MAX_LIVE_PODS results in GPU memory until the program ends.
+    #[test]
+    fn chained_pods_are_not_kept() {
+        let rt = run_program(
+            "fn slow() -> int {\n  var s = 0\n  for i in 0..200_000 { s = s + 1 }\n  return s\n}\nfn inc(x: int) -> int { return x + 1 }\nvar w = pod[thread] slow()\nfor i in 0..100 { w = pod[thread] inc(w) }\nshow(await w)\n",
+        );
+        assert_eq!(
+            rt.pods().len(),
+            0,
+            "pods used as arguments are still tracked"
+        );
+    }
+
+    // Review #5 (re-review): a pod must get the same native stack as the main
+    // program, so recursion that works inline also works in a pod.
     #[test]
     fn pod_stack_matches_main_thread() {
         assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);
