@@ -427,7 +427,8 @@ If two enums have a variant with the same name (`Room.Closet` and `Furniture.Clo
 - `show` prints a variant the way you'd write it: `Circle(2.0)`, `Rect { width: 4.0, length: 5.0 }`, `Closet`. `type_of` gives the enum's name: `"Room"`.
 - `==` is true when both are the same variant holding equal data: `Circle(1.0) == Circle(1.0)` is `true`, `Circle(1.0) == Closet` is `false`.
 - Enums can hold arrays, structs and other enums, including themselves: `enum Tree { Leaf(int), Node(Tree, Tree) }`.
-- Enum values can be sent to every kind of pod.
+- Building a variant isn't a function call, so it can't run in a pod: `pod[thread] Some(3)` is an error.
+- Enum values can be passed to and returned from `pod[thread]` and `pod[isolated]` calls. `pod[gpu]` functions only take `f32` and `[f32]`, so not enums.
 
 An enum's data can't be read with `.` (`lobby.radius` is an error): to get at it, use `match`.
 
@@ -453,6 +454,8 @@ fn floor_area(room: Room) -> float {
 ```
 
 Each arm is `pattern => result`. The result is any expression, or a `{ ... }` block whose last line is the result (like an `if` branch). Arms are separated by commas or new lines.
+
+When the `match` is used as a value, **every arm must give the same type**. As with `if`, int arms next to a float arm (or where a float is expected) become floats: `match b { true => 1, false => 2.5 }` is a float.
 
 ### Where the names in a pattern come from
 
@@ -483,7 +486,7 @@ match room {
 }
 ```
 
-These names exist only inside their arm, and they are ordinary `let`s: they can't be reassigned.
+These names exist only inside their arm, and they are ordinary `let`s: they can't be reassigned. Each name can appear only once in a pattern: `Two(a, a)` is an error (write `Two(a, b)`, or `_` for a value you skip).
 
 ### Every case must be handled
 
@@ -493,7 +496,7 @@ The checker makes sure every possible value fits some arm:
 error[check]: this `match` doesn't handle `Closet` (add an arm for it, or `_ => ...` at the end for everything else)
 ```
 
-- An arm that can never run is an error too: one after `_ => ...`, or a variant that an earlier arm already handles in full.
+- An arm that can never run is an error too: one after `_ => ...`, or one whose values the arms before it already handle. In `match o { Some(_) => 1, Some(2) => 2, None => 3 }`, the `Some(2)` arm is an error because `Some(_)` already takes every `Some`.
 - This goes inside patterns: `Some(Circle(r)) => ...` doesn't cover a `Some` holding a `Rect`, and the error says `Some(Rect { .. })` isn't handled.
 - Arms with an `if` guard (below) don't count as handling anything, because the guard might be false.
 
@@ -539,6 +542,8 @@ match n {
   _ => "positive",
 }
 ```
+
+A guard can use brackets like any condition: `x if (x > 10 or x < -10) and big => ...`.
 
 ### `match` as a statement
 
@@ -636,6 +641,8 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 
 - **Types are worked out at each use**: `first([3, 4])` uses `T = int`, and `first(["a"])` uses `T = str`. You don't write them at the call.
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
+- **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
+- **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
 ---

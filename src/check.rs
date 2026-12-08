@@ -456,6 +456,29 @@ impl Checker {
                 if is_builtin_type(&def.name) {
                     return err(format!("`{}` is a built-in type name", def.name), def.span);
                 }
+                if let Some(&e) = self.enum_ids.get(&def.name) {
+                    let what = if e == self.option_id() || e == self.result_id() {
+                        "a built-in enum"
+                    } else {
+                        "an enum"
+                    };
+                    return err(
+                        format!(
+                            "`{}` is already {what}: pick another name for the struct",
+                            def.name
+                        ),
+                        def.span,
+                    );
+                }
+                if let Some(&(e, _)) = self.variant_names.get(&def.name).and_then(|v| v.first()) {
+                    return err(
+                        format!(
+                            "`{}` is already a variant of `{}`: pick another name for the struct",
+                            def.name, self.tt.enums[e as usize].name
+                        ),
+                        def.span,
+                    );
+                }
                 let id = self.tt.structs.len() as u32;
                 let params = def.params.iter().map(|p| self.tt.new_param(p)).collect();
                 self.tt.structs.push(StructInfo {
@@ -568,6 +591,11 @@ impl Checker {
                 }
                 let ret = match &def.ret {
                     Some(t) => self.resolve_type(t)?,
+                    // A generic function's return type is never inferred:
+                    // its uses can come before its body is checked, and each
+                    // use needs its own copy of the type. Without `-> T` it
+                    // returns ().
+                    None if !tparams.is_empty() => Ty::Unit,
                     None => self.tt.fresh(),
                 };
                 self.type_scope.clear();
@@ -1042,10 +1070,16 @@ impl Checker {
                             let t = self.check_expr(e, None)?;
                             if !self.tt.is_unit(&t) {
                                 let name = self.ctx().name.clone();
-                                let what =
-                                    name.map_or("this lambda".to_string(), |n| format!("`{n}`"));
+                                let what = name
+                                    .as_ref()
+                                    .map_or("this lambda".to_string(), |n| format!("`{n}`"));
+                                let hint = if name.is_some() && !self.type_scope.is_empty() {
+                                    " (a generic function must write its return type, e.g. `-> T`)"
+                                } else {
+                                    ""
+                                };
                                 return err(
-                                    format!("{what} doesn't declare a return type, so it can't return {}", self.an(&t)),
+                                    format!("{what} doesn't declare a return type, so it can't return {}{hint}", self.an(&t)),
                                     e.span,
                                 );
                             }
@@ -1696,6 +1730,7 @@ impl Checker {
                         return err(format!("unknown struct `{name}`"), span);
                     };
                     let (t, ftys) = self.variant_types(en, v);
+                    self.expect_result(&t, expected);
                     let vl = self.tt.enums[en as usize].variants[v as usize]
                         .layout
                         .clone();
@@ -1731,6 +1766,8 @@ impl Checker {
                 };
                 let info = self.tt.structs[id as usize].clone();
                 let map = self.tt.instantiate(&info.params);
+                let t = Ty::Struct(id, map.iter().map(|(_, t)| t.clone()).collect());
+                self.expect_result(&t, expected);
                 let info = StructInfo {
                     fields: info
                         .fields
@@ -1762,7 +1799,7 @@ impl Checker {
                     positions.push(pos as u32);
                 }
                 *layout = Some(info.layout.clone());
-                Ok(Ty::Struct(id, map.into_iter().map(|(_, t)| t).collect()))
+                Ok(t)
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
@@ -2044,7 +2081,7 @@ impl Checker {
                             return self.builtin_call(b, args, expected, span);
                         }
                         let what = format!("`{name}`");
-                        return self.call_type_in(&t, args, span, &what, pod);
+                        return self.call_type_in(&t, args, expected, span, &what, pod);
                     }
                 }
             };
@@ -2052,10 +2089,16 @@ impl Checker {
                 unreachable!()
             };
             let name = name.clone();
-            return self.variant_call(e, v, &name, args, span, pod);
+            if pod {
+                return err(
+                    format!("`{name}(...)` builds a value, there's nothing to run in a pod: remove `pod[...]`"),
+                    span,
+                );
+            }
+            return self.variant_call(e, v, &name, args, expected, span);
         }
         let t = self.check_expr(callee, None)?;
-        self.call_type_in(&t, args, span, "this function", pod)
+        self.call_type_in(&t, args, expected, span, "this function", pod)
     }
 
     /// `match value { arms }`. `discard`: the result isn't used (`Some(fn
@@ -2069,55 +2112,86 @@ impl Checker {
         discard: Option<Option<&str>>,
     ) -> CResult<Ty> {
         let vt = self.check_expr(value, None)?;
-        let mut result: Option<Ty> = None;
-        let mut first_span = span;
+        // Each arm's type; the first arm's type is the hint for the rest.
+        let mut types: Vec<Ty> = Vec::new();
         for arm in arms.iter_mut() {
             self.ctx().scopes.push(HashMap::new());
-            let r = self.check_arm(arm, &vt, expected, discard, &mut result, &mut first_span);
+            let hint = expected.cloned().or_else(|| types.first().cloned());
+            let r = self.check_arm(arm, &vt, hint.as_ref(), discard);
             self.ctx().scopes.pop();
-            r?;
+            if let Some(t) = r? {
+                types.push(t);
+            }
         }
         self.check_exhaustive(&vt, arms, span)?;
-        Ok(result.unwrap_or(Ty::Unit))
+        if discard.is_some() || types.is_empty() {
+            return Ok(Ty::Unit);
+        }
+        // All arms give the same type, except that int arms next to a float
+        // arm (or where a float is expected) become floats, as with `if`.
+        let is = |this: &Self, t: &Ty, want: Ty| this.tt.resolve(t) == want;
+        let numeric = types
+            .iter()
+            .all(|t| matches!(self.tt.resolve(t), Ty::Int | Ty::Float | Ty::Var(_)));
+        let wants_float = numeric
+            && (expected.is_some_and(|t| is(self, t, Ty::Float))
+                || types.iter().any(|t| is(self, t, Ty::Float)));
+        let target_arm = if wants_float {
+            types.iter().position(|t| is(self, t, Ty::Float))
+        } else {
+            None
+        }
+        .unwrap_or(0);
+        let target = if wants_float {
+            Ty::Float
+        } else {
+            types[0].clone()
+        };
+        let target_line = arms[target_arm].span.line;
+        for (arm, t) in arms.iter_mut().zip(types.iter()) {
+            if self.fit(&mut arm.body, t, &target).is_err() {
+                return err(
+                    format!(
+                        "this arm gives {}, but the arm on line {} gives {}: every arm of a `match` must give the same type",
+                        self.an(t),
+                        target_line,
+                        self.an(&target)
+                    ),
+                    arm.body.span,
+                );
+            }
+        }
+        Ok(target)
     }
 
+    /// Checks one arm: its pattern, guard and body. Returns the body's type,
+    /// or `None` when the `match` is a statement whose value is unused.
     fn check_arm(
         &mut self,
         arm: &mut Arm,
         vt: &Ty,
-        expected: Option<&Ty>,
+        hint: Option<&Ty>,
         discard: Option<Option<&str>>,
-        result: &mut Option<Ty>,
-        first_span: &mut Span,
-    ) -> CResult<()> {
+    ) -> CResult<Option<Ty>> {
         self.check_pattern(&mut arm.pattern, vt)?;
+        let mut names = Vec::new();
+        bound_names(&arm.pattern, &mut names);
+        for (i, (name, span)) in names.iter().enumerate() {
+            if names[..i].iter().any(|(n, _)| n == name) {
+                return err(
+                    format!("`{name}` is bound twice in this pattern: give each value its own name (or `_` to skip it)"),
+                    *span,
+                );
+            }
+        }
         if let Some(g) = &mut arm.guard {
             self.check_cond(g, "a `match` guard (`if ...`)")?;
         }
         if let Some(fn_name) = discard {
-            return self.check_discarded(&mut arm.body, fn_name);
+            self.check_discarded(&mut arm.body, fn_name)?;
+            return Ok(None);
         }
-        match result.clone() {
-            None => {
-                *result = Some(self.check_expr(&mut arm.body, expected)?);
-                *first_span = arm.span;
-            }
-            Some(first) => {
-                let t = self.check_expr(&mut arm.body, Some(&first))?;
-                if self.fit(&mut arm.body, &t, &first).is_err() {
-                    return err(
-                        format!(
-                            "this arm gives {}, but the arm on line {} gives {}: every arm of a `match` must give the same type",
-                            self.an(&t),
-                            first_span.line,
-                            self.an(&first)
-                        ),
-                        arm.body.span,
-                    );
-                }
-            }
-        }
-        Ok(())
+        Ok(Some(self.check_expr(&mut arm.body, hint)?))
     }
 
     /// Check a pattern against the type of the value being matched, and
@@ -2347,6 +2421,27 @@ impl Checker {
                 }
             }
         }
+        // Any other arm that only matches values earlier arms already take.
+        // (Arms with a guard don't take anything for sure.)
+        for (i, arm) in arms.iter().enumerate() {
+            let earlier: Vec<Vec<Option<&Pattern>>> = arms[..i]
+                .iter()
+                .filter(|a| a.guard.is_none())
+                .map(|a| vec![Some(&a.pattern)])
+                .collect();
+            if !earlier.is_empty()
+                && !self.useful(
+                    earlier,
+                    vec![Some(&arm.pattern)],
+                    std::slice::from_ref(&resolved),
+                )
+            {
+                return err(
+                    "this arm is never reached: the arms before it already handle every value it matches",
+                    arm.span,
+                );
+            }
+        }
         if all_at.is_some() {
             return Ok(());
         }
@@ -2524,6 +2619,156 @@ impl Checker {
         }
     }
 
+    /// Is there a value that row `q` matches but none of `rows` do? (The
+    /// usual pattern-matrix usefulness check, like `witness`.) It may answer
+    /// yes when unsure, so an arm is only reported as unreachable for sure.
+    fn useful<'p>(
+        &self,
+        rows: Vec<Vec<Option<&'p Pattern>>>,
+        q: Vec<Option<&'p Pattern>>,
+        tys: &[Ty],
+    ) -> bool {
+        if tys.is_empty() {
+            return rows.is_empty();
+        }
+        // `a | b` in q: useful if either alternative is.
+        if let Some(PatternKind::Or(alts)) = q[0].map(|p| &p.kind) {
+            return alts.iter().any(|a| {
+                let mut q = q.clone();
+                q[0] = Some(a);
+                self.useful(rows.clone(), q, tys)
+            });
+        }
+        let mut flat: Vec<Vec<Option<&Pattern>>> = Vec::new();
+        for row in rows {
+            match row[0].map(|p| &p.kind) {
+                Some(PatternKind::Or(alts)) => {
+                    for a in alts {
+                        let mut r = row.clone();
+                        r[0] = Some(a);
+                        flat.push(r);
+                    }
+                }
+                _ => flat.push(row),
+            }
+        }
+        let is_wild = |p: &Option<&Pattern>| {
+            matches!(
+                p.map(|p| &p.kind),
+                None | Some(PatternKind::Wildcard) | Some(PatternKind::Bind { .. })
+            )
+        };
+        let rest_tys = &tys[1..];
+        let drop_first = |rows: &[Vec<Option<&'p Pattern>>]| -> Vec<Vec<Option<&'p Pattern>>> {
+            rows.iter()
+                .filter(|r| is_wild(&r[0]))
+                .map(|r| r[1..].to_vec())
+                .collect()
+        };
+        // Nothing looks inside this column: skip it.
+        if is_wild(&q[0]) && flat.iter().all(|r| is_wild(&r[0])) {
+            return self.useful(drop_first(&flat), q[1..].to_vec(), rest_tys);
+        }
+        match self.tt.resolve(&tys[0]) {
+            Ty::Enum(e, args) => {
+                let info = &self.tt.enums[e as usize];
+                let map: Vec<(u32, Ty)> = info.params.iter().copied().zip(args).collect();
+                // The fields of variant `vi` in a pattern, or None if the
+                // pattern is another variant.
+                let fields = |p: &Option<&'p Pattern>, vi: usize, n: usize| {
+                    if is_wild(p) {
+                        return Some(vec![None; n]);
+                    }
+                    match p.map(|p| &p.kind) {
+                        Some(PatternKind::Variant {
+                            resolved: (_, v),
+                            args,
+                            ..
+                        }) if *v as usize == vi => Some(match args {
+                            VariantPats::Unit => Vec::new(),
+                            VariantPats::Positional(ps) => ps.iter().map(Some).collect(),
+                            VariantPats::Named { fields, .. } => {
+                                let mut cols = vec![None; n];
+                                for (_, p, i) in fields {
+                                    cols[*i as usize] = Some(p);
+                                }
+                                cols
+                            }
+                        }),
+                        _ => None,
+                    }
+                };
+                info.variants.iter().enumerate().any(|(vi, variant)| {
+                    let n = variant.fields.len();
+                    let Some(mut q2) = fields(&q[0], vi, n) else {
+                        return false;
+                    };
+                    q2.extend(q[1..].iter().copied());
+                    let spec: Vec<Vec<Option<&Pattern>>> = flat
+                        .iter()
+                        .filter_map(|r| {
+                            let mut h = fields(&r[0], vi, n)?;
+                            h.extend(r[1..].iter().copied());
+                            Some(h)
+                        })
+                        .collect();
+                    let mut sub_tys: Vec<Ty> = variant
+                        .fields
+                        .iter()
+                        .map(|t| self.tt.subst(t, &map))
+                        .collect();
+                    sub_tys.extend(rest_tys.iter().cloned());
+                    self.useful(spec, q2, &sub_tys)
+                })
+            }
+            Ty::Bool => [true, false].iter().any(|&b| {
+                let takes = |p: &Option<&Pattern>| {
+                    is_wild(p)
+                        || matches!(p.map(|p| &p.kind), Some(PatternKind::Bool(x)) if *x == b)
+                };
+                if !takes(&q[0]) {
+                    return false;
+                }
+                let spec: Vec<_> = flat
+                    .iter()
+                    .filter(|r| takes(&r[0]))
+                    .map(|r| r[1..].to_vec())
+                    .collect();
+                self.useful(spec, q[1..].to_vec(), rest_tys)
+            }),
+            _ => {
+                // Ints, strings, ...: a literal in q is taken by a row with
+                // a wildcard, the same literal, or a range around it. A
+                // wildcard or range in q always has values left over.
+                let covers = |r: &Option<&Pattern>| -> bool {
+                    if is_wild(r) {
+                        return true;
+                    }
+                    match (q[0].map(|p| &p.kind), r.map(|p| &p.kind)) {
+                        (Some(PatternKind::Int(a)), Some(PatternKind::Int(b))) => a == b,
+                        (Some(PatternKind::Int(a)), Some(PatternKind::Range(lo, hi))) => {
+                            lo <= a && a < hi
+                        }
+                        (Some(PatternKind::Range(a, b)), Some(PatternKind::Range(lo, hi))) => {
+                            lo <= a && b <= hi
+                        }
+                        (Some(PatternKind::Str(a)), Some(PatternKind::Str(b))) => a == b,
+                        _ => false,
+                    }
+                };
+                let spec: Vec<_> = if is_wild(&q[0]) {
+                    drop_first(&flat)
+                } else {
+                    flat.iter()
+                        .filter(|r| covers(&r[0]))
+                        .map(|r| r[1..].to_vec())
+                        .collect()
+                };
+                self.useful(spec, q[1..].to_vec(), rest_tys)
+            }
+        }
+    }
+
     /// Does this pattern match every value of its type?
     fn irrefutable(&self, p: &Pattern) -> bool {
         match &p.kind {
@@ -2617,6 +2862,19 @@ impl Checker {
         }
     }
 
+    /// Before checking the arguments of a call, variant or struct literal,
+    /// use the type the context expects to fill in its type arguments, so
+    /// `Some(3)` where an `Option[float]` is expected checks `3` against
+    /// float (and converts it) instead of fixing `Option[int]`. A mismatch is
+    /// ignored here: the caller reports it with the usual message.
+    fn expect_result(&mut self, t: &Ty, expected: Option<&Ty>) {
+        if let Some(x) = expected {
+            if self.tt.has_vars(t) {
+                let _ = self.tt.unify(t, x);
+            }
+        }
+    }
+
     /// `Circle(1.0)`: build an enum value.
     fn variant_call(
         &mut self,
@@ -2624,8 +2882,8 @@ impl Checker {
         v: u32,
         name: &str,
         args: &mut [Expr],
+        expected: Option<&Ty>,
         span: Span,
-        pod: bool,
     ) -> CResult<Ty> {
         let (t, fields) = self.variant_types(e, v);
         let vl = self.tt.enums[e as usize].variants[v as usize]
@@ -2651,7 +2909,7 @@ impl Checker {
             );
         }
         let ft = Ty::Fn(fields, Box::new(t));
-        self.call_type_in(&ft, args, span, &format!("`{name}`"), pod)
+        self.call_type_in(&ft, args, expected, span, &format!("`{name}`"), false)
     }
 
     /// `pod`: the call is `pod[...] f(args)`, where an argument can also be a
@@ -2660,6 +2918,7 @@ impl Checker {
         &mut self,
         t: &Ty,
         args: &mut [Expr],
+        expected: Option<&Ty>,
         span: Span,
         what: &str,
         pod: bool,
@@ -2678,6 +2937,9 @@ impl Checker {
             other => return err(format!("{} is not callable", self.an(&other)), span),
         };
         let Ty::Fn(ps, r) = ft else { unreachable!() };
+        if !pod {
+            self.expect_result(&r, expected);
+        }
         if ps.len() != args.len() {
             return err(
                 format!(
@@ -3129,6 +3391,22 @@ fn binds_names(p: &Pattern) -> bool {
             VariantPats::Named { fields, .. } => fields.iter().any(|(_, p, _)| binds_names(p)),
         },
         _ => false,
+    }
+}
+
+/// The names a pattern binds, in order, with where each is bound.
+fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
+    match &p.kind {
+        PatternKind::Bind { name, .. } => out.push((name, p.span)),
+        PatternKind::Or(alts) => alts.iter().for_each(|a| bound_names(a, out)),
+        PatternKind::Variant { args, .. } => match args {
+            VariantPats::Unit => {}
+            VariantPats::Positional(ps) => ps.iter().for_each(|p| bound_names(p, out)),
+            VariantPats::Named { fields, .. } => {
+                fields.iter().for_each(|(_, p, _)| bound_names(p, out))
+            }
+        },
+        _ => {}
     }
 }
 

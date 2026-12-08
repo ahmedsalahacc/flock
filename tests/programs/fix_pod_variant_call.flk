@@ -1,0 +1,4 @@
+// Review of PR #13: `pod[thread] Some(3)` passed the checker and then
+// failed at run time. Building a variant runs nothing, so it's a check error.
+let f = pod[thread] Some(3)
+show(await f)

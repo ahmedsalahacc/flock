@@ -242,6 +242,52 @@ pub struct StructValue {
     pub fields: Vec<Value>,
 }
 
+// Recursive values (`enum List { Nil, Cons(int, List) }`) can be millions of
+// links deep. Rust's default drop would free them recursively and run out of
+// native stack, so enum and struct values free their children in a loop.
+impl Drop for EnumValue {
+    fn drop(&mut self) {
+        drop_fields(&mut self.fields);
+    }
+}
+
+impl Drop for StructValue {
+    fn drop(&mut self) {
+        drop_fields(&mut self.fields);
+    }
+}
+
+/// Frees `fields` without recursion: a child enum, struct or array that
+/// nothing else holds has its own fields moved onto a work list before it is
+/// freed, so every value is freed at the same stack depth.
+fn drop_fields(fields: &mut Vec<Value>) {
+    let nested = |v: &Value| matches!(v, Value::Enum(_) | Value::Struct(_) | Value::Array(_));
+    if !fields.iter().any(nested) {
+        return;
+    }
+    let mut work = std::mem::take(fields);
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Enum(e) => {
+                if let Some(mut e) = Arc::into_inner(e) {
+                    work.append(&mut e.fields);
+                }
+            }
+            Value::Struct(s) => {
+                if let Some(mut s) = Arc::into_inner(s) {
+                    work.append(&mut s.fields);
+                }
+            }
+            Value::Array(a) => {
+                if let Some(mut items) = Arc::into_inner(a) {
+                    work.append(&mut items);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Value {
     /// The name `type_of` returns: a built-in type or the struct's name.
     pub fn type_name(&self) -> String {

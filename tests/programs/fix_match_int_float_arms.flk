@@ -1,0 +1,11 @@
+// Review of PR #13: an int arm before a float arm was an error. As with
+// `if`, int arms next to a float arm become floats.
+fn g(b: bool) -> float { return match b { true => 1, false => 2.5 } }
+
+fn main() {
+  show(g(true), g(false))
+  let x = match 2 { 1 => 1, 2 => 2.5, _ => 3 }
+  show(x, type_of(x))
+  let y: float = match 1 { 1 => 4, _ => 5 }
+  show(y)
+}

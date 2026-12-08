@@ -1,0 +1,10 @@
+// Review of PR #13: a guard ending in `( ... )` was read as a lambda that
+// took the arm's `=>`.
+fn main() {
+  let flag = true
+  show(match 1 { 1 if (flag) => 10, _ => 30 })
+  let n = 3
+  show(match n { k if k > 1 and (k < 2 or k > 2) => 1, _ => 0 })
+  // a lambda inside a call in a guard still works
+  show(match n { k if len(filter([1, 3], (v) => v == k)) > 0 => "in", _ => "out" })
+}

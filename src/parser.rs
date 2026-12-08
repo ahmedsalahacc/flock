@@ -18,6 +18,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         tokens,
         pos: 0,
         no_struct: false,
+        no_lambda: false,
     };
     p.program()
 }
@@ -28,6 +29,9 @@ struct Parser {
     /// True while parsing an `if`/`while`/`for` header, where `name {`
     /// starts the body, not a struct literal.
     no_struct: bool,
+    /// True at the top level of a `match` guard, where `(...) =>` is the
+    /// end of the guard and the arm's `=>`, not a lambda.
+    no_lambda: bool,
 }
 
 // Binding powers.
@@ -160,6 +164,10 @@ impl Parser {
     }
 
     fn block(&mut self) -> Result<Block, FlockError> {
+        self.nested(|p| p.block_inner())
+    }
+
+    fn block_inner(&mut self) -> Result<Block, FlockError> {
         let open = self.expect(TokenKind::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         self.skip_newlines();
@@ -475,6 +483,20 @@ impl Parser {
         r
     }
 
+    /// Runs `f` inside brackets, where struct literals and lambdas are
+    /// allowed again whatever the surrounding header or guard forbids.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, FlockError>,
+    ) -> Result<T, FlockError> {
+        let saved = (self.no_struct, self.no_lambda);
+        self.no_struct = false;
+        self.no_lambda = false;
+        let r = f(self);
+        (self.no_struct, self.no_lambda) = saved;
+        r
+    }
+
     /// Parameter list after `(`, through `)`.
     fn params(&mut self) -> Result<Vec<Param>, FlockError> {
         let mut params: Vec<Param> = Vec::new();
@@ -736,11 +758,7 @@ impl Parser {
                 TokenKind::LBracket => {
                     let open = self.advance();
                     self.skip_newlines();
-                    let saved = self.no_struct;
-                    self.no_struct = false;
-                    let index = self.expr(0);
-                    self.no_struct = saved;
-                    let index = index?;
+                    let index = self.nested(|p| p.expr(0))?;
                     self.skip_newlines();
                     self.expect(TokenKind::RBracket, "`]`")?;
                     e = Expr {
@@ -795,16 +813,12 @@ impl Parser {
                 ExprKind::Array(self.list(TokenKind::RBracket, "`]`")?)
             }
             TokenKind::LParen => {
-                if self.is_lambda_ahead() {
+                if !self.no_lambda && self.is_lambda_ahead() {
                     return self.lambda();
                 }
                 self.advance();
                 self.skip_newlines();
-                let saved = self.no_struct;
-                self.no_struct = false;
-                let inner = self.expr(0);
-                self.no_struct = saved;
-                let inner = inner?;
+                let inner = self.nested(|p| p.expr(0))?;
                 self.skip_newlines();
                 self.expect(TokenKind::RParen, "`)`")?;
                 return Ok(inner);
@@ -831,11 +845,7 @@ impl Parser {
 
     /// Comma-separated expressions up to `close` (newlines allowed, trailing comma allowed).
     fn list(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
-        let saved = self.no_struct;
-        self.no_struct = false;
-        let r = self.list_inner(close, what);
-        self.no_struct = saved;
-        r
+        self.nested(|p| p.list_inner(close, what))
     }
 
     fn list_inner(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
@@ -874,14 +884,15 @@ impl Parser {
     /// `{ field: expr, ... }` after a struct name.
     fn struct_lit(&mut self, name: String, span: Span) -> Result<Expr, FlockError> {
         self.expect(TokenKind::LBrace, "`{`")?;
-        let saved = self.no_struct;
-        self.no_struct = false;
+        self.nested(|p| p.struct_fields(name, span))
+    }
+
+    fn struct_fields(&mut self, name: String, span: Span) -> Result<Expr, FlockError> {
         let mut fields: Vec<(String, Expr, Span)> = Vec::new();
         self.skip_newlines();
         while !self.at(&TokenKind::RBrace) {
             let (fname, fspan) = self.expect_ident("a field name")?;
             if fields.iter().any(|(n, _, _)| *n == fname) {
-                self.no_struct = saved;
                 return Err(FlockError::syntax(
                     format!("field `{fname}` is given twice"),
                     fspan,
@@ -896,12 +907,10 @@ impl Parser {
                 self.advance();
                 self.skip_newlines();
             } else if !self.at(&TokenKind::RBrace) {
-                self.no_struct = saved;
                 return Err(self.error_here("`,` or `}`"));
             }
         }
         self.advance();
-        self.no_struct = saved;
         Ok(Expr {
             kind: ExprKind::StructLit {
                 name,
@@ -976,11 +985,7 @@ impl Parser {
         let match_tok = self.advance();
         let value = self.header_expr()?;
         self.expect(TokenKind::LBrace, "`{` and the arms of the `match`")?;
-        let saved = self.no_struct;
-        self.no_struct = false;
-        let arms = self.match_arms();
-        self.no_struct = saved;
-        let arms = arms?;
+        let arms = self.nested(|p| p.match_arms())?;
         if arms.is_empty() {
             return Err(FlockError::syntax(
                 "`match` needs at least one arm, e.g. `_ => 0`",
@@ -1004,7 +1009,11 @@ impl Parser {
             let pattern = self.pattern()?;
             let guard = if self.at_kw(Keyword::If) {
                 self.advance();
-                Some(self.expr(0)?)
+                // `if (flag) =>` ends the guard: it's not a lambda.
+                self.no_lambda = true;
+                let g = self.expr(0);
+                self.no_lambda = false;
+                Some(g?)
             } else {
                 None
             };

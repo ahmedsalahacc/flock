@@ -1,0 +1,5 @@
+error[check]: `a` is bound twice in this pattern: give each value its own name (or `_` to skip it)
+ --> tests/programs/fix_pattern_binds_twice.flk:3:26
+  |
+3 | match Two(1, 2) { Two(a, a) => show(a) }
+  |                          ^

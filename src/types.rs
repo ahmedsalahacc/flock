@@ -201,6 +201,17 @@ impl TypeTable {
         }
     }
 
+    /// Whether `t` still has an unknown part.
+    pub fn has_vars(&self, t: &Ty) -> bool {
+        match self.resolve(t) {
+            Ty::Var(_) => true,
+            Ty::Array(e) | Ty::Future(e) => self.has_vars(&e),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.has_vars(p)) || self.has_vars(&r),
+            Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().any(|a| self.has_vars(a)),
+            _ => false,
+        }
+    }
+
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(w) => v == w,

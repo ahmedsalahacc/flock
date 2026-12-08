@@ -1,0 +1,11 @@
+// Review of PR #13: freeing a very long chain of enum values used to
+// overflow the native stack, because Rust frees nested values recursively.
+enum List { Nil, Cons(int, List) }
+
+fn main() {
+  var l = Nil
+  for i in 0..3_000_000 { l = Cons(i, l) }
+  let head = match l { Cons(x, _) => x, Nil => -1 }
+  l = Nil
+  show(head, l)
+}

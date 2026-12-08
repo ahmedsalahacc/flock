@@ -1,0 +1,5 @@
+error[check]: `id` doesn't declare a return type, so it can't return a T (a generic function must write its return type, e.g. `-> T`)
+ --> tests/programs/fix_generic_needs_return_type.flk:9:25
+  |
+9 | fn id[T](x: T) { return x }
+  |                         ^
