@@ -88,6 +88,8 @@ pub enum Value {
     Bool(bool),
     Str(FStr),
     Array(Arc<Vec<Value>>),
+    /// `(1, "one")`.
+    Tuple(Arc<Vec<Value>>),
     /// `start..end`, end excluded. Lazy, so `0..1_000_000_000` costs nothing.
     Range(i64, i64),
     Struct(Arc<StructValue>),
@@ -261,7 +263,12 @@ impl Drop for StructValue {
 /// nothing else holds has its own fields moved onto a work list before it is
 /// freed, so every value is freed at the same stack depth.
 fn drop_fields(fields: &mut Vec<Value>) {
-    let nested = |v: &Value| matches!(v, Value::Enum(_) | Value::Struct(_) | Value::Array(_));
+    let nested = |v: &Value| {
+        matches!(
+            v,
+            Value::Enum(_) | Value::Struct(_) | Value::Array(_) | Value::Tuple(_)
+        )
+    };
     if !fields.iter().any(nested) {
         return;
     }
@@ -278,7 +285,7 @@ fn drop_fields(fields: &mut Vec<Value>) {
                     work.append(&mut s.fields);
                 }
             }
-            Value::Array(a) => {
+            Value::Array(a) | Value::Tuple(a) => {
                 if let Some(mut items) = Arc::into_inner(a) {
                     work.append(&mut items);
                 }
@@ -302,6 +309,7 @@ impl Value {
         match self {
             Value::Struct(_) => "struct",
             Value::Enum(_) => "enum",
+            Value::Tuple(_) => "tuple",
             Value::F32(_) => "f32",
             Value::Future(_) => "future",
             Value::Int(_) => "int",
@@ -344,7 +352,7 @@ impl Value {
                 (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
                 (Bool(a), Bool(b)) => a == b,
                 (Str(a), Str(b)) => a == b,
-                (Array(a), Array(b)) => {
+                (Array(a), Array(b)) | (Tuple(a), Tuple(b)) => {
                     work.extend(a.iter().zip(b.iter()));
                     a.len() == b.len()
                 }
@@ -450,6 +458,12 @@ impl Value {
                     "[",
                     items.iter().map(|v| (None, v)).collect(),
                     "]",
+                ),
+                Value::Tuple(items) => seq(
+                    &mut work,
+                    "(",
+                    items.iter().map(|v| (None, v)).collect(),
+                    ")",
                 ),
                 Value::Range(a, b) => {
                     let _ = write!(out, "{a}..{b}");

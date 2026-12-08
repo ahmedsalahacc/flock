@@ -1,0 +1,5 @@
+error[check]: expected str, found int (use str(x) to convert)
+ --> tests/programs/err_tuple_type.flk:2:25
+  |
+2 | let t: (int, str) = (1, 2)
+  |                         ^

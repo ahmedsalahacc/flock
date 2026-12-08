@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result` and generics)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics and tuples)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -13,6 +13,7 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 - [Functions](#functions)
 - [Lambdas](#lambdas)
 - [Structs](#structs)
+- [Tuples](#tuples)
 - [Enums](#enums)
 - [`match`](#match)
 - [Option and Result](#option-and-result)
@@ -108,7 +109,8 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
 | future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
 | struct | its name | `Point` | See [Structs](#structs). |
-| unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
+| tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
+| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
@@ -381,6 +383,35 @@ struct Line { from: Point, to: Point, label: str }
 - Structs can contain arrays and other structs; arrays can contain structs (`[Point]`).
 
 > In an `if`/`while`/`for` header, `name {` always starts the body, so wrap a struct literal there in parentheses: `if p == (Point { x: 0.0, y: 0.0 }) { ... }`.
+
+---
+
+## Tuples
+
+A tuple groups a fixed number of values, each with its own type, without declaring a struct. It's the easy way for a function to return two things:
+
+```
+fn divmod(a: int, b: int) -> (int, int) {
+  return (int(a / b), a % b)
+}
+
+let (q, r) = divmod(17, 5)       // unpacks: q = 3, r = 2
+let t = (1, "one", 2.5)          // a (int, str, float)
+show(t.0, t.1)                   // 1 one
+show(t)                          // (1, "one", 2.5)
+```
+
+- **Writing one:** values in brackets, separated by commas: `(a, b)`. A tuple has **at least two** values; `(x)` is just `x` in brackets.
+- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value").
+- **Reading a value:** `.0`, `.1`, ... by position: `t.0` is the first value. `pair.0.1` reads inside a nested tuple. Using a position the tuple doesn't have is a check error.
+- **Unpacking:** `let (a, b) = t` gives each value a name in one go. It nests (`let (x, (y, z)) = ...`), `_` skips a value, and `var (a, b) = ...` makes the names reassignable. The tuple must have exactly as many values as there are names.
+- **Changing one value** of a `var` tuple: `p.0 = 5` (like a struct field).
+- **Comparing:** `==` compares value by value. `<` doesn't work on tuples.
+- **In `match`:** a tuple pattern matches each value: `match (x, y) { (0, _) => ..., (_, true) => ..., _ => ... }`. The checker makes sure every combination is handled.
+- Tuples work with generics (`fn flip[A, B](t: (A, B)) -> (B, A)`), go in arrays and enums (`Option[(int, str)]`), and can be sent to `pod[thread]` and `pod[isolated]`. Not to `pod[gpu]`.
+- A `for` loop takes one name: to unpack, write `let (a, b) = pair` inside the loop.
+
+When the values have meanings worth naming, prefer a [struct](#structs): `p.x` reads better than `p.0`.
 
 ---
 
@@ -1152,7 +1183,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Tuples, maps and sets, modules / imports, string interpolation, `1e9` notation | Phase 7 |
+| Maps and sets, modules / imports, string interpolation, `1e9` notation, `for (a, b) in ...` | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |

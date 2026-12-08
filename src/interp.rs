@@ -540,6 +540,11 @@ impl Interpreter {
                 }
                 Ok(Value::Unit)
             }
+            StmtKind::LetTuple { pattern, value, .. } => {
+                let v = self.eval(value)?;
+                self.unpack(pattern, v);
+                Ok(Value::Unit)
+            }
             StmtKind::Assign { target, value } => {
                 if let Some((slot, item)) = push_in_place(target, value) {
                     return self.push_into(slot, item);
@@ -637,6 +642,26 @@ impl Interpreter {
     }
 
     /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
+    /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
+    fn unpack(&mut self, pattern: &LetPattern, v: Value) {
+        match pattern {
+            LetPattern::Skip => {}
+            LetPattern::Name { target, .. } => match target {
+                Res::Local(s) => self.frame()[*s as usize] = v,
+                Res::Global(g) => self.globals[*g as usize] = v,
+                _ => {}
+            },
+            LetPattern::Tuple(parts, _) => {
+                let Value::Tuple(items) = v else {
+                    unreachable!("the checker only allows tuples here")
+                };
+                for (p, item) in parts.iter().zip(items.iter()) {
+                    self.unpack(p, item.clone());
+                }
+            }
+        }
+    }
+
     fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
         match (&p.kind, v) {
             (PatternKind::Wildcard, _) => true,
@@ -649,6 +674,10 @@ impl Interpreter {
             (PatternKind::Str(a), Value::Str(b)) => **a == **b,
             (PatternKind::Bool(a), Value::Bool(b)) => a == b,
             (PatternKind::Or(alts), v) => alts.iter().any(|a| self.bind_pattern(a, v)),
+            (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
+                .iter()
+                .zip(items.iter())
+                .all(|(p, item)| self.bind_pattern(p, item)),
             (
                 PatternKind::Variant {
                     resolved: (_, idx),
@@ -757,6 +786,7 @@ impl Interpreter {
                     &mut Arc::make_mut(rc)[k] // copy-on-write
                 }
                 (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
+                (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
                 (Step::Index(_, span), other) => {
                     return Err(rt(
                         format!("cannot assign into a {}", other.type_name()),
@@ -880,8 +910,16 @@ impl Interpreter {
                 let i = self.eval(index)?;
                 index_value(&t, &i).map_err(|m| rt(m, span))
             }
+            ExprKind::Tuple(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item)?);
+                }
+                Ok(Value::Tuple(Arc::new(values)))
+            }
             ExprKind::Field { target, index, .. } => match self.eval(target)? {
                 Value::Struct(s) => Ok(s.fields[*index as usize].clone()),
+                Value::Tuple(items) => Ok(items[*index as usize].clone()),
                 other => Err(rt(format!("a {} has no fields", other.type_name()), span)),
             },
             ExprKind::StructLit {

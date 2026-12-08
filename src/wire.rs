@@ -126,6 +126,7 @@ const T_UNINIT: u8 = 11;
 const T_UNSENT: u8 = 12;
 const T_F32: u8 = 13;
 const T_ENUM: u8 = 14;
+const T_TUPLE: u8 = 15;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod. Nested values go through a work list, not
@@ -169,6 +170,11 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             }
             Value::Array(items) => {
                 e.u8(T_ARRAY);
+                e.u32(items.len() as u32);
+                work.extend(items.iter().rev().map(Item::Value));
+            }
+            Value::Tuple(items) => {
+                e.u8(T_TUPLE);
                 e.u32(items.len() as u32);
                 work.extend(items.iter().rev().map(Item::Value));
             }
@@ -226,6 +232,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
     /// so far, and how many are left.
     enum Kind {
         Array,
+        Tuple,
         Struct(Arc<crate::ast::StructLayout>),
         Enum(Arc<crate::ast::VariantLayout>),
         Lambda(Arc<crate::ast::FnDef>, Vec<u32>),
@@ -243,6 +250,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
     fn close(o: Open) -> Value {
         match o.kind {
             Kind::Array => Value::array(o.parts),
+            Kind::Tuple => Value::Tuple(Arc::new(o.parts)),
             Kind::Struct(layout) => Value::Struct(Arc::new(StructValue {
                 layout,
                 fields: o.parts,
@@ -280,6 +288,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             T_F32 => Next::Done(Value::F32(f32::from_bits(d.u32()?))),
             T_STR => Next::Done(Value::str(&d.str()?)),
             T_ARRAY => Next::Open(open(Kind::Array, d.u32()? as usize)),
+            T_TUPLE => Next::Open(open(Kind::Tuple, d.u32()? as usize)),
             T_RANGE => Next::Done(Value::Range(d.i64()?, d.i64()?)),
             T_STRUCT => {
                 let id = d.u32()?;

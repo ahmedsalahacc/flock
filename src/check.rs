@@ -440,6 +440,89 @@ impl Checker {
         self.tt.structs.iter().map(|s| s.layout.clone())
     }
 
+    /// Declare the variable a `let` / `var` creates (a global for a
+    /// top-level `let`), returning where its value goes.
+    fn declare_let(&mut self, name: &str, mutable: bool, t: Ty, span: Span) -> CResult<Res> {
+        if name == "_" {
+            return Ok(Res::Unresolved);
+        }
+        if !self.at_top_scope() {
+            return Ok(Res::Local(self.declare_local(name, t, mutable)));
+        }
+        if self.globals.get(name).is_some_and(|g| g.is_fn) {
+            return err(
+                format!(
+                    "`{name}` is already a function; a top-level `let`/`var` can't reuse its name"
+                ),
+                span,
+            );
+        }
+        if mutable {
+            self.globals.retain(|n, g| n != name || g.is_fn);
+            self.top_vars.insert(name.to_string());
+            return Ok(Res::Local(self.declare_local(name, t, true)));
+        }
+        self.top_vars.remove(name);
+        self.ctxs[0].scopes[0].remove(name);
+        let slot = self.global_count;
+        self.global_count += 1;
+        self.globals.insert(
+            name.to_string(),
+            Global {
+                slot,
+                ty: t,
+                is_fn: false,
+            },
+        );
+        Ok(Res::Global(slot))
+    }
+
+    /// `let (a, (b, _)) = value` where `value` has type `t`: check the
+    /// shape and declare each name.
+    fn unpack(&mut self, pattern: &mut LetPattern, t: &Ty, mutable: bool) -> CResult<()> {
+        match pattern {
+            LetPattern::Skip => Ok(()),
+            LetPattern::Name { name, span, target } => {
+                *target = self.declare_let(name, mutable, t.clone(), *span)?;
+                Ok(())
+            }
+            LetPattern::Tuple(parts, span) => {
+                let ts = match self.tt.resolve(t) {
+                    Ty::Tuple(ts) => ts,
+                    Ty::Var(_) => {
+                        let ts: Vec<Ty> = parts.iter().map(|_| self.tt.fresh()).collect();
+                        if self.tt.unify(t, &Ty::Tuple(ts.clone())).is_err() {
+                            return err("can't unpack this: it isn't a tuple", *span);
+                        }
+                        ts
+                    }
+                    other => return err(
+                        format!(
+                            "can't unpack {}: only tuples can be unpacked with `let (a, b) = ...`",
+                            self.an(&other)
+                        ),
+                        *span,
+                    ),
+                };
+                if ts.len() != parts.len() {
+                    return err(
+                        format!(
+                            "this unpacks {} values, but the value is a tuple of {}: `{}`",
+                            parts.len(),
+                            ts.len(),
+                            self.show(&Ty::Tuple(ts.clone()))
+                        ),
+                        *span,
+                    );
+                }
+                for (p, t) in parts.iter_mut().zip(ts.iter()) {
+                    self.unpack(p, t, mutable)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Number of slots the top-level frame needs.
     pub fn top_slots(&self) -> u32 {
         self.ctxs[0].next_slot
@@ -752,6 +835,14 @@ impl Checker {
                 }
             },
             TypeExprKind::Array(inner) => Ty::Array(Box::new(self.resolve_type(inner)?)),
+            TypeExprKind::Tuple(items) if items.is_empty() => Ty::Unit,
+            TypeExprKind::Tuple(items) => {
+                let mut ts = Vec::new();
+                for i in items {
+                    ts.push(self.resolve_type(i)?);
+                }
+                Ty::Tuple(ts)
+            }
             TypeExprKind::Fn(ps, r) => {
                 let mut params = Vec::new();
                 for p in ps {
@@ -1015,40 +1106,34 @@ impl Checker {
                     }
                     None => self.check_expr(value, None)?,
                 };
-                if name == "_" {
-                    *target = Res::Unresolved;
-                    return Ok(());
-                }
-                if self.at_top_scope() && self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) {
-                    return err(
-                        format!("`{name}` is already a function; a top-level `let`/`var` can't reuse its name"),
-                        span,
-                    );
-                }
-                if self.at_top_scope() {
-                    if *mutable {
-                        self.globals.retain(|n, g| n != name || g.is_fn);
-                        self.top_vars.insert(name.clone());
-                        *target = Res::Local(self.declare_local(name, t, true));
-                    } else {
-                        self.top_vars.remove(name.as_str());
-                        self.ctxs[0].scopes[0].remove(name.as_str());
-                        let slot = self.global_count;
-                        self.global_count += 1;
-                        self.globals.insert(
-                            name.clone(),
-                            Global {
-                                slot,
-                                ty: t,
-                                is_fn: false,
-                            },
-                        );
-                        *target = Res::Global(slot);
-                    }
-                } else {
-                    *target = Res::Local(self.declare_local(name, t, *mutable));
-                }
+                *target = self.declare_let(name, *mutable, t, span)?;
                 Ok(())
+            }
+            StmtKind::LetTuple {
+                mutable,
+                ty,
+                pattern,
+                value,
+            } => {
+                let t = match ty {
+                    Some(ann) => {
+                        let t = self.resolve_type(ann)?;
+                        self.check_against(value, &t)?;
+                        t
+                    }
+                    None => self.check_expr(value, None)?,
+                };
+                let mut names = Vec::new();
+                let_names(pattern, &mut names);
+                for (i, (name, span)) in names.iter().enumerate() {
+                    if names[..i].iter().any(|(n, _)| n == name) {
+                        return err(
+                            format!("`{name}` is unpacked twice: give each value its own name (or `_` to skip it)"),
+                            *span,
+                        );
+                    }
+                }
+                self.unpack(pattern, &t, *mutable)
             }
             StmtKind::Assign { target, value } => {
                 let t = self.check_assign_target(target)?;
@@ -1329,8 +1414,31 @@ impl Checker {
                     }
                 }
             }
+            Ty::Tuple(ts) => match name.parse::<usize>() {
+                Ok(i) if i < ts.len() => Ok((i as u32, ts[i].clone())),
+                Ok(_) => err(
+                    format!(
+                        "`{}` has {} values, so `.{name}` doesn't exist (use `.0` to `.{}`)",
+                        self.show(&Ty::Tuple(ts.clone())),
+                        ts.len(),
+                        ts.len() - 1
+                    ),
+                    span,
+                ),
+                Err(_) => err(
+                    format!(
+                        "`{}` is a tuple: get its values with `.0`, `.1`, ... or `let (a, b) = ...`",
+                        self.show(&Ty::Tuple(ts.clone()))
+                    ),
+                    span,
+                ),
+            },
             Ty::Var(_) => err(
                 format!("can't tell what type this is, so `.{name}` can't be checked; add a type annotation"),
+                span,
+            ),
+            other if name.parse::<usize>().is_ok() => err(
+                format!("{} isn't a tuple, so it has no `.{name}`", self.an(&other)),
                 span,
             ),
             other => err(format!("{} has no fields", self.an(&other)), span),
@@ -1613,6 +1721,23 @@ impl Checker {
                     );
                 }
                 Ok(t)
+            }
+            ExprKind::Tuple(items) => {
+                // Where a tuple type is expected, each value is checked
+                // against its part (so ints become floats where needed).
+                if let Some(Ty::Tuple(ts)) = expected.map(|t| self.tt.resolve(t)) {
+                    if ts.len() == items.len() {
+                        for (item, t) in items.iter_mut().zip(ts.iter()) {
+                            self.check_against(item, t)?;
+                        }
+                        return Ok(Ty::Tuple(ts));
+                    }
+                }
+                let mut ts = Vec::new();
+                for item in items.iter_mut() {
+                    ts.push(self.check_expr(item, None)?);
+                }
+                Ok(Ty::Tuple(ts))
             }
             ExprKind::Array(items) => {
                 let exp_elem = match expected.map(|t| self.tt.resolve(t)) {
@@ -2279,6 +2404,44 @@ impl Checker {
             }
             PatternKind::Str(_) => simple(self, Ty::Str, "a str"),
             PatternKind::Bool(_) => simple(self, Ty::Bool, "a bool"),
+            PatternKind::Tuple(parts) => {
+                let ts = match self.tt.resolve(t) {
+                    Ty::Tuple(ts) => ts,
+                    Ty::Var(_) => {
+                        let ts: Vec<Ty> = parts.iter().map(|_| self.tt.fresh()).collect();
+                        if self.tt.unify(t, &Ty::Tuple(ts.clone())).is_err() {
+                            return err(
+                                "this pattern is a tuple, but the value being matched isn't",
+                                span,
+                            );
+                        }
+                        ts
+                    }
+                    other => {
+                        return err(
+                            format!(
+                                "this pattern is a tuple, but the value being matched is {}",
+                                self.an(&other)
+                            ),
+                            span,
+                        )
+                    }
+                };
+                if ts.len() != parts.len() {
+                    return err(
+                        format!(
+                            "this pattern has {} parts, but the tuple has {}",
+                            parts.len(),
+                            ts.len()
+                        ),
+                        span,
+                    );
+                }
+                for (p, t) in parts.iter_mut().zip(ts.iter()) {
+                    self.check_pattern(p, t)?;
+                }
+                Ok(())
+            }
             PatternKind::Or(alts) => {
                 for a in alts.iter_mut() {
                     self.check_pattern(a, t)?;
@@ -2486,7 +2649,7 @@ impl Checker {
             ""
         };
         match resolved {
-            Ty::Enum(..) | Ty::Bool => err(
+            Ty::Enum(..) | Ty::Bool | Ty::Tuple(_) => err(
                 format!(
                     "this `match` doesn't handle `{}` (add an arm for it, or `_ => ...` at the end for everything else{guards})",
                     w[0]
@@ -2610,6 +2773,29 @@ impl Checker {
                     }
                 }
                 None
+            }
+            Ty::Tuple(parts) => {
+                // One shape: split the column into one column per part.
+                let n = parts.len();
+                let spec: Vec<Vec<Option<&Pattern>>> = flat
+                    .iter()
+                    .map(|row| {
+                        let mut h: Vec<Option<&Pattern>> = match row[0].map(|p| &p.kind) {
+                            Some(PatternKind::Tuple(ps)) => ps.iter().map(Some).collect(),
+                            _ => vec![None; n],
+                        };
+                        h.extend(row[1..].iter().copied());
+                        h
+                    })
+                    .collect();
+                let mut sub_tys = parts.clone();
+                sub_tys.extend(rest_tys.iter().cloned());
+                self.witness(spec, &sub_tys).map(|w| {
+                    let (inside, rest) = w.split_at(n);
+                    let mut out = vec![format!("({})", inside.join(", "))];
+                    out.extend(rest.iter().cloned());
+                    out
+                })
             }
             Ty::Bool => {
                 for b in [true, false] {
@@ -2748,6 +2934,28 @@ impl Checker {
                     self.useful(spec, q2, &sub_tys)
                 })
             }
+            Ty::Tuple(parts) => {
+                let n = parts.len();
+                let split = |p: &Option<&'p Pattern>| -> Vec<Option<&'p Pattern>> {
+                    match p.map(|p| &p.kind) {
+                        Some(PatternKind::Tuple(ps)) => ps.iter().map(Some).collect(),
+                        _ => vec![None; n],
+                    }
+                };
+                let mut q2 = split(&q[0]);
+                q2.extend(q[1..].iter().copied());
+                let spec: Vec<Vec<Option<&Pattern>>> = flat
+                    .iter()
+                    .map(|r| {
+                        let mut h = split(&r[0]);
+                        h.extend(r[1..].iter().copied());
+                        h
+                    })
+                    .collect();
+                let mut sub_tys = parts.clone();
+                sub_tys.extend(rest_tys.iter().cloned());
+                self.useful(spec, q2, &sub_tys)
+            }
             Ty::Bool => [true, false].iter().any(|&b| {
                 let takes = |p: &Option<&Pattern>| {
                     is_wild(p)
@@ -2801,6 +3009,7 @@ impl Checker {
         match &p.kind {
             PatternKind::Wildcard | PatternKind::Bind { .. } => true,
             PatternKind::Or(alts) => alts.iter().any(|a| self.irrefutable(a)),
+            PatternKind::Tuple(parts) => parts.iter().all(|p| self.irrefutable(p)),
             PatternKind::Variant {
                 resolved: (e, _),
                 args,
@@ -3415,7 +3624,7 @@ impl Checker {
 fn binds_names(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Bind { .. } => true,
-        PatternKind::Or(alts) => alts.iter().any(binds_names),
+        PatternKind::Or(alts) | PatternKind::Tuple(alts) => alts.iter().any(binds_names),
         PatternKind::Variant { args, .. } => match args {
             VariantPats::Unit => false,
             VariantPats::Positional(ps) => ps.iter().any(binds_names),
@@ -3425,11 +3634,22 @@ fn binds_names(p: &Pattern) -> bool {
     }
 }
 
+/// The names `let (a, (b, _))` declares, with where each is.
+fn let_names<'a>(p: &'a LetPattern, out: &mut Vec<(&'a str, Span)>) {
+    match p {
+        LetPattern::Name { name, span, .. } => out.push((name, *span)),
+        LetPattern::Skip => {}
+        LetPattern::Tuple(parts, _) => parts.iter().for_each(|p| let_names(p, out)),
+    }
+}
+
 /// The names a pattern binds, in order, with where each is bound.
 fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
     match &p.kind {
         PatternKind::Bind { name, .. } => out.push((name, p.span)),
-        PatternKind::Or(alts) => alts.iter().for_each(|a| bound_names(a, out)),
+        PatternKind::Or(alts) | PatternKind::Tuple(alts) => {
+            alts.iter().for_each(|a| bound_names(a, out))
+        }
         PatternKind::Variant { args, .. } => match args {
             VariantPats::Unit => {}
             VariantPats::Positional(ps) => ps.iter().for_each(|p| bound_names(p, out)),
@@ -3445,6 +3665,7 @@ fn contains_future(t: &Ty) -> bool {
     match t {
         Ty::Future(_) => true,
         Ty::Array(e) => contains_future(e),
+        Ty::Tuple(ts) => ts.iter().any(contains_future),
         _ => false,
     }
 }

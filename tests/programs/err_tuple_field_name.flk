@@ -1,0 +1,3 @@
+// Tuple values have positions, not names.
+let t = (1, 2)
+show(t.x)

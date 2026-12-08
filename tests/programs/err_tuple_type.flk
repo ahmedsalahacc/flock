@@ -1,0 +1,2 @@
+// A tuple annotation gives each value its type.
+let t: (int, str) = (1, 2)
