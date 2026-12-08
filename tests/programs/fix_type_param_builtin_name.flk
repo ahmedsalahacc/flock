@@ -1,0 +1,4 @@
+// QA: `fn f[int](x: int)` was accepted, but `int` still meant the
+// built-in type, so `f("a")` failed. A type parameter needs a new name.
+fn f[int](x: int) -> int { return x }
+show(f("a"))

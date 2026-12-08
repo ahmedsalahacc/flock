@@ -1,0 +1,5 @@
+error[check]: `type_of` can't name `T` here: it's a type parameter, a different type at each call. Call `type_of` where the function is used instead
+ --> tests/programs/fix_type_of_generic.flk:3:31
+  |
+3 | fn n[T](x: T) -> str { return type_of(x) }
+  |                               ^^^^^^^

@@ -123,7 +123,7 @@ type_of(add)                   // "fn(int, int) -> int"
 type_of([])                    // "[_]"  (`_` = not determined by anything yet)
 ```
 
-The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time.
+The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time. For the same reason, `type_of` can't name a type parameter: inside `fn f[T](x: T)`, `type_of(x)` is a check error, because `T` is a different type at each call.
 
 **Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
@@ -204,7 +204,7 @@ To get whole-number division, use `int(a / b)`.
 
 ### Comparison
 
-- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
+- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
 
@@ -301,6 +301,7 @@ fn apply(f: fn(int) -> int, x: int) -> int {
     if x < 0 { return -1 }
   }              // error: `sign` must return an int on every path
   ```
+  An `if`/`else` whose branches both return counts as returning, and so does a `match` whose arms all return.
 - `return` works with any expression, including `if`: `return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
 - Calling with the wrong number or types of arguments is a check error.
 - Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
@@ -450,6 +451,8 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 - **Unnamed values** `Circle(float)` are shorter. They suit a variant with one obvious value (and `Some(x)`, `Ok(v)`, `Err(msg)`). With several unnamed values, their meaning comes only from their order: in `Rect(float, float)`, nothing says which float is the width, which is easy to mix up.
 
 ### Full names
+
+A variant's name can't also be a struct's or a function's name.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 
@@ -674,6 +677,7 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
 ---

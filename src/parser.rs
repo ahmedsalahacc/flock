@@ -111,8 +111,15 @@ impl Parser {
 
     fn error_here(&self, expected: &str) -> FlockError {
         let t = self.peek();
+        // `|` only separates `match` alternatives: `a | b` elsewhere is
+        // most likely meant as "or".
+        let hint = if t.kind == TokenKind::Pipe {
+            " (Flock uses `and` / `or`; `|` only separates alternatives in a `match` arm)"
+        } else {
+            ""
+        };
         FlockError::syntax(
-            format!("expected {expected}, found {}", t.kind.describe()),
+            format!("expected {expected}, found {}{hint}", t.kind.describe()),
             t.span,
         )
     }

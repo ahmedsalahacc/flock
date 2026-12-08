@@ -263,13 +263,7 @@ impl Drop for StructValue {
 /// nothing else holds has its own fields moved onto a work list before it is
 /// freed, so every value is freed at the same stack depth.
 fn drop_fields(fields: &mut Vec<Value>) {
-    let nested = |v: &Value| {
-        matches!(
-            v,
-            Value::Enum(_) | Value::Struct(_) | Value::Array(_) | Value::Tuple(_)
-        )
-    };
-    if !fields.iter().any(nested) {
+    if !fields.iter().any(holds_values) {
         return;
     }
     let mut work = std::mem::take(fields);
@@ -290,7 +284,34 @@ fn drop_fields(fields: &mut Vec<Value>) {
                     work.append(&mut items);
                 }
             }
+            Value::Func(c) => {
+                if let Some(mut c) = Arc::into_inner(c) {
+                    work.extend(std::mem::take(&mut c.captured).into_iter().map(|(_, v)| v));
+                }
+            }
             _ => {}
+        }
+    }
+}
+
+/// Can freeing this value free other values inside it?
+fn holds_values(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Enum(_) | Value::Struct(_) | Value::Array(_) | Value::Tuple(_) | Value::Func(_)
+    )
+}
+
+// A lambda's captured values can link to more lambdas or enums (a chain of
+// `() => p`), so they are freed with the same loop.
+impl Drop for Closure {
+    fn drop(&mut self) {
+        if self.captured.iter().any(|(_, v)| holds_values(v)) {
+            let mut values: Vec<Value> = std::mem::take(&mut self.captured)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect();
+            drop_fields(&mut values);
         }
     }
 }

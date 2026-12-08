@@ -131,6 +131,9 @@ pub struct Checker {
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
+    /// The types of the values a pod call sends, filled in by
+    /// `call_type_in` (after waiting for futures), for the isolated check.
+    pod_arg_types: Vec<Ty>,
     /// Signature of each named function, by its global slot.
     fn_sigs: HashMap<u32, Ty>,
     /// Next lambda number (lambdas are numbered in the order they're checked).
@@ -173,6 +176,7 @@ impl Checker {
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
+            pod_arg_types: Vec::new(),
             fn_sigs: HashMap::new(),
             next_lambda: 0,
             deferred_unused: Vec::new(),
@@ -266,6 +270,16 @@ impl Checker {
                 return err(
                     format!(
                         "variant `{}` has the same name as a struct; rename one of them",
+                        v.name
+                    ),
+                    v.span,
+                );
+            }
+            // A function declared earlier (in the REPL) with this name.
+            if self.globals.get(&v.name).is_some_and(|g| g.is_fn) {
+                return err(
+                    format!(
+                        "variant `{}` has the same name as a function; rename one of them",
                         v.name
                     ),
                     v.span,
@@ -412,6 +426,87 @@ impl Checker {
         self.lookup_local(ci, name).is_none() && !self.globals.contains_key(name)
     }
 
+    /// Does a value of type `t` hold a future anywhere: in an array, tuple,
+    /// type argument, struct field or enum variant? Such a value can't be
+    /// sent to another process.
+    fn sends_future(&self, t: &Ty) -> bool {
+        fn go(c: &Checker, t: &Ty, seen: &mut Vec<(bool, u32)>) -> bool {
+            match c.tt.resolve(t) {
+                Ty::Future(_) => true,
+                Ty::Array(e) => go(c, &e, seen),
+                Ty::Tuple(ts) => ts.iter().any(|t| go(c, t, seen)),
+                Ty::Struct(id, args) | Ty::Enum(id, args) => {
+                    let is_enum = matches!(c.tt.resolve(t), Ty::Enum(..));
+                    if args.iter().any(|a| go(c, a, seen)) {
+                        return true;
+                    }
+                    // Each declaration once: recursive types stop here.
+                    if seen.contains(&(is_enum, id)) {
+                        return false;
+                    }
+                    seen.push((is_enum, id));
+                    let fields: Vec<Ty> = if is_enum {
+                        c.tt.enums[id as usize]
+                            .variants
+                            .iter()
+                            .flat_map(|v| v.fields.iter().cloned())
+                            .collect()
+                    } else {
+                        c.tt.structs[id as usize]
+                            .fields
+                            .iter()
+                            .map(|(_, t)| t.clone())
+                            .collect()
+                    };
+                    fields.iter().any(|f| go(c, f, seen))
+                }
+                _ => false,
+            }
+        }
+        go(self, t, &mut Vec::new())
+    }
+
+    /// Can values of these types be equal? Like `unify`, but ints and
+    /// floats match anywhere inside (`1 == 1.0` is true, so `[1] == [1.0]`
+    /// can be too).
+    fn eq_compatible(&mut self, a: &Ty, b: &Ty) -> bool {
+        let int_or_float = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        let pairwise = |this: &mut Self, xs: &[Ty], ys: &[Ty]| {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| this.eq_compatible(x, y))
+        };
+        match (self.tt.resolve(a), self.tt.resolve(b)) {
+            (x, y) if int_or_float(&x) && int_or_float(&y) => true,
+            (Ty::Array(x), Ty::Array(y)) => self.eq_compatible(&x, &y),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => pairwise(self, &xs, &ys),
+            (Ty::Struct(i, xs), Ty::Struct(j, ys)) | (Ty::Enum(i, xs), Ty::Enum(j, ys))
+                if i == j =>
+            {
+                pairwise(self, &xs, &ys)
+            }
+            _ => self.tt.unify(a, b).is_ok(),
+        }
+    }
+
+    /// The first type parameter (`T`) inside `t`, if any.
+    fn first_param(&self, t: &Ty) -> Option<u32> {
+        match self.tt.resolve(t) {
+            Ty::Param(p) => Some(p),
+            Ty::Array(e) | Ty::Future(e) => self.first_param(&e),
+            Ty::Fn(ps, r) => ps
+                .iter()
+                .chain(std::iter::once(&*r))
+                .find_map(|t| self.first_param(t)),
+            Ty::Struct(_, ts) | Ty::Enum(_, ts) | Ty::Tuple(ts) => {
+                ts.iter().find_map(|t| self.first_param(t))
+            }
+            _ => None,
+        }
+    }
+
     /// `type_of(x)` becomes a `TypeOf` node holding the static type of `x`.
     fn check_type_of(&mut self, e: &mut Expr) -> CResult<Ty> {
         let span = e.span;
@@ -427,6 +522,17 @@ impl Checker {
         }
         let mut arg = args.pop().expect("one argument");
         let t = self.check_expr(&mut arg, None)?;
+        // Inside a generic function, `T` is a different type at each call,
+        // and the name is fixed when the program is checked.
+        if let Some(p) = self.first_param(&t) {
+            return err(
+                format!(
+                    "`type_of` can't name `{}` here: it's a type parameter, a different type at each call. Call `type_of` where the function is used instead",
+                    self.show(&Ty::Param(p))
+                ),
+                span,
+            );
+        }
         self.type_of_types.push(t);
         e.kind = ExprKind::TypeOf {
             arg: Box::new(arg),
@@ -564,6 +670,7 @@ impl Checker {
                         def.span,
                     );
                 }
+                check_type_params(&def.params, def.span)?;
                 let id = self.tt.structs.len() as u32;
                 let params = def.params.iter().map(|p| self.tt.new_param(p)).collect();
                 self.tt.structs.push(StructInfo {
@@ -609,6 +716,7 @@ impl Checker {
                         list.retain(|(e, _)| *e != old);
                     }
                 }
+                check_type_params(&def.params, def.span)?;
                 let id = self.declare_enum_name(def);
                 new_enums.push((id, def));
             }
@@ -653,6 +761,16 @@ impl Checker {
                 if !seen.insert(name.clone()) {
                     return err(format!("function `{name}` is declared twice"), def.span);
                 }
+                if let Some(&(e, _)) = self.variant_names.get(&name).and_then(|v| v.first()) {
+                    return err(
+                        format!(
+                            "`{name}` is already a variant of `{}`: pick another name for the function",
+                            self.tt.enums[e as usize].name
+                        ),
+                        def.span,
+                    );
+                }
+                check_type_params(&def.type_params, def.span)?;
                 let tparams: Vec<(String, u32)> = def
                     .type_params
                     .iter()
@@ -2012,6 +2130,30 @@ impl Checker {
                     }
                     e
                 })?;
+                if *kind == PodKind::Isolated {
+                    // What is actually sent: generic parameters are known now.
+                    let sent = std::mem::take(&mut self.pod_arg_types);
+                    for (ty, a) in sent.iter().zip(args.iter()) {
+                        if self.sends_future(ty) {
+                            return err(
+                                format!(
+                                    "this value ({}) holds a future, which can't be sent to an isolated pod; await it first and pass the value",
+                                    self.show(ty)
+                                ),
+                                a.span,
+                            );
+                        }
+                    }
+                    if self.sends_future(&t) {
+                        return err(
+                            format!(
+                                "this pod's result ({}) holds a future, which can't come back from an isolated pod",
+                                self.show(&t)
+                            ),
+                            span,
+                        );
+                    }
+                }
                 Ok(Ty::Future(Box::new(t)))
             }
             ExprKind::Await { future, fallback } => {
@@ -2160,14 +2302,14 @@ impl Checker {
             return Ok(());
         };
         for (p, a) in params.iter().zip(args) {
-            if contains_future(p) {
+            if self.sends_future(p) {
                 return err(
                     "a future can't be sent to an isolated pod; await it first and pass the value",
                     a.span,
                 );
             }
         }
-        if contains_future(&ret) {
+        if self.sends_future(&ret) {
             return err(
                 format!("`{name}` returns a future, which can't come back from an isolated pod"),
                 callee.span,
@@ -2493,11 +2635,14 @@ impl Checker {
                 match args {
                     VariantPats::Unit => {
                         if vl.arity > 0 {
+                            let example = match &vl.field_names {
+                                Some(_) => format!("{name} {{ .. }}"),
+                                None => {
+                                    format!("{name}({})", vec!["_"; vl.arity as usize].join(", "))
+                                }
+                            };
                             return err(
-                                format!(
-                                    "`{name}` holds data: match it with `{name}({})`",
-                                    vec!["_"; vl.arity as usize].join(", ")
-                                ),
+                                format!("`{name}` holds data: match it with `{example}`"),
                                 span,
                             );
                         }
@@ -2599,17 +2744,25 @@ impl Checker {
             let info = &self.tt.enums[*e as usize];
             let mut done = vec![None::<usize>; info.variants.len()];
             for arm in arms.iter().filter(|a| a.guard.is_none()) {
-                for v in self.covered_variants(&arm.pattern) {
-                    if let Some(line) = done[v as usize] {
-                        return err(
-                            format!(
-                                "this arm is never reached: `{}` is already handled on line {line}",
-                                info.variants[v as usize].name
-                            ),
-                            arm.span,
-                        );
-                    }
-                    done[v as usize] = Some(arm.span.line);
+                let covered = self.covered_variants(&arm.pattern);
+                // Only when the arm adds nothing: `Red | Green` after `Red`
+                // still handles `Green`.
+                if let Some(line) = covered
+                    .iter()
+                    .map(|v| done[*v as usize])
+                    .collect::<Option<Vec<usize>>>()
+                    .and_then(|lines| lines.first().copied())
+                {
+                    return err(
+                        format!(
+                            "this arm is never reached: `{}` is already handled on line {line}",
+                            info.variants[covered[0] as usize].name
+                        ),
+                        arm.span,
+                    );
+                }
+                for v in covered {
+                    done[v as usize].get_or_insert(arm.span.line);
                 }
             }
         }
@@ -3201,7 +3354,10 @@ impl Checker {
             }
             let t = self.check_expr(a, Some(p))?;
             match (self.tt.resolve(&t), self.tt.resolve(p)) {
-                (Ty::Future(inner), param) if !matches!(param, Ty::Future(_) | Ty::Var(_)) => {
+                // A pod waits for a future argument, so the parameter gets
+                // the value: also when it's still unknown, like a generic
+                // `T` (which would otherwise become `Future[int]`).
+                (Ty::Future(inner), param) if !matches!(param, Ty::Future(_)) => {
                     if self.tt.unify(&inner, p).is_err() {
                         let (want, found) = (self.show(p), self.show(&Ty::Future(inner)));
                         return err(
@@ -3213,6 +3369,9 @@ impl Checker {
                 }
                 _ => self.fit(a, &t, p)?,
             }
+        }
+        if pod {
+            self.pod_arg_types = ps.clone();
         }
         Ok(*r)
     }
@@ -3270,7 +3429,7 @@ impl Checker {
                 if is_num(&ra) && is_num(&rb) {
                     return Ok(Ty::Bool);
                 }
-                if self.tt.unify(&ra, &rb).is_err() {
+                if !self.eq_compatible(&ra, &rb) {
                     return err(
                         format!(
                             "comparing {} with {} is always {}",
@@ -3663,21 +3822,29 @@ fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
     }
 }
 
-fn contains_future(t: &Ty) -> bool {
-    match t {
-        Ty::Future(_) => true,
-        Ty::Array(e) => contains_future(e),
-        Ty::Tuple(ts) => ts.iter().any(contains_future),
-        _ => false,
-    }
-}
-
 fn plural(n: usize) -> &'static str {
     if n == 1 {
         ""
     } else {
         "s"
     }
+}
+
+/// Type parameter names (`[T, U]`) must be new: not a built-in type, which
+/// they couldn't replace, and not repeated.
+fn check_type_params(names: &[String], span: Span) -> CResult<()> {
+    for (i, n) in names.iter().enumerate() {
+        if is_builtin_type(n) || n == "f32" {
+            return err(
+                format!("`{n}` is a built-in type, so it can't be a type parameter's name: use a new name like `T`"),
+                span,
+            );
+        }
+        if names[..i].contains(n) {
+            return err(format!("the type parameter `{n}` is listed twice"), span);
+        }
+    }
+    Ok(())
 }
 
 fn is_builtin_type(name: &str) -> bool {
@@ -3752,6 +3919,12 @@ fn expr_always_returns(e: &Expr) -> bool {
             ..
         } => always_returns(then) && expr_always_returns(o),
         ExprKind::Block(b) => always_returns(b),
+        // The checker makes sure a `match` handles every value, so it
+        // returns on every path when every arm does. (A guarded arm counts:
+        // whichever arm runs, it returns.)
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_always_returns(&a.body))
+        }
         _ => false,
     }
 }
