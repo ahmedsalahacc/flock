@@ -452,7 +452,7 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 
 ### Full names
 
-A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...) or a variable, since one would hide the other.
+A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 

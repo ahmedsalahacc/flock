@@ -570,19 +570,26 @@ impl Checker {
 
     /// Declare the variable a `let` / `var` creates (a global for a
     /// top-level `let`), returning where its value goes.
+    /// A variable, parameter or loop variable named like a variant would
+    /// hide it, so that's an error.
+    fn not_a_variant(&self, name: &str, what: &str, span: Span) -> CResult<()> {
+        match self.variant_names.get(name).and_then(|v| v.first()) {
+            Some(&(e, _)) => err(
+                format!(
+                    "`{name}` is a variant of `{}`, so {what} can't use that name: pick another one",
+                    self.tt.enums[e as usize].name
+                ),
+                span,
+            ),
+            None => Ok(()),
+        }
+    }
+
     fn declare_let(&mut self, name: &str, mutable: bool, t: Ty, span: Span) -> CResult<Res> {
         if name == "_" {
             return Ok(Res::Unresolved);
         }
-        if let Some(&(e, _)) = self.variant_names.get(name).and_then(|v| v.first()) {
-            return err(
-                format!(
-                    "`{name}` is a variant of `{}`, so a variable can't use that name: pick another one",
-                    self.tt.enums[e as usize].name
-                ),
-                span,
-            );
-        }
+        self.not_a_variant(name, "a variable", span)?;
         if !self.at_top_scope() {
             return Ok(Res::Local(self.declare_local(name, t, mutable)));
         }
@@ -1362,6 +1369,7 @@ impl Checker {
             } => {
                 let it = self.check_expr(iter, None)?;
                 let elem = self.elem_of(&it, iter.span, "loop over")?;
+                self.not_a_variant(var, "a loop variable", stmt.span)?;
                 self.ctx().scopes.push(HashMap::new());
                 *slot = self.declare_local(var, elem, false);
                 self.ctx().loop_depth += 1;
@@ -1684,6 +1692,7 @@ impl Checker {
             .cloned()
             .unwrap_or_default();
         for (p, t) in def.params.iter().zip(params.iter()) {
+            self.not_a_variant(&p.name, "a parameter", p.span)?;
             let slot = ctx.alloc();
             ctx.scopes[0].insert(
                 p.name.clone(),
@@ -1757,6 +1766,7 @@ impl Checker {
         let ret = exp_ret.unwrap_or_else(|| self.tt.fresh());
         let mut ctx = Ctx::new(CtxKind::Lambda, None, ret.clone());
         for (p, t) in def.params.iter().zip(params.iter()) {
+            self.not_a_variant(&p.name, "a parameter", p.span)?;
             let slot = ctx.alloc();
             ctx.scopes[0].insert(
                 p.name.clone(),
