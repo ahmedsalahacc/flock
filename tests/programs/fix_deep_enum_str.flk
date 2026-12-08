@@ -1,0 +1,13 @@
+// Review of PR #13: `str` and `show` on a very long enum chain used to
+// recurse once per link and overflow the native stack.
+enum List { Nil, Cons(int, List) }
+
+fn main() {
+  var l = Nil
+  for i in 0..2_000_000 { l = Cons(i % 10, l) }
+  let s = str(l)
+  show(len(s), s[0] + s[1] + s[2] + s[3] + s[4] + s[5])
+  var short = Nil
+  for i in 0..3 { short = Cons(i, short) }
+  show(short)
+}

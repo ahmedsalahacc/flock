@@ -128,156 +128,221 @@ const T_F32: u8 = 13;
 const T_ENUM: u8 = 14;
 
 /// Encode a value. Fails for futures, which only make sense in the
-/// process that started the pod.
+/// process that started the pod. Nested values go through a work list, not
+/// recursion, so a list millions of links long can be sent.
 pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
-    match v {
-        Value::Unit => e.u8(T_UNIT),
-        Value::Int(n) => {
-            e.u8(T_INT);
-            e.i64(*n);
-        }
-        Value::Float(x) => {
-            e.u8(T_FLOAT);
-            e.f64(*x);
-        }
-        Value::F32(x) => {
-            e.u8(T_F32);
-            e.u32(x.to_bits());
-        }
-        Value::Bool(b) => {
-            e.u8(T_BOOL);
-            e.u8(*b as u8);
-        }
-        Value::Str(s) => {
-            e.u8(T_STR);
-            e.str(s);
-        }
-        Value::Array(items) => {
-            e.u8(T_ARRAY);
-            e.u32(items.len() as u32);
-            for it in items.iter() {
-                encode_value(e, it)?;
+    enum Item<'a> {
+        Value(&'a Value),
+        /// The slot of a lambda's captured value, written before it.
+        Slot(u32),
+    }
+    let mut work = vec![Item::Value(v)];
+    while let Some(item) = work.pop() {
+        let v = match item {
+            Item::Slot(slot) => {
+                e.u32(slot);
+                continue;
             }
-        }
-        Value::Range(a, b) => {
-            e.u8(T_RANGE);
-            e.i64(*a);
-            e.i64(*b);
-        }
-        Value::Struct(s) => {
-            e.u8(T_STRUCT);
-            e.u32(s.layout.id);
-            e.u32(s.fields.len() as u32);
-            for f in &s.fields {
-                encode_value(e, f)?;
+            Item::Value(v) => v,
+        };
+        match v {
+            Value::Unit => e.u8(T_UNIT),
+            Value::Int(n) => {
+                e.u8(T_INT);
+                e.i64(*n);
             }
-        }
-        Value::Enum(v) => {
-            e.u8(T_ENUM);
-            e.u32(v.layout.enum_id);
-            e.u32(v.layout.index);
-            for f in &v.fields {
-                encode_value(e, f)?;
+            Value::Float(x) => {
+                e.u8(T_FLOAT);
+                e.f64(*x);
             }
-        }
-        Value::Func(c) => {
-            if c.def.name.is_some() {
-                e.u8(T_FN);
-                e.u32(c.def.global);
-            } else {
-                e.u8(T_LAMBDA);
-                e.u32(c.def.lambda_id);
-                e.u32(c.captured.len() as u32);
-                for (slot, v) in &c.captured {
-                    e.u32(*slot);
-                    encode_value(e, v)?;
+            Value::F32(x) => {
+                e.u8(T_F32);
+                e.u32(x.to_bits());
+            }
+            Value::Bool(b) => {
+                e.u8(T_BOOL);
+                e.u8(*b as u8);
+            }
+            Value::Str(s) => {
+                e.u8(T_STR);
+                e.str(s);
+            }
+            Value::Array(items) => {
+                e.u8(T_ARRAY);
+                e.u32(items.len() as u32);
+                work.extend(items.iter().rev().map(Item::Value));
+            }
+            Value::Range(a, b) => {
+                e.u8(T_RANGE);
+                e.i64(*a);
+                e.i64(*b);
+            }
+            Value::Struct(s) => {
+                e.u8(T_STRUCT);
+                e.u32(s.layout.id);
+                e.u32(s.fields.len() as u32);
+                work.extend(s.fields.iter().rev().map(Item::Value));
+            }
+            Value::Enum(v) => {
+                e.u8(T_ENUM);
+                e.u32(v.layout.enum_id);
+                e.u32(v.layout.index);
+                work.extend(v.fields.iter().rev().map(Item::Value));
+            }
+            Value::Func(c) => {
+                if c.def.name.is_some() {
+                    e.u8(T_FN);
+                    e.u32(c.def.global);
+                } else {
+                    e.u8(T_LAMBDA);
+                    e.u32(c.def.lambda_id);
+                    e.u32(c.captured.len() as u32);
+                    for (slot, v) in c.captured.iter().rev() {
+                        work.push(Item::Value(v));
+                        work.push(Item::Slot(*slot));
+                    }
                 }
             }
-        }
-        Value::Builtin(name) => {
-            e.u8(T_BUILTIN);
-            e.str(name);
-        }
-        Value::Uninit => e.u8(T_UNINIT),
-        Value::Unsent => e.u8(T_UNSENT),
-        Value::Future(_) => {
-            return Err("a future can't be sent to or from an isolated pod (await it first)".into())
+            Value::Builtin(name) => {
+                e.u8(T_BUILTIN);
+                e.str(name);
+            }
+            Value::Uninit => e.u8(T_UNINIT),
+            Value::Unsent => e.u8(T_UNSENT),
+            Value::Future(_) => {
+                return Err(
+                    "a future can't be sent to or from an isolated pod (await it first)".into(),
+                )
+            }
         }
     }
     Ok(())
 }
 
+/// Decode a value written by `encode_value`. Like encoding, it keeps the
+/// values still being filled in on a stack instead of recursing.
 pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
-    Ok(match d.u8()? {
-        T_UNIT => Value::Unit,
-        T_INT => Value::Int(d.i64()?),
-        T_FLOAT => Value::Float(d.f64()?),
-        T_BOOL => Value::Bool(d.u8()? != 0),
-        T_F32 => Value::F32(f32::from_bits(d.u32()?)),
-        T_STR => Value::str(&d.str()?),
-        T_ARRAY => {
-            let n = d.u32()? as usize;
-            let mut items = Vec::with_capacity(n);
-            for _ in 0..n {
-                items.push(decode_value(d, defs)?);
-            }
-            Value::array(items)
-        }
-        T_RANGE => Value::Range(d.i64()?, d.i64()?),
-        T_STRUCT => {
-            let id = d.u32()?;
-            let layout = defs.layouts.get(&id).ok_or("unknown struct")?.clone();
-            let n = d.u32()? as usize;
-            let mut fields = Vec::with_capacity(n);
-            for _ in 0..n {
-                fields.push(decode_value(d, defs)?);
-            }
-            Value::Struct(Arc::new(StructValue { layout, fields }))
-        }
-        T_ENUM => {
-            let key = (d.u32()?, d.u32()?);
-            let layout = defs
-                .variants
-                .get(&key)
-                .ok_or("unknown enum variant")?
-                .clone();
-            let mut fields = Vec::with_capacity(layout.arity as usize);
-            for _ in 0..layout.arity {
-                fields.push(decode_value(d, defs)?);
-            }
-            Value::Enum(Arc::new(crate::value::EnumValue { layout, fields }))
-        }
-        T_FN => {
-            let slot = d.u32()?;
-            let def = defs.fns.get(&slot).ok_or("unknown function")?.clone();
-            Value::Func(Arc::new(Closure {
+    /// A value whose parts are still being read: what it is, the parts read
+    /// so far, and how many are left.
+    enum Kind {
+        Array,
+        Struct(Arc<crate::ast::StructLayout>),
+        Enum(Arc<crate::ast::VariantLayout>),
+        Lambda(Arc<crate::ast::FnDef>, Vec<u32>),
+    }
+    struct Open {
+        kind: Kind,
+        parts: Vec<Value>,
+        left: usize,
+    }
+    /// What a tag starts: a finished value, or one with parts to read.
+    enum Next {
+        Done(Value),
+        Open(Open),
+    }
+    fn close(o: Open) -> Value {
+        match o.kind {
+            Kind::Array => Value::array(o.parts),
+            Kind::Struct(layout) => Value::Struct(Arc::new(StructValue {
+                layout,
+                fields: o.parts,
+            })),
+            Kind::Enum(layout) => Value::Enum(Arc::new(crate::value::EnumValue {
+                layout,
+                fields: o.parts,
+            })),
+            Kind::Lambda(def, slots) => Value::Func(Arc::new(Closure {
                 def,
-                captured: Vec::new(),
-            }))
+                captured: slots.into_iter().zip(o.parts).collect(),
+            })),
         }
-        T_LAMBDA => {
-            let id = d.u32()?;
-            let def = defs.lambdas.get(&id).ok_or("unknown lambda")?.clone();
-            let n = d.u32()? as usize;
-            let mut captured = Vec::with_capacity(n);
-            for _ in 0..n {
-                let slot = d.u32()?;
-                captured.push((slot, decode_value(d, defs)?));
+    }
+    let mut stack: Vec<Open> = Vec::new();
+    loop {
+        // A lambda's captured value comes after its slot.
+        if let Some(Open {
+            kind: Kind::Lambda(_, slots),
+            ..
+        }) = stack.last_mut()
+        {
+            slots.push(d.u32()?);
+        }
+        let open = |kind, n: usize| Open {
+            kind,
+            parts: Vec::with_capacity(n.min(1 << 16)),
+            left: n,
+        };
+        let opened = match d.u8()? {
+            T_UNIT => Next::Done(Value::Unit),
+            T_INT => Next::Done(Value::Int(d.i64()?)),
+            T_FLOAT => Next::Done(Value::Float(d.f64()?)),
+            T_BOOL => Next::Done(Value::Bool(d.u8()? != 0)),
+            T_F32 => Next::Done(Value::F32(f32::from_bits(d.u32()?))),
+            T_STR => Next::Done(Value::str(&d.str()?)),
+            T_ARRAY => Next::Open(open(Kind::Array, d.u32()? as usize)),
+            T_RANGE => Next::Done(Value::Range(d.i64()?, d.i64()?)),
+            T_STRUCT => {
+                let id = d.u32()?;
+                let layout = defs.layouts.get(&id).ok_or("unknown struct")?.clone();
+                Next::Open(open(Kind::Struct(layout), d.u32()? as usize))
             }
-            Value::Func(Arc::new(Closure { def, captured }))
+            T_ENUM => {
+                let key = (d.u32()?, d.u32()?);
+                let layout = defs
+                    .variants
+                    .get(&key)
+                    .ok_or("unknown enum variant")?
+                    .clone();
+                let n = layout.arity as usize;
+                Next::Open(open(Kind::Enum(layout), n))
+            }
+            T_FN => {
+                let slot = d.u32()?;
+                let def = defs.fns.get(&slot).ok_or("unknown function")?.clone();
+                Next::Done(Value::Func(Arc::new(Closure {
+                    def,
+                    captured: Vec::new(),
+                })))
+            }
+            T_LAMBDA => {
+                let id = d.u32()?;
+                let def = defs.lambdas.get(&id).ok_or("unknown lambda")?.clone();
+                Next::Open(open(Kind::Lambda(def, Vec::new()), d.u32()? as usize))
+            }
+            T_BUILTIN => {
+                let name = d.str()?;
+                let b = crate::check::BUILTINS
+                    .iter()
+                    .find(|b| **b == name)
+                    .ok_or("unknown built-in")?;
+                Next::Done(Value::Builtin(b))
+            }
+            T_UNINIT => Next::Done(Value::Uninit),
+            T_UNSENT => Next::Done(Value::Unsent),
+            other => return Err(format!("unknown value tag {other}")),
+        };
+        let mut done = match opened {
+            Next::Done(v) => v,
+            Next::Open(o) if o.left > 0 => {
+                stack.push(o);
+                continue;
+            }
+            Next::Open(o) => close(o),
+        };
+        // Hand the finished value to the one it's part of, closing every
+        // value that is now complete.
+        loop {
+            let Some(top) = stack.last_mut() else {
+                return Ok(done);
+            };
+            top.parts.push(done);
+            top.left -= 1;
+            if top.left > 0 {
+                break;
+            }
+            done = close(stack.pop().expect("top"));
         }
-        T_BUILTIN => {
-            let name = d.str()?;
-            let b = crate::check::BUILTINS
-                .iter()
-                .find(|b| **b == name)
-                .ok_or("unknown built-in")?;
-            Value::Builtin(b)
-        }
-        T_UNINIT => Value::Uninit,
-        T_UNSENT => Value::Unsent,
-        other => return Err(format!("unknown value tag {other}")),
-    })
+    }
 }
 
 // ---------- errors ----------

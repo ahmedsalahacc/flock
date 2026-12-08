@@ -223,7 +223,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
 - **String interpolation** `"score: {score}"` and `1e9` float notation.
-- **Deep recursive values** (follow-up from the PR #13 review): freeing a long `enum List { Nil, Cons(int, List) }` chain is done in a loop, but `==` and `str`/`show` on chains of millions of links still recurse and can overflow the native stack. Make them loop, or stop with a Flock error.
+- ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
 
