@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result` and generics)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics and tuples)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -13,6 +13,7 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 - [Functions](#functions)
 - [Lambdas](#lambdas)
 - [Structs](#structs)
+- [Tuples](#tuples)
 - [Enums](#enums)
 - [`match`](#match)
 - [Option and Result](#option-and-result)
@@ -108,7 +109,8 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
 | future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
 | struct | its name | `Point` | See [Structs](#structs). |
-| unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
+| tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
+| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
@@ -121,7 +123,7 @@ type_of(add)                   // "fn(int, int) -> int"
 type_of([])                    // "[_]"  (`_` = not determined by anything yet)
 ```
 
-The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time.
+The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time. For the same reason, `type_of` can't name a type parameter: inside `fn f[T](x: T)`, `type_of(x)` is a check error, because `T` is a different type at each call.
 
 **Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
@@ -202,7 +204,7 @@ To get whole-number division, use `int(a / b)`.
 
 ### Comparison
 
-- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
+- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
 
@@ -299,6 +301,7 @@ fn apply(f: fn(int) -> int, x: int) -> int {
     if x < 0 { return -1 }
   }              // error: `sign` must return an int on every path
   ```
+  An `if`/`else` whose branches both return counts as returning, and so does a `match` whose arms all return.
 - `return` works with any expression, including `if`: `return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
 - Calling with the wrong number or types of arguments is a check error.
 - Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
@@ -384,6 +387,35 @@ struct Line { from: Point, to: Point, label: str }
 
 ---
 
+## Tuples
+
+A tuple groups a fixed number of values, each with its own type, without declaring a struct. It's the easy way for a function to return two things:
+
+```
+fn divmod(a: int, b: int) -> (int, int) {
+  return (int(a / b), a % b)
+}
+
+let (q, r) = divmod(17, 5)       // unpacks: q = 3, r = 2
+let t = (1, "one", 2.5)          // a (int, str, float)
+show(t.0, t.1)                   // 1 one
+show(t)                          // (1, "one", 2.5)
+```
+
+- **Writing one:** values in brackets, separated by commas: `(a, b)`. A tuple has **at least two** values; `(x)` is just `x` in brackets.
+- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value").
+- **Reading a value:** `.0`, `.1`, ... by position: `t.0` is the first value. `pair.0.1` reads inside a nested tuple. Using a position the tuple doesn't have is a check error.
+- **Unpacking:** `let (a, b) = t` gives each value a name in one go. It nests (`let (x, (y, z)) = ...`), `_` skips a value, and `var (a, b) = ...` makes the names reassignable. The tuple must have exactly as many values as there are names.
+- **Changing one value** of a `var` tuple: `p.0 = 5` (like a struct field).
+- **Comparing:** `==` compares value by value. `<` doesn't work on tuples.
+- **In `match`:** a tuple pattern matches each value: `match (x, y) { (0, _) => ..., (_, true) => ..., _ => ... }`. The checker makes sure every combination is handled.
+- Tuples work with generics (`fn flip[A, B](t: (A, B)) -> (B, A)`), go in arrays and enums (`Option[(int, str)]`), and can be sent to `pod[thread]` and `pod[isolated]`. Not to `pod[gpu]`.
+- A `for` loop takes one name: to unpack, write `let (a, b) = pair` inside the loop.
+
+When the values have meanings worth naming, prefer a [struct](#structs): `p.x` reads better than `p.0`.
+
+---
+
 ## Enums
 
 A **struct** is one shape of data: every `Point` has an `x` and a `y`. An **enum** is a value that is *one of several shapes*. Each shape is a **variant**, and each variant can carry its own data:
@@ -419,6 +451,8 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 - **Unnamed values** `Circle(float)` are shorter. They suit a variant with one obvious value (and `Some(x)`, `Ok(v)`, `Err(msg)`). With several unnamed values, their meaning comes only from their order: in `Rect(float, float)`, nothing says which float is the width, which is easy to mix up.
 
 ### Full names
+
+A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 
@@ -643,6 +677,7 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
 ---
@@ -793,7 +828,7 @@ for r in [4, -1, 7] {
 ```
 
 - **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
-- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. When the types show it (a function parameter or result of type `Future[...]`), this is a check error; otherwise (a lambda that captured a future, a top-level constant holding one) it's a runtime error that says so.
+- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This goes by type, not by value: anything whose type can hold a future is refused, even when it holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`; an array of `[Future[int]]` can't be sent even when it's empty. When the types show it (an argument, parameter or result whose type has a `Future` anywhere inside: in an array, tuple, struct field, enum variant or type argument), this is a check error. Otherwise (a lambda that captured a future, a top-level constant holding one, the arguments of a built-in like `len`) it's a runtime error that says so.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
@@ -1152,7 +1187,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Tuples, maps and sets, modules / imports, string interpolation, `1e9` notation | Phase 7 |
+| Maps and sets, modules / imports, string interpolation, `1e9` notation, `for (a, b) in ...` | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
