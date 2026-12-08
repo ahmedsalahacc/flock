@@ -6,6 +6,10 @@ fn grow(n: int) -> [int] {
   return xs
 }
 
+fn same(xs: [int]) -> [int] { return xs }
+
+struct Bag { items: [int] }
+
 fn main() {
   var xs = [1, 2]
   let before = xs
@@ -13,12 +17,11 @@ fn main() {
   xs = push(xs, 3)
   show(before, xs, lambda_sees())
 
-  // a pod started before the push keeps its own copy
-  let f = pod[thread] grow(3)
-  var ys = await f
-  let kept = ys
+  // a pod given the array before the push keeps the array it was given
+  var ys = grow(3)
+  let f = pod[thread] same(ys)
   ys = push(ys, 99)
-  show(kept, ys)
+  show(await f, ys)
 
   // the item can read the array itself
   var zs = [10]
@@ -26,11 +29,16 @@ fn main() {
   zs = push(zs, zs[0] + zs[1])
   show(zs)
 
-  // a struct field and an array element aren't moved
+  // an array taken from an array element or a struct field is copied, and
+  // the element or field keeps its value
   var grid = [[1], [2]]
   var row = grid[0]
   row = push(row, 5)
   show(grid, row)
+  let bag = Bag { items: [7] }
+  var its = bag.items
+  its = push(its, 8)
+  show(bag, its)
 
   show(len(grow(10_000)))
 }

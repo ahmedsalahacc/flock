@@ -1,0 +1,5 @@
+error[runtime]: the range -9000000000000000000..9000000000000000000 is too large: its length doesn't fit in an int
+ --> tests/programs/fix_range_len_overflow.flk:4:6
+  |
+4 | show(len(r))
+  |      ^^^

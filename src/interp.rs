@@ -680,9 +680,25 @@ impl Interpreter {
     /// of the variable first, so `Arc::make_mut` doesn't see the variable's
     /// own reference.) Otherwise it's copied, as `push` always does.
     fn push_into(&mut self, slot: usize, item: &Expr) -> R<Value> {
-        // The item first: it may read the array (`xs = push(xs, len(xs))`).
+        // Like a normal call, `xs` is read before the item, so keep that
+        // value. The item may read the array (`push(xs, len(xs))`) or even
+        // assign to it (`push(xs, { xs = ...; 3 })`).
+        let before = self.frame()[slot].clone();
         let v = self.eval(item)?;
-        let current = std::mem::replace(&mut self.frame()[slot], Value::Unit);
+        let unchanged = match (&before, &self.frame()[slot]) {
+            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        let current = if unchanged {
+            // The variable still holds the same array: drop our extra
+            // reference so the push can happen in place.
+            drop(before);
+            std::mem::replace(&mut self.frame()[slot], Value::Unit)
+        } else {
+            // The item reassigned the variable (or it isn't an array):
+            // push onto the value `xs` had, as a normal call would.
+            before
+        };
         let updated = match current {
             Value::Array(mut items) => {
                 Arc::make_mut(&mut items).push(v);
@@ -692,7 +708,9 @@ impl Interpreter {
                 let mut items = match items(&other, item.span) {
                     Ok(items) => items.into_owned(),
                     Err(e) => {
-                        self.frame()[slot] = other;
+                        if unchanged {
+                            self.frame()[slot] = other;
+                        }
                         return Err(e);
                     }
                 };
@@ -1343,7 +1361,7 @@ impl Interpreter {
             "len" => match &args[0] {
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
                 Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
-                Value::Range(a, b) => Ok(Value::Int((b - a).max(0))),
+                Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
                 other => Err(rt(
                     format!("`len` doesn't work on a {}", other.type_name()),
                     span,
@@ -1608,7 +1626,6 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
     }
 }
 
-/// The elements of an array, range or string, for `map`/`filter`/etc.
 /// `xs = push(xs, item)` on a local variable: (its slot, the item).
 fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(usize, &'a Expr)> {
     let ExprKind::Var {
@@ -1642,7 +1659,7 @@ fn items(v: &Value, span: Span) -> R<std::borrow::Cow<'_, [Value]>> {
     match v {
         Value::Array(a) => Ok(Cow::Borrowed(&a[..])),
         Value::Range(a, b) => {
-            if b - a > 100_000_000 {
+            if range_len(*a, *b).map_err(|e| rt(e, span))? > 100_000_000 {
                 return Err(rt("range is too large to turn into an array", span));
             }
             Ok(Cow::Owned((*a..*b).map(Value::Int).collect()))
@@ -1656,6 +1673,17 @@ fn items(v: &Value, span: Span) -> R<std::borrow::Cow<'_, [Value]>> {
                 other.type_name()
             ),
             span,
+        )),
+    }
+}
+
+/// How many ints `a..b` holds. Errors when that doesn't fit in an int
+/// (`b - a` would overflow).
+fn range_len(a: i64, b: i64) -> Result<i64, String> {
+    match b.checked_sub(a) {
+        Some(n) => Ok(n.max(0)),
+        None => Err(format!(
+            "the range {a}..{b} is too large: its length doesn't fit in an int"
         )),
     }
 }
@@ -1682,7 +1710,7 @@ fn index_value(t: &Value, i: &Value) -> Result<Value, String> {
             ))
         }
         Value::Range(a, b) => {
-            let k = check_index(i, (b - a).max(0) as usize)?;
+            let k = check_index(i, range_len(*a, *b)? as usize)?;
             Ok(Value::Int(a + k as i64))
         }
         other => Err(format!("cannot index into a {}", other.type_name())),
@@ -1900,8 +1928,6 @@ mod tests {
         );
     }
 
-    // Review #5 (re-review): a pod must get the same native stack as the main
-    // program, so recursion that works inline also works in a pod.
     // Phase 7 step 0: array built-ins iterate the array in place; they used
     // to copy the whole array before every map / filter / fold.
     #[test]
@@ -1917,6 +1943,8 @@ mod tests {
         assert!(std::ptr::eq(got.as_ptr(), inner.as_ptr()));
     }
 
+    // Review #5 (re-review): a pod must get the same native stack as the main
+    // program, so recursion that works inline also works in a pod.
     #[test]
     fn pod_stack_matches_main_thread() {
         assert_eq!(POD_STACK_SIZE, crate::STACK_SIZE);
