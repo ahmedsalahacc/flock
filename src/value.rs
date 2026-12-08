@@ -342,9 +342,19 @@ impl Value {
     /// a work list, not recursion, so a list millions of links long can't
     /// overflow the native stack.
     pub fn equals(&self, other: &Value) -> bool {
+        use std::slice::Iter;
         use Value::*;
-        let mut work: Vec<(&Value, &Value)> = vec![(self, other)];
-        while let Some((x, y)) = work.pop() {
+        /// What comparing two values' own parts found.
+        enum Head<'a> {
+            Differ,
+            Same,
+            /// Same shape: compare these elements next.
+            Parts(Iter<'a, Value>, Iter<'a, Value>),
+        }
+        // Compares two values' own parts (lengths, variants, numbers...).
+        // For arrays, structs and enums whose shape matches, returns their
+        // elements to compare next.
+        fn head<'a>(x: &'a Value, y: &'a Value) -> Head<'a> {
             let same = match (x, y) {
                 (Int(a), Int(b)) => a == b,
                 (Float(a), Float(b)) => a == b,
@@ -353,8 +363,11 @@ impl Value {
                 (Bool(a), Bool(b)) => a == b,
                 (Str(a), Str(b)) => a == b,
                 (Array(a), Array(b)) | (Tuple(a), Tuple(b)) => {
-                    work.extend(a.iter().zip(b.iter()));
-                    a.len() == b.len()
+                    return if a.len() == b.len() {
+                        Head::Parts(a.iter(), b.iter())
+                    } else {
+                        Head::Differ
+                    };
                 }
                 (Range(a, b), Range(c, d)) => a == c && b == d,
                 (Range(s, e), Array(items)) | (Array(items), Range(s, e)) => {
@@ -367,12 +380,20 @@ impl Value {
                             .all(|(i, v)| v.equals(&Int(s + i as i64)))
                 }
                 (Struct(a), Struct(b)) => {
-                    work.extend(a.fields.iter().zip(b.fields.iter()));
-                    Arc::ptr_eq(&a.layout, &b.layout)
+                    return if Arc::ptr_eq(&a.layout, &b.layout) {
+                        Head::Parts(a.fields.iter(), b.fields.iter())
+                    } else {
+                        Head::Differ
+                    };
                 }
                 (Enum(a), Enum(b)) => {
-                    work.extend(a.fields.iter().zip(b.fields.iter()));
-                    a.layout.enum_id == b.layout.enum_id && a.layout.index == b.layout.index
+                    return if a.layout.enum_id == b.layout.enum_id
+                        && a.layout.index == b.layout.index
+                    {
+                        Head::Parts(a.fields.iter(), b.fields.iter())
+                    } else {
+                        Head::Differ
+                    };
                 }
                 (Func(a), Func(b)) => Arc::ptr_eq(a, b),
                 (Future(a), Future(b)) => Arc::ptr_eq(a, b),
@@ -380,8 +401,29 @@ impl Value {
                 (Unit, Unit) => true,
                 _ => false,
             };
-            if !same {
-                return false;
+            if same {
+                Head::Same
+            } else {
+                Head::Differ
+            }
+        }
+        // A stack of element iterators, not recursion, so a list millions
+        // of links deep can't overflow the native stack. Elements are
+        // compared in order, and the first difference stops the comparison.
+        let mut stack = match head(self, other) {
+            Head::Differ => return false,
+            Head::Same => return true,
+            Head::Parts(xs, ys) => vec![(xs, ys)],
+        };
+        while let Some((xs, ys)) = stack.last_mut() {
+            let (Some(x), Some(y)) = (xs.next(), ys.next()) else {
+                stack.pop();
+                continue;
+            };
+            match head(x, y) {
+                Head::Differ => return false,
+                Head::Same => {}
+                Head::Parts(xs, ys) => stack.push((xs, ys)),
             }
         }
         true
