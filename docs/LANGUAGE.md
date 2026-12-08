@@ -452,7 +452,7 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 
 ### Full names
 
-A variant's name can't also be a struct's or a function's name.
+A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...) or a variable, since one would hide the other.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 
@@ -828,7 +828,7 @@ for r in [4, -1, 7] {
 ```
 
 - **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
-- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. When the types show it (a function parameter or result of type `Future[...]`), this is a check error; otherwise (a lambda that captured a future, a top-level constant holding one) it's a runtime error that says so.
+- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This goes by type, not by value: anything whose type can hold a future is refused, even when it holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`; an array of `[Future[int]]` can't be sent even when it's empty. When the types show it (an argument, parameter or result whose type has a `Future` anywhere inside: in an array, tuple, struct field, enum variant or type argument), this is a check error. Otherwise (a lambda that captured a future, a top-level constant holding one, the arguments of a built-in like `len`) it's a runtime error that says so.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.

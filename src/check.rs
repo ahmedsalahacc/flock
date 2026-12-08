@@ -131,6 +131,8 @@ pub struct Checker {
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
+    /// Where each `type_of` call is, for its error.
+    type_of_spans: Vec<Span>,
     /// The types of the values a pod call sends, filled in by
     /// `call_type_in` (after waiting for futures), for the isolated check.
     pod_arg_types: Vec<Ty>,
@@ -176,6 +178,7 @@ impl Checker {
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
+            type_of_spans: Vec::new(),
             pod_arg_types: Vec::new(),
             fn_sigs: HashMap::new(),
             next_lambda: 0,
@@ -275,11 +278,21 @@ impl Checker {
                     v.span,
                 );
             }
-            // A function declared earlier (in the REPL) with this name.
-            if self.globals.get(&v.name).is_some_and(|g| g.is_fn) {
+            // A function, built-in or top-level variable with this name
+            // (declared earlier in the REPL) would hide the variant.
+            let clash = if BUILTINS.contains(&v.name.as_str()) {
+                Some("a built-in function")
+            } else if self.globals.get(&v.name).is_some_and(|g| g.is_fn) {
+                Some("a function")
+            } else if self.globals.contains_key(&v.name) || self.top_vars.contains(&v.name) {
+                Some("a top-level variable")
+            } else {
+                None
+            };
+            if let Some(what) = clash {
                 return err(
                     format!(
-                        "variant `{}` has the same name as a function; rename one of them",
+                        "variant `{}` has the same name as {what}; rename one of them",
                         v.name
                     ),
                     v.span,
@@ -491,6 +504,24 @@ impl Checker {
         }
     }
 
+    /// Inside a generic function, `T` is a different type at each call, and
+    /// `type_of`'s name is fixed when the program is checked, so it can't
+    /// name a type parameter. Checked when `type_of` is reached and again at
+    /// the end, for types worked out later in the function.
+    fn type_of_check(&self, t: &Ty, span: Span) -> CResult<()> {
+        match self.first_param(t) {
+            Some(p) => err(
+                format!(
+                    "`type_of` can't name `{}` here: `{}` is a type parameter, a different type at each call. Call `type_of` where the function is used instead",
+                    self.show(t),
+                    self.show(&Ty::Param(p))
+                ),
+                span,
+            ),
+            None => Ok(()),
+        }
+    }
+
     /// The first type parameter (`T`) inside `t`, if any.
     fn first_param(&self, t: &Ty) -> Option<u32> {
         match self.tt.resolve(t) {
@@ -522,18 +553,9 @@ impl Checker {
         }
         let mut arg = args.pop().expect("one argument");
         let t = self.check_expr(&mut arg, None)?;
-        // Inside a generic function, `T` is a different type at each call,
-        // and the name is fixed when the program is checked.
-        if let Some(p) = self.first_param(&t) {
-            return err(
-                format!(
-                    "`type_of` can't name `{}` here: it's a type parameter, a different type at each call. Call `type_of` where the function is used instead",
-                    self.show(&Ty::Param(p))
-                ),
-                span,
-            );
-        }
+        self.type_of_check(&t, span)?;
         self.type_of_types.push(t);
+        self.type_of_spans.push(span);
         e.kind = ExprKind::TypeOf {
             arg: Box::new(arg),
             id: self.type_of_types.len() as u32 - 1,
@@ -551,6 +573,15 @@ impl Checker {
     fn declare_let(&mut self, name: &str, mutable: bool, t: Ty, span: Span) -> CResult<Res> {
         if name == "_" {
             return Ok(Res::Unresolved);
+        }
+        if let Some(&(e, _)) = self.variant_names.get(name).and_then(|v| v.first()) {
+            return err(
+                format!(
+                    "`{name}` is a variant of `{}`, so a variable can't use that name: pick another one",
+                    self.tt.enums[e as usize].name
+                ),
+                span,
+            );
         }
         if !self.at_top_scope() {
             return Ok(Res::Local(self.declare_local(name, t, mutable)));
@@ -845,6 +876,9 @@ impl Checker {
                 (None, None) => format!("this value ({}) is unused (use it, or discard it with `let _ = ...`)", self.show(&d.ty)),
             };
             return err(msg, d.span);
+        }
+        for (t, span) in self.type_of_types.iter().zip(self.type_of_spans.iter()) {
+            self.type_of_check(t, *span)?;
         }
         // 5. Functions run with pod[gpu]: compile them for the GPU now that
         //    every type is known.
@@ -2100,7 +2134,9 @@ impl Checker {
                         }
                         let mut arg = args.pop().expect("one argument");
                         let t = self.check_expr(&mut arg, None)?;
+                        self.type_of_check(&t, span)?;
                         self.type_of_types.push(t);
+                        self.type_of_spans.push(span);
                         let arg_span = arg.span;
                         args.push(Expr {
                             kind: ExprKind::TypeOf {
@@ -2347,7 +2383,12 @@ impl Checker {
                         r
                     } else {
                         if let Res::Builtin(b) = r {
-                            return self.builtin_call(b, args, expected, span);
+                            let t = self.builtin_call(b, args, expected, span);
+                            // `pod_arg_types` must describe this call, not
+                            // the last pod call inside its arguments. Built-in
+                            // argument types aren't recorded.
+                            self.pod_arg_types.clear();
+                            return t;
                         }
                         let what = format!("`{name}`");
                         return self.call_type_in(&t, args, expected, span, &what, pod);
@@ -2745,13 +2786,19 @@ impl Checker {
             let mut done = vec![None::<usize>; info.variants.len()];
             for arm in arms.iter().filter(|a| a.guard.is_none()) {
                 let covered = self.covered_variants(&arm.pattern);
-                // Only when the arm adds nothing: `Red | Green` after `Red`
-                // still handles `Green`.
+                // Only when the arm adds nothing: every alternative is a
+                // whole variant that's already handled. (`Red | Green`
+                // after `Red` still handles `Green`; `None | Some(1)` after
+                // `None` handles `Some(1)`. `useful` below judges those.)
+                let mut alts = Vec::new();
+                flatten_or(&arm.pattern, &mut alts);
+                let whole = alts.iter().all(|a| !self.covered_variants(a).is_empty());
                 if let Some(line) = covered
                     .iter()
                     .map(|v| done[*v as usize])
                     .collect::<Option<Vec<usize>>>()
                     .and_then(|lines| lines.first().copied())
+                    .filter(|_| whole)
                 {
                     return err(
                         format!(
@@ -3792,6 +3839,14 @@ fn binds_names(p: &Pattern) -> bool {
             VariantPats::Named { fields, .. } => fields.iter().any(|(_, p, _)| binds_names(p)),
         },
         _ => false,
+    }
+}
+
+/// The alternatives of `a | (b | c)`: `a`, `b`, `c`.
+fn flatten_or<'a>(p: &'a Pattern, out: &mut Vec<&'a Pattern>) {
+    match &p.kind {
+        PatternKind::Or(alts) => alts.iter().for_each(|a| flatten_or(a, out)),
+        _ => out.push(p),
     }
 }
 
