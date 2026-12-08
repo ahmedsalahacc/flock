@@ -563,10 +563,13 @@ impl Parser {
                 // `()`, `(int, str)`, or `(int)` (just brackets).
                 self.advance();
                 let mut items = Vec::new();
+                self.skip_newlines();
                 while !self.at(&TokenKind::RParen) {
                     items.push(self.type_ann()?);
+                    self.skip_newlines();
                     if self.at(&TokenKind::Comma) {
                         self.advance();
+                        self.skip_newlines();
                     } else if !self.at(&TokenKind::RParen) {
                         return Err(self.error_here("`,` or `)`"));
                     }
@@ -1117,7 +1120,6 @@ impl Parser {
         Ok(arms)
     }
 
-    /// A `match` pattern, with `|` alternatives.
     /// `(a, (b, _))` after `let` / `var`.
     fn let_pattern(&mut self) -> Result<LetPattern, FlockError> {
         let span = self.peek().span;
@@ -1137,10 +1139,13 @@ impl Parser {
             TokenKind::LParen => {
                 self.advance();
                 let mut items = Vec::new();
+                self.skip_newlines();
                 while !self.at(&TokenKind::RParen) {
                     items.push(self.let_pattern()?);
+                    self.skip_newlines();
                     if self.at(&TokenKind::Comma) {
                         self.advance();
+                        self.skip_newlines();
                     } else if !self.at(&TokenKind::RParen) {
                         return Err(self.error_here("`,` or `)`"));
                     }
@@ -1158,6 +1163,7 @@ impl Parser {
         }
     }
 
+    /// A `match` pattern, with `|` alternatives.
     fn pattern(&mut self) -> Result<Pattern, FlockError> {
         let first = self.single_pattern()?;
         if !self.at(&TokenKind::Pipe) {

@@ -641,7 +641,6 @@ impl Interpreter {
         Ok(last)
     }
 
-    /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
     /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
     fn unpack(&mut self, pattern: &LetPattern, v: Value) {
         match pattern {
@@ -662,6 +661,7 @@ impl Interpreter {
         }
     }
 
+    /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
     fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
         match (&p.kind, v) {
             (PatternKind::Wildcard, _) => true,
