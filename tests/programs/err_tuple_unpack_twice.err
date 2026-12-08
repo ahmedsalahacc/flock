@@ -1,0 +1,5 @@
+error[check]: `a` is unpacked twice: give each value its own name (or `_` to skip it)
+ --> tests/programs/err_tuple_unpack_twice.flk:2:9
+  |
+2 | let (a, a) = (1, 2)
+  |         ^

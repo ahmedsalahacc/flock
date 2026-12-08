@@ -1,0 +1,5 @@
+error[check]: this pattern has 3 parts, but the tuple has 2
+ --> tests/programs/err_tuple_pattern_arity.flk:2:24
+  |
+2 | let m = match (1, 2) { (a, b, c) => 1 }
+  |                        ^
