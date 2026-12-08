@@ -1,0 +1,9 @@
+// limit: 10s
+// Starting and awaiting pods one after another: 300 thread pods and 20
+// isolated pods.
+fn inc(x: int) -> int { return x + 1 }
+var t = 0
+for i in 0..300 { t = t + await pod[thread] inc(i) }
+var p = 0
+for i in 0..20 { p = p + await pod[isolated] inc(i) }
+show(t, p)

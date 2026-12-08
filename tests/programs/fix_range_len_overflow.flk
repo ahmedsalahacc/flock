@@ -1,0 +1,4 @@
+// Review of PR #12: the length of a very wide range doesn't fit in an int.
+// That must be a runtime error, not an overflow.
+let r = -9_000_000_000_000_000_000..9_000_000_000_000_000_000
+show(len(r))

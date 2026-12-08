@@ -1,0 +1,5 @@
+error[runtime]: the range -9000000000000000000..9000000000000000000 is too large: its length doesn't fit in an int
+ --> tests/programs/fix_range_map_overflow.flk:3:10
+  |
+3 | let xs = map(-9_000_000_000_000_000_000..9_000_000_000_000_000_000, (x) => x)
+  |          ^^^

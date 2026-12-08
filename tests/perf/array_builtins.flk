@@ -1,0 +1,11 @@
+// limit: 10s
+// map / filter / fold / reduce / zip_with over 1M elements: a guard against
+// these built-ins turning quadratic. (That they no longer copy their input is
+// tested by `array_builtins_borrow_their_input` in src/interp.rs; the copy is
+// linear, too small next to the callbacks to show up in a timing.)
+let xs = map(0..1_000_000, (i) => i % 1000)
+let evens = filter(xs, (x) => x % 2 == 0)
+let total = fold(evens, 0, (acc, x) => acc + x)
+let biggest = reduce(xs, (a, b) => if a > b { a } else { b })
+let sums = zip_with(xs, xs, (a, b) => a + b)
+show(len(evens), total, biggest, len(sums))

@@ -12,13 +12,81 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::ast::{FnDef, PodKind, StructLayout};
 use crate::error::{FlockError, Span};
 
+/// A string value: shared text, plus whether it's all ASCII, so `len(s)`
+/// and `s[i]` are O(1) for ASCII text instead of walking the characters.
+#[derive(Clone)]
+pub struct FStr {
+    text: Arc<str>,
+    ascii: bool,
+}
+
+impl FStr {
+    pub fn new(text: Arc<str>) -> FStr {
+        let ascii = text.is_ascii();
+        FStr { text, ascii }
+    }
+
+    /// The number of characters.
+    pub fn char_len(&self) -> usize {
+        if self.ascii {
+            self.text.len()
+        } else {
+            self.text.chars().count()
+        }
+    }
+
+    /// Character `i`, if there is one.
+    pub fn char_at(&self, i: usize) -> Option<char> {
+        if self.ascii {
+            self.text.as_bytes().get(i).map(|b| *b as char)
+        } else {
+            self.text.chars().nth(i)
+        }
+    }
+
+    pub fn is_ascii(&self) -> bool {
+        self.ascii
+    }
+}
+
+impl PartialEq for FStr {
+    fn eq(&self, other: &FStr) -> bool {
+        self.text == other.text
+    }
+}
+
+impl PartialOrd for FStr {
+    fn partial_cmp(&self, other: &FStr) -> Option<std::cmp::Ordering> {
+        self.text.partial_cmp(&other.text)
+    }
+}
+
+impl std::ops::Deref for FStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for FStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for FStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", &*self.text)
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
     Float(f64),
     F32(f32),
     Bool(bool),
-    Str(Arc<str>),
+    Str(FStr),
     Array(Arc<Vec<Value>>),
     /// `start..end`, end excluded. Lazy, so `0..1_000_000_000` costs nothing.
     Range(i64, i64),
@@ -198,7 +266,7 @@ impl Value {
     }
 
     pub fn str(s: &str) -> Value {
-        Value::Str(Arc::from(s))
+        Value::Str(FStr::new(Arc::from(s)))
     }
 
     pub fn array(items: Vec<Value>) -> Value {
@@ -252,7 +320,7 @@ impl Value {
     /// How the value looks inside an array or the REPL: strings quoted.
     pub fn repr(&self) -> String {
         match self {
-            Value::Str(s) => format!("{:?}", s.as_ref()),
+            Value::Str(s) => format!("{:?}", &**s),
             other => other.to_string(),
         }
     }

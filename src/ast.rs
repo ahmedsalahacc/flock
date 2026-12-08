@@ -153,7 +153,8 @@ pub enum ExprKind {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Arc<str>),
+    /// A string literal (with its ASCII flag computed once).
+    Str(crate::value::FStr),
     Var {
         name: String,
         res: Res,

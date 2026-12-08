@@ -1,0 +1,13 @@
+// limit: 5s
+// `len(s)` and `s[i]` on ASCII text must be O(1): they used to walk the
+// string from the start, so this loop was quadratic (26 s in debug).
+var s = ""
+for i in 0..5_000 { s = s + "abcdefghij" }
+var count = 0
+for i in 0..len(s) {
+  if s[i] == "a" { count = count + 1 }
+}
+show(len(s), count)
+// Non-ASCII text still works (by walking the characters).
+let t = "héllo wörld"
+show(len(t), t[1], t[7], t[10])
