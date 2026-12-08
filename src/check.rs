@@ -496,13 +496,15 @@ impl Checker {
                         }
                         ts
                     }
-                    other => return err(
-                        format!(
+                    other => {
+                        return err(
+                            format!(
                             "can't unpack {}: only tuples can be unpacked with `let (a, b) = ...`",
                             self.an(&other)
                         ),
-                        *span,
-                    ),
+                            *span,
+                        )
+                    }
                 };
                 if ts.len() != parts.len() {
                     return err(
