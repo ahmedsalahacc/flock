@@ -1,0 +1,2 @@
+// A match on a bool must handle true and false.
+let x = match true { true => 1 }

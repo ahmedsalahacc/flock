@@ -200,7 +200,7 @@ flock gpu-plan tests/gpu/fusion.flk          # which kernels were fused
 ### Phase 7 — Standard library  *(~4–6 weekends, in four steps)*
 Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for real programs. This phase makes it a usable general-purpose language. It comes before the remaining GPU and compiler work because every later phase (games, demos, the native compiler's test suite) needs it.
 
-**Step 0: speed prep (~2–3 evenings, before anything else in this phase)**
+**Step 0: speed prep (~2–3 evenings, before anything else in this phase)**  ✅ done (PR #12)
 Most of the library will be written in Flock, so any quadratic built-in becomes a quadratic library function. Four small fixes first (see the performance analysis in the Flock project, bottlenecks #3–#5):
 - **`push` without copying**: when `xs = push(xs, v)` holds the only reference, append in place (`Arc::make_mut`). 40k pushes go from 5.1 s to milliseconds, which is this phase's "amortized O(1) append" requirement.
 - **Array built-ins borrow their input**: `map`, `filter`, `fold`, `reduce`, `zip_with` iterate the array instead of cloning it first (~20% faster).
@@ -216,13 +216,14 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - **Written in Flock where possible.** Once the language features below exist, most of the library lives in `std/*.flk` and doubles as a large test suite; Rust is kept for speed-critical code (sort, split, join, map/set operations, until the Phase 8 VM) and I/O primitives.
 
 **Step A: language features the library needs**
-- **Generics** on functions and structs: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
-- **Enums with data + `match`** (checked for exhaustiveness): `enum Shape { Circle(float), Rect(float, float) }`.
-- **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
+- ✅ **Generics** on functions, structs and enums: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
+- ✅ **Enums with data + `match`** (checked for exhaustiveness, including nested patterns): `enum Shape { Circle(float), Rect { width: float, length: float } }`. Variants hold unnamed values (matched by position) or named fields (matched by name, `..` skips the rest); patterns also cover ints, strings, bools, ranges, `|` and `if` guards; arms are expressions, so any arm can start a pod.
+- ✅ **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
 - **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
 - **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
 - **String interpolation** `"score: {score}"` and `1e9` float notation.
+- **Deep recursive values** (follow-up from the PR #13 review): freeing a long `enum List { Nil, Cons(int, List) }` chain is done in a loop, but `==` and `str`/`show` on chains of millions of links still recurse and can overflow the native stack. Make them loop, or stop with a Flock error.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
 

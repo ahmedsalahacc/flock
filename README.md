@@ -69,6 +69,27 @@ fn main() {
 }
 ```
 
+Enums hold one of several shapes of data, and `match` takes them apart (the checker makes sure every case is handled):
+
+```
+enum Room {
+  Rect { width: float, length: float },
+  Circle(float),
+}
+
+fn area(room: Room) -> float {
+  return match room {
+    Rect { width, length } => width * length,
+    Circle(r) => 3.14159 * r * r,              // r: the value stored in Circle(...)
+  }
+}
+
+fn parse_age(s: str) -> Result[int, str] {     // Option and Result are built in
+  if len(s) == 0 { return Err("empty") }
+  return Ok(int(s))
+}
+```
+
 What the checker guarantees before anything runs:
 
 - **Types match**: `area(3, "4")` → `expected int, found str`. Ints become floats where a float is expected; nothing else converts silently.

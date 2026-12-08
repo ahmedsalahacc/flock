@@ -1,0 +1,5 @@
+error[check]: `Option` takes 1 type, e.g. `Option[int]`
+ --> tests/programs/err_type_args_count.flk:2:8
+  |
+2 | let x: Option[int, str] = None
+  |        ^^^^^^

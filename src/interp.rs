@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::value::{Closure, FStr, FutureCell, StructValue, Value};
+use crate::value::{Closure, EnumValue, FStr, FutureCell, StructValue, Value};
 
 /// Native stack reserved for each pod thread: the same as the main
 /// interpreter thread, so the same recursion depth works inline and in a pod.
@@ -390,6 +390,8 @@ pub struct Interpreter {
     type_names: Arc<Vec<Arc<str>>>,
     /// Functions compiled for `pod[gpu]`, by global slot.
     gpu_fns: Arc<HashMap<u32, Arc<crate::gpu::GpuFn>>>,
+    /// Enum variants by (enum id, variant index), from the checker.
+    variants: Arc<HashMap<(u32, u32), Arc<VariantLayout>>>,
     /// 0 for the main program, the pod number inside a pod.
     thread_id: u64,
 }
@@ -402,8 +404,23 @@ impl Interpreter {
             frames: vec![Vec::new()],
             type_names: Arc::new(Vec::new()),
             gpu_fns: Arc::new(HashMap::new()),
+            variants: Arc::new(HashMap::new()),
             thread_id: 0,
         }
+    }
+
+    /// Set the enum variants (from the checker).
+    pub fn set_variants(&mut self, layouts: &[Arc<VariantLayout>]) {
+        self.variants = Arc::new(
+            layouts
+                .iter()
+                .map(|l| ((l.enum_id, l.index), l.clone()))
+                .collect(),
+        );
+    }
+
+    fn variant(&self, e: u32, v: u32) -> Arc<VariantLayout> {
+        self.variants[&(e, v)].clone()
     }
 
     /// Set the functions compiled for `pod[gpu]` (from the checker).
@@ -531,7 +548,7 @@ impl Interpreter {
                 self.assign(target, v)?;
                 Ok(Value::Unit)
             }
-            StmtKind::Fn(_) | StmtKind::Struct(_) => Ok(Value::Unit),
+            StmtKind::Fn(_) | StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(Value::Unit),
             StmtKind::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e)?,
@@ -617,6 +634,45 @@ impl Interpreter {
             }
         }
         Ok(last)
+    }
+
+    /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
+    fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
+        match (&p.kind, v) {
+            (PatternKind::Wildcard, _) => true,
+            (PatternKind::Bind { slot, .. }, v) => {
+                self.frame()[*slot as usize] = v.clone();
+                true
+            }
+            (PatternKind::Int(a), Value::Int(b)) => a == b,
+            (PatternKind::Range(a, b), Value::Int(n)) => a <= n && n < b,
+            (PatternKind::Str(a), Value::Str(b)) => **a == **b,
+            (PatternKind::Bool(a), Value::Bool(b)) => a == b,
+            (PatternKind::Or(alts), v) => alts.iter().any(|a| self.bind_pattern(a, v)),
+            (
+                PatternKind::Variant {
+                    resolved: (_, idx),
+                    args,
+                    ..
+                },
+                Value::Enum(e),
+            ) => {
+                if e.layout.index != *idx {
+                    return false;
+                }
+                match args {
+                    VariantPats::Unit => true,
+                    VariantPats::Positional(ps) => ps
+                        .iter()
+                        .zip(e.fields.iter())
+                        .all(|(p, f)| self.bind_pattern(p, f)),
+                    VariantPats::Named { fields, .. } => fields
+                        .iter()
+                        .all(|(_, p, i)| self.bind_pattern(p, &e.fields[*i as usize])),
+                }
+            }
+            _ => false,
+        }
     }
 
     /// `xs = push(xs, item)`: append to the array in local `slot` without
@@ -737,6 +793,10 @@ impl Interpreter {
                     v => Ok(v.clone()),
                 },
                 Res::Builtin(b) => Ok(Value::Builtin(b)),
+                Res::Variant(e, v) => Ok(Value::Enum(Arc::new(EnumValue {
+                    layout: self.variant(*e, *v),
+                    fields: Vec::new(),
+                }))),
                 Res::Unresolved => Err(rt(format!("unresolved name `{name}`"), span)),
             },
             ExprKind::Pod { kind, callee, args } => {
@@ -828,6 +888,7 @@ impl Interpreter {
                 fields,
                 positions,
                 layout,
+                variant,
                 ..
             } => {
                 // Evaluate in the order written, store in declaration order.
@@ -835,12 +896,33 @@ impl Interpreter {
                 for ((_, e, _), pos) in fields.iter().zip(positions) {
                     values[*pos as usize] = self.eval(e)?;
                 }
+                if let Some(v) = variant {
+                    return Ok(Value::Enum(Arc::new(EnumValue {
+                        layout: v.clone(),
+                        fields: values,
+                    })));
+                }
                 Ok(Value::Struct(Arc::new(StructValue {
                     layout: layout.clone().expect("checked struct literal"),
                     fields: values,
                 })))
             }
             ExprKind::Call { callee, args } => {
+                // `Circle(1.0)`: build an enum value.
+                if let ExprKind::Var {
+                    res: Res::Variant(e, v),
+                    ..
+                } = &callee.kind
+                {
+                    let mut fields = Vec::with_capacity(args.len());
+                    for a in args {
+                        fields.push(self.eval(a)?);
+                    }
+                    return Ok(Value::Enum(Arc::new(EnumValue {
+                        layout: self.variant(*e, *v),
+                        fields,
+                    })));
+                }
                 let f = self.eval(callee)?;
                 // Fast path: evaluate arguments straight into the new frame.
                 if let Value::Func(closure) = &f {
@@ -856,6 +938,27 @@ impl Interpreter {
                 }
                 self.call_value(f, values, span)
             }
+            ExprKind::Match { value, arms } => {
+                let v = self.eval(value)?;
+                for arm in arms {
+                    if !self.bind_pattern(&arm.pattern, &v) {
+                        continue;
+                    }
+                    if let Some(g) = &arm.guard {
+                        if !self.eval(g)?.as_bool() {
+                            continue;
+                        }
+                    }
+                    return self.eval(&arm.body);
+                }
+                // The checker makes sure some arm always matches.
+                Err(rt("no arm of this `match` fits the value", span))
+            }
+            ExprKind::Try(inner) => match self.eval(inner)? {
+                // `Some(x)` / `Ok(x)` are variant 0 of `Option` / `Result`.
+                Value::Enum(e) if e.layout.index == 0 => Ok(e.fields[0].clone()),
+                other => Err(Ctrl::Return(other)),
+            },
             ExprKind::Lambda(def) => {
                 // Snapshot the captured variables right now.
                 let frame = self.frames.last().expect("frame");
@@ -952,6 +1055,7 @@ impl Interpreter {
             frames: vec![Vec::new()],
             type_names: self.type_names.clone(),
             gpu_fns: self.gpu_fns.clone(),
+            variants: self.variants.clone(),
             thread_id: id,
         };
         let parent = self.thread_id;

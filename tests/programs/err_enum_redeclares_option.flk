@@ -1,0 +1,2 @@
+// Option and Result are built in.
+enum Option[T] { Some(T), Nothing }

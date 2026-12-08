@@ -1,0 +1,10 @@
+// A variant handled twice in full: the second arm is never reached.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn f(s: Shape) -> int {
+  return match s {
+    Circle(_) => 1,
+    Empty => 2,
+    Circle(r) => 3,
+    _ => 4,
+  }
+}

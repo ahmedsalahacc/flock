@@ -1,0 +1,5 @@
+error[check]: this arm is never reached: `Circle` is already handled on line 5
+ --> tests/programs/err_match_variant_twice.flk:7:5
+  |
+7 |     Circle(r) => 3,
+  |     ^^^^^^

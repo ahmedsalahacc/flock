@@ -1,0 +1,2 @@
+// A variant that holds nothing is written without `()`.
+enum Light { Red(), Green }

@@ -91,6 +91,8 @@ pub enum Value {
     /// `start..end`, end excluded. Lazy, so `0..1_000_000_000` costs nothing.
     Range(i64, i64),
     Struct(Arc<StructValue>),
+    /// A value of an enum: `Circle(1.0)`, `None`, `Rect { width: 4.0, ... }`.
+    Enum(Arc<EnumValue>),
     Func(Arc<Closure>),
     /// The result of a `pod[...]` call, filled in when the pod finishes.
     Future(Arc<FutureCell>),
@@ -226,6 +228,13 @@ impl FutureCell {
     }
 }
 
+/// An enum value: which variant, and the data it holds (in declaration order).
+#[derive(Clone)]
+pub struct EnumValue {
+    pub layout: Arc<crate::ast::VariantLayout>,
+    pub fields: Vec<Value>,
+}
+
 /// A struct value. Fields are stored in declaration order.
 #[derive(Clone)]
 pub struct StructValue {
@@ -233,11 +242,58 @@ pub struct StructValue {
     pub fields: Vec<Value>,
 }
 
+// Recursive values (`enum List { Nil, Cons(int, List) }`) can be millions of
+// links deep. Rust's default drop would free them recursively and run out of
+// native stack, so enum and struct values free their children in a loop.
+impl Drop for EnumValue {
+    fn drop(&mut self) {
+        drop_fields(&mut self.fields);
+    }
+}
+
+impl Drop for StructValue {
+    fn drop(&mut self) {
+        drop_fields(&mut self.fields);
+    }
+}
+
+/// Frees `fields` without recursion: a child enum, struct or array that
+/// nothing else holds has its own fields moved onto a work list before it is
+/// freed, so every value is freed at the same stack depth.
+fn drop_fields(fields: &mut Vec<Value>) {
+    let nested = |v: &Value| matches!(v, Value::Enum(_) | Value::Struct(_) | Value::Array(_));
+    if !fields.iter().any(nested) {
+        return;
+    }
+    let mut work = std::mem::take(fields);
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Enum(e) => {
+                if let Some(mut e) = Arc::into_inner(e) {
+                    work.append(&mut e.fields);
+                }
+            }
+            Value::Struct(s) => {
+                if let Some(mut s) = Arc::into_inner(s) {
+                    work.append(&mut s.fields);
+                }
+            }
+            Value::Array(a) => {
+                if let Some(mut items) = Arc::into_inner(a) {
+                    work.append(&mut items);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Value {
     /// The name `type_of` returns: a built-in type or the struct's name.
     pub fn type_name(&self) -> String {
         match self {
             Value::Struct(s) => s.layout.name.clone(),
+            Value::Enum(e) => e.layout.enum_name.clone(),
             other => other.kind_name().to_string(),
         }
     }
@@ -245,6 +301,7 @@ impl Value {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Value::Struct(_) => "struct",
+            Value::Enum(_) => "enum",
             Value::F32(_) => "f32",
             Value::Future(_) => "future",
             Value::Int(_) => "int",
@@ -309,6 +366,14 @@ impl Value {
                         .zip(b.fields.iter())
                         .all(|(x, y)| x.equals(y))
             }
+            (Enum(a), Enum(b)) => {
+                a.layout.enum_id == b.layout.enum_id
+                    && a.layout.index == b.layout.index
+                    && a.fields
+                        .iter()
+                        .zip(b.fields.iter())
+                        .all(|(x, y)| x.equals(y))
+            }
             (Func(a), Func(b)) => Arc::ptr_eq(a, b),
             (Future(a), Future(b)) => Arc::ptr_eq(a, b),
             (Builtin(a), Builtin(b)) => a == b,
@@ -368,6 +433,24 @@ impl fmt::Display for Value {
                     write!(f, "{} {{}}", s.layout.name)
                 } else {
                     write!(f, "{} {{ {} }}", s.layout.name, parts.join(", "))
+                }
+            }
+            Value::Enum(e) => {
+                let name = &e.layout.name;
+                match &e.layout.field_names {
+                    _ if e.fields.is_empty() => write!(f, "{name}"),
+                    Some(names) => {
+                        let parts: Vec<String> = names
+                            .iter()
+                            .zip(e.fields.iter())
+                            .map(|(n, v)| format!("{n}: {}", v.repr()))
+                            .collect();
+                        write!(f, "{name} {{ {} }}", parts.join(", "))
+                    }
+                    None => {
+                        let parts: Vec<String> = e.fields.iter().map(Value::repr).collect();
+                        write!(f, "{name}({})", parts.join(", "))
+                    }
                 }
             }
             Value::Func(c) => match &c.def.name {

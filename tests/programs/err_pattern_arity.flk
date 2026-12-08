@@ -1,0 +1,5 @@
+// A pattern must unpack as many values as the variant holds.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn f(s: Shape) -> int {
+  return match s { Circle(a, b) => 1, _ => 2 }
+}

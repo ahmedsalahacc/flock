@@ -1,0 +1,3 @@
+// Each arm is `pattern => result`.
+let n = 3
+let s = match n { 1 "one", _ => "many" }

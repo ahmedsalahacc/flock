@@ -1,0 +1,5 @@
+error[check]: `Circle` holds data: build one with `Circle(...)`
+ --> tests/programs/err_variant_needs_data.flk:3:9
+  |
+3 | let s = Circle
+  |         ^^^^^^

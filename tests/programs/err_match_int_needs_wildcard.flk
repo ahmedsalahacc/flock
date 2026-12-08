@@ -1,0 +1,4 @@
+// A match on ints can't list every int, so it needs `_`.
+fn f(n: int) -> str {
+  return match n { 1 => "one", 2 => "two" }
+}

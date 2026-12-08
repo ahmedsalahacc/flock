@@ -1,4 +1,4 @@
-//! Types and unification (Hindley–Milner style, without generics in user code).
+//! Types and unification (Hindley–Milner style).
 //!
 //! Lambdas can leave parameter types out; they are inferred from how the
 //! lambda is used. A type variable can carry a constraint such as "must be
@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::ast::StructLayout;
+use crate::ast::{StructLayout, VariantLayout};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
@@ -20,7 +20,15 @@ pub enum Ty {
     Range,
     Array(Box<Ty>),
     Fn(Vec<Ty>, Box<Ty>),
-    Struct(u32),
+    /// A struct, with its type arguments (`Pair[int, str]`; none for a
+    /// struct without type parameters).
+    Struct(u32, Vec<Ty>),
+    /// An enum, with its type arguments (`Option[int]`).
+    Enum(u32, Vec<Ty>),
+    /// A type parameter (`T` in `fn first[T](...)`), inside the generic
+    /// declaration: it stands for any type, so only operations that work on
+    /// every type are allowed on it.
+    Param(u32),
     /// The result of a `pod[...]` call: `await` turns it into the value.
     Future(Box<Ty>),
     /// An unknown type, to be inferred.
@@ -89,15 +97,35 @@ struct VarSlot {
 #[derive(Debug, Clone)]
 pub struct StructInfo {
     pub name: String,
+    /// Type parameters (`Param` ids), in order.
+    pub params: Vec<u32>,
     pub fields: Vec<(String, Ty)>,
     pub layout: Arc<StructLayout>,
 }
 
-/// All type variables and struct definitions of a program.
+#[derive(Debug, Clone)]
+pub struct VariantInfo {
+    pub name: String,
+    /// The types it holds, in order (written with the enum's `Param`s).
+    pub fields: Vec<Ty>,
+    pub layout: Arc<VariantLayout>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumInfo {
+    pub name: String,
+    pub params: Vec<u32>,
+    pub variants: Vec<VariantInfo>,
+}
+
+/// All type variables, structs, enums and type parameters of a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeTable {
     vars: Vec<VarSlot>,
     pub structs: Vec<StructInfo>,
+    pub enums: Vec<EnumInfo>,
+    /// Names of type parameters, by `Param` id.
+    pub params: Vec<String>,
 }
 
 impl TypeTable {
@@ -111,6 +139,39 @@ impl TypeTable {
             allowed,
         });
         Ty::Var(self.vars.len() as u32 - 1)
+    }
+
+    /// A new type parameter called `name`.
+    pub fn new_param(&mut self, name: &str) -> u32 {
+        self.params.push(name.to_string());
+        self.params.len() as u32 - 1
+    }
+
+    /// `t` with each type parameter in `map` replaced.
+    pub fn subst(&self, t: &Ty, map: &[(u32, Ty)]) -> Ty {
+        if map.is_empty() {
+            return t.clone();
+        }
+        let go = |x: &Ty| self.subst(x, map);
+        match self.resolve(t) {
+            Ty::Param(p) => map
+                .iter()
+                .find(|(q, _)| *q == p)
+                .map(|(_, t)| t.clone())
+                .unwrap_or(Ty::Param(p)),
+            Ty::Array(e) => Ty::Array(Box::new(go(&e))),
+            Ty::Future(e) => Ty::Future(Box::new(go(&e))),
+            Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(go).collect(), Box::new(go(&r))),
+            Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(go).collect()),
+            Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(go).collect()),
+            other => other,
+        }
+    }
+
+    /// Fresh type variables for the parameters `params` (a new use of a
+    /// generic function, struct or enum).
+    pub fn instantiate(&mut self, params: &[u32]) -> Vec<(u32, Ty)> {
+        params.iter().map(|p| (*p, self.fresh())).collect()
     }
 
     /// Follow variable bindings until reaching a concrete type or an unbound variable.
@@ -134,7 +195,20 @@ impl TypeTable {
                 ps.iter().map(|p| self.zonk(p)).collect(),
                 Box::new(self.zonk(&r)),
             ),
+            Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(|a| self.zonk(a)).collect()),
+            Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(|a| self.zonk(a)).collect()),
             other => other,
+        }
+    }
+
+    /// Whether `t` still has an unknown part.
+    pub fn has_vars(&self, t: &Ty) -> bool {
+        match self.resolve(t) {
+            Ty::Var(_) => true,
+            Ty::Array(e) | Ty::Future(e) => self.has_vars(&e),
+            Ty::Fn(ps, r) => ps.iter().any(|p| self.has_vars(p)) || self.has_vars(&r),
+            Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().any(|a| self.has_vars(a)),
+            _ => false,
         }
     }
 
@@ -143,6 +217,7 @@ impl TypeTable {
             Ty::Var(w) => v == w,
             Ty::Array(e) | Ty::Future(e) => self.occurs(v, &e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().any(|a| self.occurs(v, a)),
             _ => false,
         }
     }
@@ -197,6 +272,15 @@ impl TypeTable {
             }
             (Ty::Array(x), Ty::Array(y)) => self.unify(x, y),
             (Ty::Future(x), Ty::Future(y)) => self.unify(x, y),
+            (Ty::Struct(a, xs), Ty::Struct(b, ys)) | (Ty::Enum(a, xs), Ty::Enum(b, ys)) => {
+                if a != b || xs.len() != ys.len() {
+                    return Err(Mismatch);
+                }
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
             (Ty::Fn(ps, r), Ty::Fn(qs, s)) => {
                 if ps.len() != qs.len() {
                     return Err(Mismatch);
@@ -223,6 +307,14 @@ impl TypeTable {
         self.resolve(t) == Ty::Unit
     }
 
+    fn with_args(&self, name: &str, args: &[Ty]) -> String {
+        if args.is_empty() {
+            return name.to_string();
+        }
+        let a: Vec<String> = args.iter().map(|t| self.show(t)).collect();
+        format!("{name}[{}]", a.join(", "))
+    }
+
     /// Human-readable type, e.g. `[int]`, `fn(int) -> bool`, `Point`, `_` (unknown).
     pub fn show(&self, t: &Ty) -> String {
         match self.zonk(t) {
@@ -243,7 +335,9 @@ impl TypeTable {
                     format!("fn({}) -> {}", ps.join(", "), self.show(&r))
                 }
             }
-            Ty::Struct(id) => self.structs[id as usize].name.clone(),
+            Ty::Struct(id, args) => self.with_args(&self.structs[id as usize].name, &args),
+            Ty::Enum(id, args) => self.with_args(&self.enums[id as usize].name, &args),
+            Ty::Param(p) => self.params[p as usize].clone(),
             Ty::Var(_) => "_".into(),
         }
     }
@@ -277,6 +371,48 @@ mod tests {
         let k = t.fresh_with(K_ADD);
         assert!(t.unify(&m, &k).is_ok());
         assert!(t.unify(&m, &Ty::Array(Box::new(Ty::Int))).is_err());
+    }
+
+    #[test]
+    fn generic_types() {
+        let mut t = TypeTable::default();
+        let p = t.new_param("T");
+        // Instantiating a parameter gives a fresh variable each time.
+        let sig = Ty::Fn(
+            vec![Ty::Array(Box::new(Ty::Param(p)))],
+            Box::new(Ty::Param(p)),
+        );
+        let map1 = t.instantiate(&[p]);
+        let map2 = t.instantiate(&[p]);
+        let a = t.subst(&sig, &map1);
+        let b = t.subst(&sig, &map2);
+        assert!(t
+            .unify(
+                &a,
+                &Ty::Fn(vec![Ty::Array(Box::new(Ty::Int))], Box::new(Ty::Int))
+            )
+            .is_ok());
+        assert!(t
+            .unify(
+                &b,
+                &Ty::Fn(vec![Ty::Array(Box::new(Ty::Str))], Box::new(Ty::Str))
+            )
+            .is_ok());
+        // A parameter itself is rigid: it only equals itself.
+        assert!(t.unify(&Ty::Param(p), &Ty::Int).is_err());
+        assert!(t.unify(&Ty::Param(p), &Ty::Param(p)).is_ok());
+        // Type arguments of enums and structs unify element by element.
+        let v = t.fresh();
+        assert!(t
+            .unify(&Ty::Enum(0, vec![v.clone()]), &Ty::Enum(0, vec![Ty::Float]))
+            .is_ok());
+        assert_eq!(t.resolve(&v), Ty::Float);
+        assert!(t
+            .unify(&Ty::Enum(0, vec![Ty::Int]), &Ty::Enum(1, vec![Ty::Int]))
+            .is_err());
+        assert!(t
+            .unify(&Ty::Struct(0, vec![Ty::Int]), &Ty::Struct(0, vec![Ty::Str]))
+            .is_err());
     }
 
     #[test]

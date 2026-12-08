@@ -1,0 +1,5 @@
+error[check]: this `match` doesn't handle `Circle(_)` (add an arm for it, or `_ => ...` at the end for everything else; arms with an `if` guard don't count)
+ --> tests/programs/err_match_guard_not_counted.flk:3:32
+  |
+3 | fn f(s: Shape) -> int { return match s { Circle(r) if r > 1.0 => 1, Rect { .. } => 2, Empty => 3 } }
+  |                                ^^^^^

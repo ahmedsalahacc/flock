@@ -1,0 +1,5 @@
+error[check]: patterns joined with `|` can't name values (use `_`, or write separate arms)
+ --> tests/programs/err_or_pattern_binds.flk:3:30
+  |
+3 |   return match o { Some(1) | Some(n) => 1, _ => 0 }
+  |                              ^^^^

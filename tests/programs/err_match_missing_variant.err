@@ -1,0 +1,5 @@
+error[check]: this `match` doesn't handle `Empty` (add an arm for it, or `_ => ...` at the end for everything else)
+ --> tests/programs/err_match_missing_variant.flk:4:10
+  |
+4 |   return match s {
+  |          ^^^^^

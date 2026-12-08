@@ -1,0 +1,5 @@
+error[check]: `Rect` has named fields: build one with `Rect { width: ..., length: ... }`
+ --> tests/programs/err_variant_named_fields.flk:3:9
+  |
+3 | let s = Rect(1.0, 2.0)
+  |         ^^^^

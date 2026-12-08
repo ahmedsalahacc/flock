@@ -1,0 +1,4 @@
+// Review of PR #13: a struct could take a variant's name, so `Ok { y: 2 }`
+// and `Ok(3)` meant different types.
+struct Ok { y: int }
+show(Ok { y: 2 }, Ok(3))

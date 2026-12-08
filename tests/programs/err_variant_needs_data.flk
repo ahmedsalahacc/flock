@@ -1,0 +1,3 @@
+// A variant that holds data must be given it.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+let s = Circle

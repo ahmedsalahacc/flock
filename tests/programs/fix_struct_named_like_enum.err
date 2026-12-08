@@ -1,0 +1,5 @@
+error[check]: `Result` is already a built-in enum: pick another name for the struct
+ --> tests/programs/fix_struct_named_like_enum.flk:2:1
+  |
+2 | struct Result { x: int }
+  | ^^^^^^

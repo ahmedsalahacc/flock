@@ -1,0 +1,5 @@
+// Patterns take apart enum variants, not structs.
+struct Point { x: int, y: int }
+fn f(o: Option[Point]) -> int {
+  return match o { Some(Point { x, y }) => x, None => 0 }
+}
