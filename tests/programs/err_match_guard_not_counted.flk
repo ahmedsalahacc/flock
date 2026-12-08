@@ -1,0 +1,3 @@
+// An arm with an `if` guard doesn't count as handling its variant.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn f(s: Shape) -> int { return match s { Circle(r) if r > 1.0 => 1, Rect { .. } => 2, Empty => 3 } }

@@ -1,0 +1,36 @@
+// Generic functions and structs: one definition for every type.
+struct Pair[A, B] { first: A, second: B }
+struct Box[T] { value: T }
+
+fn first[T](xs: [T]) -> Option[T] {
+  if len(xs) == 0 { return None }
+  return Some(xs[0])
+}
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] {
+  return Pair { first: p.second, second: p.first }
+}
+
+fn repeat[T](x: T, n: int) -> [T] {
+  var out: [T] = []
+  for i in 0..n { out = push(out, x) }
+  return out
+}
+
+fn same[T](a: T, b: T) -> bool { return a == b }
+
+fn apply_twice[T](f: fn(T) -> T, x: T) -> T { return f(f(x)) }
+
+fn main() {
+  show(first([3, 4]), first(["a", "b"]), first([[1.5]]))
+  let p = Pair { first: 1, second: "one" }
+  show(p, swap(p), type_of(swap(p)))
+  show(repeat("ab", 3), repeat(Box { value: 1 }, 2))
+  show(same(1, 1), same("a", "b"), same(Some(2), Some(2)))
+  show(apply_twice((x) => x * 3, 2), apply_twice((s: str) => s + "!", "hi"))
+  var b: Box[int] = Box { value: 1 }
+  b.value = 41
+  show(b.value + 1, type_of(b))
+  let nested: Pair[Option[int], [str]] = Pair { first: None, second: ["x"] }
+  show(nested, type_of(nested))
+}

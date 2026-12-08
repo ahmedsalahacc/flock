@@ -1,0 +1,5 @@
+error[check]: this arm is never reached: the arm on line 4 already matches everything
+ --> tests/programs/err_match_after_wildcard.flk:5:5
+  |
+5 |     1 => "one",
+  |     ^

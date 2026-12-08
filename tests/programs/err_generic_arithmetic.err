@@ -1,0 +1,5 @@
+error[check]: cannot apply `+` to T and T (a type parameter can be any type, so only things every type supports work on it: passing it around, `==`, putting it in arrays)
+ --> tests/programs/err_generic_arithmetic.flk:2:39
+  |
+2 | fn add[T](a: T, b: T) -> T { return a + b }
+  |                                       ^

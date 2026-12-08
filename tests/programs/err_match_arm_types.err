@@ -1,0 +1,5 @@
+error[check]: this arm gives a str, but the arm on line 5 gives an int: every arm of a `match` must give the same type
+ --> tests/programs/err_match_arm_types.flk:6:14
+  |
+6 |     Empty => "none",
+  |              ^^^^^^

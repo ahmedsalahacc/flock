@@ -1,0 +1,14 @@
+200 OK
+204 OK, no content to show
+302 moved, follow the redirect
+404 not found
+418 client error
+503 server busy, try again
+500 server error
+999 unknown status
+hello bonjour hi
+negative zero positive
+freezing cool warm
+on
+off
+["odd", "even", "odd"]

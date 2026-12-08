@@ -1,0 +1,7 @@
+// An arm after one that matches everything is never reached.
+fn f(n: int) -> str {
+  return match n {
+    _ => "any",
+    1 => "one",
+  }
+}

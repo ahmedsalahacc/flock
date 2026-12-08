@@ -1,0 +1,5 @@
+error[check]: enum `Option` is declared twice (it's built in)
+ --> tests/programs/err_enum_redeclares_option.flk:2:1
+  |
+2 | enum Option[T] { Some(T), Nothing }
+  | ^^^^

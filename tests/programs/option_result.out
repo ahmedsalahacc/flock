@@ -1,0 +1,6 @@
+Ok(41) Err("empty") Err("negative: -2")
+Some("cy") None None
+2 -1
+true true false Result[int, str]
+Some(3) None
+Ok(9) Err("empty")

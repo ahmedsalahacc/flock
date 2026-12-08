@@ -1,0 +1,3 @@
+// Review of PR #13: a name bound twice in one pattern lost the first value.
+enum T { Two(int, int) }
+match Two(1, 2) { Two(a, a) => show(a) }

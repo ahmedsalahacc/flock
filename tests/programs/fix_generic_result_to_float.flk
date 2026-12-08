@@ -1,0 +1,17 @@
+// Re-review of PR #13: where a float is expected, a generic call whose
+// result is just `T` still takes `T` from its arguments, and the int result
+// is converted afterwards.
+fn first[T](xs: [T]) -> T { return xs[0] }
+
+fn as_float(ns: [int]) -> float { return first(ns) }
+
+fn main() {
+  let ns = [1, 2]
+  let y: float = first(ns)
+  show(y, as_float(ns))
+  let b = false
+  show(match b { true => 1.5, false => first(ns) })
+  // the expected type still fills in `Option[float]`
+  let o: Option[float] = Some(3)
+  show(o)
+}

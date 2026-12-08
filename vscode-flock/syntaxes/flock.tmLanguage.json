@@ -42,7 +42,7 @@
       ]
     },
     "struct-def": {
-      "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "match": "\\b(struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
         "1": { "name": "storage.type.struct.flock" },
         "2": { "name": "entity.name.type.struct.flock" }
@@ -72,14 +72,14 @@
     },
     "keywords": {
       "patterns": [
-        { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return)\\b" },
+        { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return|match)\\b" },
         { "name": "keyword.operator.logical.flock", "match": "\\b(and|or|not)\\b" },
-        { "name": "storage.type.flock", "match": "\\b(let|var|fn|struct)\\b" }
+        { "name": "storage.type.flock", "match": "\\b(let|var|fn|struct|enum)\\b" }
       ]
     },
     "constants": {
       "name": "constant.language.boolean.flock",
-      "match": "\\b(true|false)\\b"
+      "match": "\\b(true|false|None)\\b"
     },
     "numbers": {
       "patterns": [

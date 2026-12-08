@@ -1,0 +1,5 @@
+error[check]: this pattern doesn't mention `length` of `Rect` (add it, or end with `..` to skip the rest)
+ --> tests/programs/err_pattern_missing_field.flk:4:20
+  |
+4 |   return match s { Rect { width } => width, _ => 0.0 }
+  |                    ^^^^

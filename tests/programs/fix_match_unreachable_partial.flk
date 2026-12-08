@@ -1,0 +1,4 @@
+// Review of PR #13: an arm that only matches values an earlier arm already
+// takes is never reached, even when it doesn't cover a whole variant.
+let o = Some(2)
+show(match o { Some(_) => 1, Some(2) => 2, None => 3 })

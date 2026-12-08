@@ -1,0 +1,3 @@
+// Review of PR #13: a struct could take a built-in enum's name.
+struct Result { x: int }
+show(Result { x: 1 })

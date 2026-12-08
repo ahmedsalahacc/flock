@@ -18,6 +18,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         tokens,
         pos: 0,
         no_struct: false,
+        no_lambda: false,
     };
     p.program()
 }
@@ -28,6 +29,9 @@ struct Parser {
     /// True while parsing an `if`/`while`/`for` header, where `name {`
     /// starts the body, not a struct literal.
     no_struct: bool,
+    /// True at the top level of a `match` guard, where `(...) =>` is the
+    /// end of the guard and the arm's `=>`, not a lambda.
+    no_lambda: bool,
 }
 
 // Binding powers.
@@ -160,6 +164,10 @@ impl Parser {
     }
 
     fn block(&mut self) -> Result<Block, FlockError> {
+        self.nested(|p| p.block_inner())
+    }
+
+    fn block_inner(&mut self) -> Result<Block, FlockError> {
         let open = self.expect(TokenKind::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         self.skip_newlines();
@@ -213,7 +221,9 @@ impl Parser {
                 }
                 self.advance();
                 let (name, _) = self.expect_ident("a function name")?;
-                let def = self.fn_rest(Some(name), start)?;
+                let type_params = self.type_params()?;
+                let mut def = self.fn_rest(Some(name), start)?;
+                def.type_params = type_params;
                 StmtKind::Fn(Arc::new(def))
             }
             TokenKind::Kw(Keyword::Struct) => {
@@ -225,6 +235,16 @@ impl Parser {
                 }
                 self.advance();
                 StmtKind::Struct(self.struct_def(start)?)
+            }
+            TokenKind::Kw(Keyword::Enum) => {
+                if !top_level {
+                    return Err(FlockError::syntax(
+                        "enums can only be declared at the top level",
+                        start,
+                    ));
+                }
+                self.advance();
+                StmtKind::Enum(self.enum_def(start)?)
             }
             TokenKind::Kw(Keyword::Return) => {
                 self.advance();
@@ -302,6 +322,7 @@ impl Parser {
         let body = self.block()?;
         Ok(FnDef {
             name,
+            type_params: Vec::new(),
             params,
             ret,
             body,
@@ -313,9 +334,34 @@ impl Parser {
         })
     }
 
-    /// `Name { field: type, ... }` after `struct`.
-    fn struct_def(&mut self, span: Span) -> Result<StructDef, FlockError> {
-        let (name, _) = self.expect_ident("a struct name")?;
+    /// `[T, U]` after the name of a generic function, struct or enum.
+    fn type_params(&mut self) -> Result<Vec<String>, FlockError> {
+        let mut params: Vec<String> = Vec::new();
+        if !self.at(&TokenKind::LBracket) {
+            return Ok(params);
+        }
+        self.advance();
+        loop {
+            let (p, pspan) = self.expect_ident("a type parameter name, e.g. `T`")?;
+            if params.contains(&p) {
+                return Err(FlockError::syntax(
+                    format!("type parameter `{p}` appears twice"),
+                    pspan,
+                ));
+            }
+            params.push(p);
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket, "`,` or `]`")?;
+        Ok(params)
+    }
+
+    /// `{ name: type, ... }`: fields of a struct or of an enum variant.
+    fn field_defs(&mut self) -> Result<Vec<FieldDef>, FlockError> {
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut fields: Vec<FieldDef> = Vec::new();
         self.skip_newlines();
@@ -342,7 +388,89 @@ impl Parser {
             self.skip_newlines();
         }
         self.advance(); // `}`
-        Ok(StructDef { name, fields, span })
+        Ok(fields)
+    }
+
+    /// `Name[T] { Variant, Variant(type, ...), Variant { field: type } }` after `enum`.
+    fn enum_def(&mut self, span: Span) -> Result<EnumDef, FlockError> {
+        let (name, _) = self.expect_ident("an enum name")?;
+        let params = self.type_params()?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut variants: Vec<VariantDef> = Vec::new();
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) {
+            let (vname, vspan) = self.expect_ident("a variant name, e.g. `Circle(float)`")?;
+            if variants.iter().any(|v| v.name == vname) {
+                return Err(FlockError::syntax(
+                    format!("variant `{vname}` appears twice"),
+                    vspan,
+                ));
+            }
+            let fields = match self.peek_kind() {
+                TokenKind::LParen => {
+                    self.advance();
+                    let mut types = Vec::new();
+                    self.skip_newlines();
+                    while !self.at(&TokenKind::RParen) {
+                        types.push(self.type_ann()?);
+                        self.skip_newlines();
+                        if self.at(&TokenKind::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        } else if !self.at(&TokenKind::RParen) {
+                            return Err(self.error_here("`,` or `)`"));
+                        }
+                    }
+                    self.advance();
+                    if types.is_empty() {
+                        return Err(FlockError::syntax(
+                            format!("`{vname}()` holds nothing: write just `{vname}`"),
+                            vspan,
+                        ));
+                    }
+                    VariantFields::Positional(types)
+                }
+                TokenKind::LBrace => VariantFields::Named(self.field_defs()?),
+                _ => VariantFields::Unit,
+            };
+            variants.push(VariantDef {
+                name: vname,
+                fields,
+                span: vspan,
+            });
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else if !self.at(&TokenKind::Newline) && !self.at(&TokenKind::RBrace) {
+                return Err(self.error_here("`,`, a new line or `}`"));
+            }
+            self.skip_newlines();
+        }
+        self.advance(); // `}`
+        if variants.is_empty() {
+            return Err(FlockError::syntax(
+                format!("enum `{name}` needs at least one variant"),
+                span,
+            ));
+        }
+        Ok(EnumDef {
+            name,
+            params,
+            variants,
+            span,
+        })
+    }
+
+    /// `Name[T] { field: type, ... }` after `struct`.
+    fn struct_def(&mut self, span: Span) -> Result<StructDef, FlockError> {
+        let (name, _) = self.expect_ident("a struct name")?;
+        let params = self.type_params()?;
+        let fields = self.field_defs()?;
+        Ok(StructDef {
+            name,
+            params,
+            fields,
+            span,
+        })
     }
 
     /// The condition of `if`/`while` or the iterable of `for`: no struct
@@ -352,6 +480,20 @@ impl Parser {
         self.no_struct = true;
         let r = self.expr(0);
         self.no_struct = saved;
+        r
+    }
+
+    /// Runs `f` inside brackets, where struct literals and lambdas are
+    /// allowed again whatever the surrounding header or guard forbids.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, FlockError>,
+    ) -> Result<T, FlockError> {
+        let saved = (self.no_struct, self.no_lambda);
+        self.no_struct = false;
+        self.no_lambda = false;
+        let r = f(self);
+        (self.no_struct, self.no_lambda) = saved;
         r
     }
 
@@ -586,9 +728,24 @@ impl Parser {
                         span,
                     };
                 }
+                TokenKind::Question => {
+                    let q = self.advance();
+                    e = Expr {
+                        kind: ExprKind::Try(Box::new(e)),
+                        span: q.span,
+                    };
+                }
                 TokenKind::Dot => {
                     let dot = self.advance();
                     let (name, _) = self.expect_ident("a field name after `.`")?;
+                    // `Shape.Rect { width: 1.0, ... }`: a qualified variant.
+                    if let ExprKind::Var { name: qual, .. } = &e.kind {
+                        if !self.no_struct && self.is_struct_lit_ahead() {
+                            let full = format!("{qual}.{name}");
+                            e = self.struct_lit(full, e.span)?;
+                            continue;
+                        }
+                    }
                     e = Expr {
                         kind: ExprKind::Field {
                             target: Box::new(e),
@@ -601,11 +758,7 @@ impl Parser {
                 TokenKind::LBracket => {
                     let open = self.advance();
                     self.skip_newlines();
-                    let saved = self.no_struct;
-                    self.no_struct = false;
-                    let index = self.expr(0);
-                    self.no_struct = saved;
-                    let index = index?;
+                    let index = self.nested(|p| p.expr(0))?;
                     self.skip_newlines();
                     self.expect(TokenKind::RBracket, "`]`")?;
                     e = Expr {
@@ -660,21 +813,18 @@ impl Parser {
                 ExprKind::Array(self.list(TokenKind::RBracket, "`]`")?)
             }
             TokenKind::LParen => {
-                if self.is_lambda_ahead() {
+                if !self.no_lambda && self.is_lambda_ahead() {
                     return self.lambda();
                 }
                 self.advance();
                 self.skip_newlines();
-                let saved = self.no_struct;
-                self.no_struct = false;
-                let inner = self.expr(0);
-                self.no_struct = saved;
-                let inner = inner?;
+                let inner = self.nested(|p| p.expr(0))?;
                 self.skip_newlines();
                 self.expect(TokenKind::RParen, "`)`")?;
                 return Ok(inner);
             }
             TokenKind::Kw(Keyword::If) => return self.if_expr(),
+            TokenKind::Kw(Keyword::Match) => return self.match_expr(),
             TokenKind::LBrace => {
                 let block = self.block()?;
                 ExprKind::Block(block)
@@ -695,11 +845,7 @@ impl Parser {
 
     /// Comma-separated expressions up to `close` (newlines allowed, trailing comma allowed).
     fn list(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
-        let saved = self.no_struct;
-        self.no_struct = false;
-        let r = self.list_inner(close, what);
-        self.no_struct = saved;
-        r
+        self.nested(|p| p.list_inner(close, what))
     }
 
     fn list_inner(&mut self, close: TokenKind, what: &str) -> Result<Vec<Expr>, FlockError> {
@@ -738,14 +884,15 @@ impl Parser {
     /// `{ field: expr, ... }` after a struct name.
     fn struct_lit(&mut self, name: String, span: Span) -> Result<Expr, FlockError> {
         self.expect(TokenKind::LBrace, "`{`")?;
-        let saved = self.no_struct;
-        self.no_struct = false;
+        self.nested(|p| p.struct_fields(name, span))
+    }
+
+    fn struct_fields(&mut self, name: String, span: Span) -> Result<Expr, FlockError> {
         let mut fields: Vec<(String, Expr, Span)> = Vec::new();
         self.skip_newlines();
         while !self.at(&TokenKind::RBrace) {
             let (fname, fspan) = self.expect_ident("a field name")?;
             if fields.iter().any(|(n, _, _)| *n == fname) {
-                self.no_struct = saved;
                 return Err(FlockError::syntax(
                     format!("field `{fname}` is given twice"),
                     fspan,
@@ -760,18 +907,17 @@ impl Parser {
                 self.advance();
                 self.skip_newlines();
             } else if !self.at(&TokenKind::RBrace) {
-                self.no_struct = saved;
                 return Err(self.error_here("`,` or `}`"));
             }
         }
         self.advance();
-        self.no_struct = saved;
         Ok(Expr {
             kind: ExprKind::StructLit {
                 name,
                 fields,
                 positions: Vec::new(),
                 layout: None,
+                variant: None,
             },
             span,
         })
@@ -818,6 +964,7 @@ impl Parser {
         };
         let def = FnDef {
             name: None,
+            type_params: Vec::new(),
             params,
             ret: None,
             body,
@@ -831,6 +978,243 @@ impl Parser {
             kind: ExprKind::Lambda(Arc::new(def)),
             span: open.span,
         })
+    }
+
+    /// `match value { pattern => result, pattern if guard => { ... }, _ => ... }`
+    fn match_expr(&mut self) -> Result<Expr, FlockError> {
+        let match_tok = self.advance();
+        let value = self.header_expr()?;
+        self.expect(TokenKind::LBrace, "`{` and the arms of the `match`")?;
+        let arms = self.nested(|p| p.match_arms())?;
+        if arms.is_empty() {
+            return Err(FlockError::syntax(
+                "`match` needs at least one arm, e.g. `_ => 0`",
+                match_tok.span,
+            ));
+        }
+        Ok(Expr {
+            kind: ExprKind::Match {
+                value: Box::new(value),
+                arms,
+            },
+            span: match_tok.span,
+        })
+    }
+
+    fn match_arms(&mut self) -> Result<Vec<Arm>, FlockError> {
+        let mut arms = Vec::new();
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) {
+            let span = self.peek().span;
+            let pattern = self.pattern()?;
+            let guard = if self.at_kw(Keyword::If) {
+                self.advance();
+                // `if (flag) =>` ends the guard: it's not a lambda.
+                self.no_lambda = true;
+                let g = self.expr(0);
+                self.no_lambda = false;
+                Some(g?)
+            } else {
+                None
+            };
+            if !self.at(&TokenKind::FatArrow) {
+                return Err(self.error_here("`=>` and the arm's result"));
+            }
+            self.advance();
+            self.skip_newlines();
+            let body = if self.at(&TokenKind::LBrace) {
+                let b = self.block()?;
+                let span = b.span;
+                Expr {
+                    kind: ExprKind::Block(b),
+                    span,
+                }
+            } else {
+                self.expr(0)?
+            };
+            arms.push(Arm {
+                pattern,
+                guard,
+                body,
+                span,
+            });
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else if !self.at(&TokenKind::Newline) && !self.at(&TokenKind::RBrace) {
+                return Err(self.error_here("`,`, a new line or `}` after the arm"));
+            }
+            self.skip_newlines();
+        }
+        self.advance(); // `}`
+        Ok(arms)
+    }
+
+    /// A `match` pattern, with `|` alternatives.
+    fn pattern(&mut self) -> Result<Pattern, FlockError> {
+        let first = self.single_pattern()?;
+        if !self.at(&TokenKind::Pipe) {
+            return Ok(first);
+        }
+        let span = first.span;
+        let mut alts = vec![first];
+        while self.at(&TokenKind::Pipe) {
+            self.advance();
+            self.skip_newlines();
+            alts.push(self.single_pattern()?);
+        }
+        Ok(Pattern {
+            kind: PatternKind::Or(alts),
+            span,
+        })
+    }
+
+    fn pattern_int(&mut self) -> Result<i64, FlockError> {
+        let neg = if self.at(&TokenKind::Minus) {
+            self.advance();
+            true
+        } else {
+            false
+        };
+        match self.peek_kind().clone() {
+            TokenKind::Int(n) => {
+                self.advance();
+                Ok(if neg { -n } else { n })
+            }
+            _ => Err(self.error_here("a whole number")),
+        }
+    }
+
+    fn single_pattern(&mut self) -> Result<Pattern, FlockError> {
+        let span = self.peek().span;
+        let kind = match self.peek_kind().clone() {
+            TokenKind::Int(_) | TokenKind::Minus => {
+                let a = self.pattern_int()?;
+                if self.at(&TokenKind::DotDot) {
+                    self.advance();
+                    let b = self.pattern_int()?;
+                    PatternKind::Range(a, b)
+                } else {
+                    PatternKind::Int(a)
+                }
+            }
+            TokenKind::Float(_) => {
+                return Err(FlockError::syntax(
+                    "a `match` can't compare floats exactly: use `if` with `<` / `>` instead",
+                    span,
+                ))
+            }
+            TokenKind::Str(s) => {
+                self.advance();
+                PatternKind::Str(s)
+            }
+            TokenKind::Kw(Keyword::True) => {
+                self.advance();
+                PatternKind::Bool(true)
+            }
+            TokenKind::Kw(Keyword::False) => {
+                self.advance();
+                PatternKind::Bool(false)
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                if name == "_" {
+                    PatternKind::Wildcard
+                } else {
+                    let (qualifier, name) = if self.at(&TokenKind::Dot) {
+                        self.advance();
+                        let (v, _) = self.expect_ident("a variant name after `.`")?;
+                        (Some(name), v)
+                    } else {
+                        (None, name)
+                    };
+                    let args = match self.peek_kind() {
+                        TokenKind::LParen => {
+                            self.advance();
+                            let mut pats = Vec::new();
+                            self.skip_newlines();
+                            while !self.at(&TokenKind::RParen) {
+                                pats.push(self.pattern()?);
+                                self.skip_newlines();
+                                if self.at(&TokenKind::Comma) {
+                                    self.advance();
+                                    self.skip_newlines();
+                                } else if !self.at(&TokenKind::RParen) {
+                                    return Err(self.error_here("`,` or `)`"));
+                                }
+                            }
+                            self.advance();
+                            Some(VariantPats::Positional(pats))
+                        }
+                        TokenKind::LBrace => Some(self.named_field_patterns()?),
+                        _ => None,
+                    };
+                    match (qualifier, args) {
+                        (None, None) => PatternKind::Bind { name, slot: 0 },
+                        (qualifier, args) => PatternKind::Variant {
+                            qualifier,
+                            name,
+                            args: args.unwrap_or(VariantPats::Unit),
+                            resolved: (0, 0),
+                        },
+                    }
+                }
+            }
+            _ => {
+                return Err(self.error_here(
+                    "a pattern: a value like `3` or `\"yes\"`, a variant like `Circle(r)`, a name, or `_`",
+                ))
+            }
+        };
+        Ok(Pattern { kind, span })
+    }
+
+    /// `{ width, length: l, .. }` in a pattern.
+    fn named_field_patterns(&mut self) -> Result<VariantPats, FlockError> {
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut fields: Vec<(String, Pattern, u32)> = Vec::new();
+        let mut rest = false;
+        self.skip_newlines();
+        while !self.at(&TokenKind::RBrace) {
+            if self.at(&TokenKind::DotDot) {
+                self.advance();
+                rest = true;
+                self.skip_newlines();
+                if !self.at(&TokenKind::RBrace) {
+                    return Err(self.error_here("`}` (`..` comes last)"));
+                }
+                break;
+            }
+            let (fname, fspan) = self.expect_ident("a field name")?;
+            if fields.iter().any(|(n, _, _)| *n == fname) {
+                return Err(FlockError::syntax(
+                    format!("field `{fname}` appears twice"),
+                    fspan,
+                ));
+            }
+            let pat = if self.at(&TokenKind::Colon) {
+                self.advance();
+                self.skip_newlines();
+                self.pattern()?
+            } else {
+                Pattern {
+                    kind: PatternKind::Bind {
+                        name: fname.clone(),
+                        slot: 0,
+                    },
+                    span: fspan,
+                }
+            };
+            fields.push((fname, pat, 0));
+            self.skip_newlines();
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+                self.skip_newlines();
+            } else if !self.at(&TokenKind::RBrace) {
+                return Err(self.error_here("`,` or `}`"));
+            }
+        }
+        self.advance();
+        Ok(VariantPats::Named { fields, rest })
     }
 
     /// `if cond { ... } else if cond { ... } else { ... }`
@@ -923,6 +1307,8 @@ mod tests {
             ExprKind::Lambda(d) => format!("(lambda {})", d.params.len()),
             ExprKind::If { .. } => "(if)".into(),
             ExprKind::Block(_) => "(block)".into(),
+            ExprKind::Match { arms, .. } => format!("(match {})", arms.len()),
+            ExprKind::Try(x) => format!("({}?)", sexpr(x)),
         }
     }
 
@@ -976,6 +1362,30 @@ mod tests {
             StmtKind::Struct(_)
         ));
         assert!(matches!(first("p.x = 2").kind, StmtKind::Assign { .. }));
+    }
+
+    #[test]
+    fn enums_match_and_try() {
+        let p = parse(
+            lex("enum Shape[T] { Circle(float), Rect { w: float, h: float }, Empty }\nfn f[T](x: T) -> T { return x }\n")
+                .unwrap(),
+        )
+        .unwrap();
+        let StmtKind::Enum(def) = &p.stmts[0].kind else {
+            panic!("not an enum")
+        };
+        assert_eq!(def.params, vec!["T"]);
+        assert_eq!(def.variants.len(), 3);
+        assert!(matches!(def.variants[1].fields, VariantFields::Named(ref f) if f.len() == 2));
+        let StmtKind::Fn(f) = &p.stmts[1].kind else {
+            panic!("not a fn")
+        };
+        assert_eq!(f.type_params, vec!["T"]);
+        assert_eq!(
+            e("match x { 1 | 2 => a, Some(y) if y > 0 => b, _ => c }"),
+            "(match 3)"
+        );
+        assert_eq!(e("f(x)?"), "((call f x)?)");
     }
 
     #[test]

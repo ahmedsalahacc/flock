@@ -1,0 +1,5 @@
+error[check]: `Some(...)` builds a value, there's nothing to run in a pod: remove `pod[...]`
+ --> tests/programs/fix_pod_variant_call.flk:3:9
+  |
+3 | let f = pod[thread] Some(3)
+  |         ^^^

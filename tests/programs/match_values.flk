@@ -1,0 +1,61 @@
+// `match` on plain values: no enums needed.
+fn describe(code: int) -> str {
+  return match code {
+    200 => "OK",
+    201 | 204 => "OK, no content to show",     // `|`: either value
+    301 | 302 => "moved, follow the redirect",
+    404 => "not found",
+    400..500 => "client error",                // 400 up to 499
+    500..600 => {
+      let busy = code == 503
+      if busy { "server busy, try again" } else { "server error" }
+    },
+    _ => "unknown status",                     // everything else
+  }
+}
+
+fn main() {
+  for code in [200, 204, 302, 404, 418, 503, 500, 999] {
+    show(code, describe(code))
+  }
+  show(greet("en-GB"), greet("fr"), greet("de"))
+  show(sign(-3), sign(0), sign(7))
+  show(temperature(-5), temperature(12), temperature(30))
+  check_flags()
+}
+
+// Strings, bools, negative numbers, guards, and `match` as a statement.
+fn greet(lang: str) -> str {
+  return match lang {
+    "en" | "en-GB" => "hello",
+    "fr" => "bonjour",
+    _ => "hi",
+  }
+}
+
+fn sign(n: int) -> str {
+  return match n {
+    0 => "zero",
+    x if x < 0 => "negative",      // `x` names the value; the guard decides
+    _ => "positive",
+  }
+}
+
+fn temperature(c: int) -> str {
+  return match c {
+    -50..0 => "freezing",
+    0..20 => "cool",
+    _ => "warm",
+  }
+}
+
+fn check_flags() {
+  for on in [true, false] {
+    match on {
+      true => show("on"),
+      false => show("off"),
+    }
+  }
+  let label = (n: int) => match n % 2 { 0 => "even", _ => "odd" }
+  show(map([1, 2, 3], label))
+}

@@ -119,6 +119,14 @@ pub struct Checker {
     pub global_count: u32,
     top_vars: HashSet<String>,
     struct_ids: HashMap<String, u32>,
+    enum_ids: HashMap<String, u32>,
+    /// Variant name -> every (enum id, variant index) with that name.
+    variant_names: HashMap<String, Vec<(u32, u32)>>,
+    /// Type parameters visible while resolving written types (`T` inside
+    /// `fn first[T](...)`), innermost last.
+    type_scope: Vec<(String, u32)>,
+    /// Type parameters of each generic function, by global slot.
+    fn_type_params: HashMap<u32, Vec<(String, u32)>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
@@ -158,6 +166,10 @@ impl Checker {
             global_count: 0,
             top_vars: HashSet::new(),
             struct_ids: HashMap::new(),
+            enum_ids: HashMap::new(),
+            variant_names: HashMap::new(),
+            type_scope: Vec::new(),
+            fn_type_params: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
@@ -169,6 +181,208 @@ impl Checker {
             pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
         }
+        .with_prelude()
+    }
+
+    /// `Option` and `Result`, available in every program.
+    fn with_prelude(mut self) -> Checker {
+        const PRELUDE: &str =
+            "enum Option[T] { Some(T), None }\nenum Result[T, E] { Ok(T), Err(E) }\n";
+        let program =
+            crate::parser::parse(crate::lexer::lex(PRELUDE).expect("prelude")).expect("prelude");
+        let defs: Vec<&EnumDef> = program
+            .stmts
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StmtKind::Enum(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<u32> = defs.iter().map(|d| self.declare_enum_name(d)).collect();
+        for (d, id) in defs.iter().zip(ids) {
+            self.define_enum(d, id).expect("prelude");
+        }
+        self
+    }
+
+    /// The `Option` enum's id.
+    fn option_id(&self) -> u32 {
+        self.enum_ids["Option"]
+    }
+
+    fn result_id(&self) -> u32 {
+        self.enum_ids["Result"]
+    }
+
+    /// Register an enum's name (its variants come later, once every type
+    /// name is known).
+    fn declare_enum_name(&mut self, def: &EnumDef) -> u32 {
+        let id = self.tt.enums.len() as u32;
+        let params = def.params.iter().map(|p| self.tt.new_param(p)).collect();
+        self.tt.enums.push(EnumInfo {
+            name: def.name.clone(),
+            params,
+            variants: Vec::new(),
+        });
+        self.enum_ids.insert(def.name.clone(), id);
+        id
+    }
+
+    /// The variants of enum `id`, with their types.
+    fn define_enum(&mut self, def: &EnumDef, id: u32) -> CResult<()> {
+        let scope: Vec<(String, u32)> = def
+            .params
+            .iter()
+            .cloned()
+            .zip(self.tt.enums[id as usize].params.iter().copied())
+            .collect();
+        let saved = std::mem::replace(&mut self.type_scope, scope);
+        let r = self.define_variants(def, id);
+        self.type_scope = saved;
+        r
+    }
+
+    fn define_variants(&mut self, def: &EnumDef, id: u32) -> CResult<()> {
+        let mut variants = Vec::new();
+        for (i, v) in def.variants.iter().enumerate() {
+            let (fields, names) = match &v.fields {
+                VariantFields::Unit => (Vec::new(), None),
+                VariantFields::Positional(ts) => {
+                    let mut fields = Vec::new();
+                    for t in ts {
+                        fields.push(self.resolve_type(t)?);
+                    }
+                    (fields, None)
+                }
+                VariantFields::Named(fs) => {
+                    let mut fields = Vec::new();
+                    for f in fs {
+                        fields.push(self.resolve_type(&f.ty)?);
+                    }
+                    (fields, Some(fs.iter().map(|f| f.name.clone()).collect()))
+                }
+            };
+            if self.struct_ids.contains_key(&v.name) {
+                return err(
+                    format!(
+                        "variant `{}` has the same name as a struct; rename one of them",
+                        v.name
+                    ),
+                    v.span,
+                );
+            }
+            let layout = Arc::new(VariantLayout {
+                enum_id: id,
+                enum_name: def.name.clone(),
+                index: i as u32,
+                name: v.name.clone(),
+                field_names: names,
+                arity: fields.len() as u32,
+            });
+            self.variant_names
+                .entry(v.name.clone())
+                .or_default()
+                .push((id, i as u32));
+            variants.push(VariantInfo {
+                name: v.name.clone(),
+                fields,
+                layout,
+            });
+        }
+        self.tt.enums[id as usize].variants = variants;
+        Ok(())
+    }
+
+    /// Every enum variant layout, for rebuilding values sent between processes.
+    pub fn variant_layouts(&self) -> Vec<Arc<VariantLayout>> {
+        self.tt
+            .enums
+            .iter()
+            .flat_map(|e| e.variants.iter().map(|v| v.layout.clone()))
+            .collect()
+    }
+
+    /// The variant a bare name like `Circle` refers to, if any. Two enums
+    /// with a variant of that name: an error asking for `Enum.Variant`.
+    fn variant_by_name(&self, name: &str, span: Span) -> CResult<Option<(u32, u32)>> {
+        match self.variant_names.get(name).map(|v| v.as_slice()) {
+            None | Some([]) => Ok(None),
+            Some([one]) => Ok(Some(*one)),
+            Some(many) => {
+                let enums: Vec<String> = many
+                    .iter()
+                    .map(|(e, _)| format!("`{}.{name}`", self.tt.enums[*e as usize].name))
+                    .collect();
+                err(
+                    format!(
+                        "`{name}` is a variant of more than one enum: write {}",
+                        enums.join(" or ")
+                    ),
+                    span,
+                )
+            }
+        }
+    }
+
+    /// `Shape.Circle`: the variant `Circle` of enum `Shape`.
+    fn qualified_variant(&self, enum_name: &str, name: &str, span: Span) -> CResult<(u32, u32)> {
+        let Some(&e) = self.enum_ids.get(enum_name) else {
+            return err(format!("unknown enum `{enum_name}`"), span);
+        };
+        let info = &self.tt.enums[e as usize];
+        match info.variants.iter().position(|v| v.name == name) {
+            Some(i) => Ok((e, i as u32)),
+            None => {
+                let names: Vec<&str> = info.variants.iter().map(|v| v.name.as_str()).collect();
+                err(
+                    format!(
+                        "`{enum_name}` has no variant `{name}` (variants: {})",
+                        names.join(", ")
+                    ),
+                    span,
+                )
+            }
+        }
+    }
+
+    /// The type a variant builds and the types of its fields, with fresh
+    /// type variables for the enum's type parameters.
+    fn variant_types(&mut self, e: u32, v: u32) -> (Ty, Vec<Ty>) {
+        let info = self.tt.enums[e as usize].clone();
+        let map = self.tt.instantiate(&info.params);
+        let fields = info.variants[v as usize]
+            .fields
+            .iter()
+            .map(|t| self.tt.subst(t, &map))
+            .collect();
+        (
+            Ty::Enum(e, map.into_iter().map(|(_, t)| t).collect()),
+            fields,
+        )
+    }
+
+    /// A variant written as a value or callee: `Circle`, `Shape.Circle`.
+    /// Rewrites `Shape.Circle` (a field of a name that is an enum) into a
+    /// resolved variable.
+    fn resolve_qualified(&mut self, e: &mut Expr) -> CResult<()> {
+        let ExprKind::Field { target, name, .. } = &e.kind else {
+            return Ok(());
+        };
+        let ExprKind::Var { name: qual, .. } = &target.kind else {
+            return Ok(());
+        };
+        if !self.enum_ids.contains_key(qual.as_str())
+            || self.is_local(qual)
+            || self.globals.contains_key(qual.as_str())
+        {
+            return Ok(());
+        }
+        let (en, v) = self.qualified_variant(qual, name, e.span)?;
+        e.kind = ExprKind::Var {
+            name: name.clone(),
+            res: Res::Variant(en, v),
+        };
+        Ok(())
     }
 
     /// The exact type name for each `type_of(...)` call, e.g. `"[int]"` or
@@ -242,9 +456,34 @@ impl Checker {
                 if is_builtin_type(&def.name) {
                     return err(format!("`{}` is a built-in type name", def.name), def.span);
                 }
+                if let Some(&e) = self.enum_ids.get(&def.name) {
+                    let what = if e == self.option_id() || e == self.result_id() {
+                        "a built-in enum"
+                    } else {
+                        "an enum"
+                    };
+                    return err(
+                        format!(
+                            "`{}` is already {what}: pick another name for the struct",
+                            def.name
+                        ),
+                        def.span,
+                    );
+                }
+                if let Some(&(e, _)) = self.variant_names.get(&def.name).and_then(|v| v.first()) {
+                    return err(
+                        format!(
+                            "`{}` is already a variant of `{}`: pick another name for the struct",
+                            def.name, self.tt.enums[e as usize].name
+                        ),
+                        def.span,
+                    );
+                }
                 let id = self.tt.structs.len() as u32;
+                let params = def.params.iter().map(|p| self.tt.new_param(p)).collect();
                 self.tt.structs.push(StructInfo {
                     name: def.name.clone(),
+                    params,
                     fields: Vec::new(),
                     layout: Arc::new(StructLayout {
                         id,
@@ -256,12 +495,66 @@ impl Checker {
                 new_structs.push((id, def));
             }
         }
+        // Enums: names first too (a struct can hold an enum and the other way round).
+        let mut new_enums = Vec::new();
+        for stmt in &program.stmts {
+            if let StmtKind::Enum(def) = &stmt.kind {
+                if (self.enum_ids.contains_key(&def.name) && !self.repl)
+                    || matches!(def.name.as_str(), "Option" | "Result")
+                {
+                    return err(
+                        format!(
+                            "enum `{}` is declared twice{}",
+                            def.name,
+                            if matches!(def.name.as_str(), "Option" | "Result") {
+                                " (it's built in)"
+                            } else {
+                                ""
+                            }
+                        ),
+                        def.span,
+                    );
+                }
+                if self.struct_ids.contains_key(&def.name) || is_builtin_type(&def.name) {
+                    return err(format!("`{}` is already a type name", def.name), def.span);
+                }
+                // Declared again in the REPL: the old variants go away.
+                if let Some(old) = self.enum_ids.get(&def.name).copied() {
+                    for list in self.variant_names.values_mut() {
+                        list.retain(|(e, _)| *e != old);
+                    }
+                }
+                let id = self.declare_enum_name(def);
+                new_enums.push((id, def));
+            }
+        }
         for (id, def) in new_structs {
+            let scope: Vec<(String, u32)> = def
+                .params
+                .iter()
+                .cloned()
+                .zip(self.tt.structs[id as usize].params.iter().copied())
+                .collect();
+            let saved = std::mem::replace(&mut self.type_scope, scope);
             let mut fields = Vec::new();
+            let mut failed = None;
             for f in &def.fields {
-                fields.push((f.name.clone(), self.resolve_type(&f.ty)?));
+                match self.resolve_type(&f.ty) {
+                    Ok(t) => fields.push((f.name.clone(), t)),
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                }
+            }
+            self.type_scope = saved;
+            if let Some(e) = failed {
+                return Err(e);
             }
             self.tt.structs[id as usize].fields = fields;
+        }
+        for (id, def) in new_enums {
+            self.define_enum(def, id)?;
         }
 
         // 2. Functions: compute every signature first so calls can come
@@ -275,6 +568,12 @@ impl Checker {
                 if !seen.insert(name.clone()) {
                     return err(format!("function `{name}` is declared twice"), def.span);
                 }
+                let tparams: Vec<(String, u32)> = def
+                    .type_params
+                    .iter()
+                    .map(|p| (p.clone(), self.tt.new_param(p)))
+                    .collect();
+                self.type_scope = tparams.clone();
                 let mut params = Vec::new();
                 for p in &def.params {
                     match &p.ty {
@@ -292,8 +591,17 @@ impl Checker {
                 }
                 let ret = match &def.ret {
                     Some(t) => self.resolve_type(t)?,
+                    // A generic function's return type is never inferred:
+                    // its uses can come before its body is checked, and each
+                    // use needs its own copy of the type. Without `-> T` it
+                    // returns ().
+                    None if !tparams.is_empty() => Ty::Unit,
                     None => self.tt.fresh(),
                 };
+                self.type_scope.clear();
+                if !tparams.is_empty() {
+                    self.fn_type_params.insert(self.global_count, tparams);
+                }
                 if name == "main" {
                     if !def.params.is_empty() {
                         return err("`main` must not take parameters", def.span);
@@ -415,8 +723,8 @@ impl Checker {
                 "bool" => Ty::Bool,
                 "str" => Ty::Str,
                 "range" => Ty::Range,
-                other => match self.struct_ids.get(other) {
-                    Some(id) => Ty::Struct(*id),
+                other => match self.named_type(other, &[], t.span)? {
+                    Some(t) => t,
                     None => {
                         let hint = match other {
                             "string" | "String" => " (did you mean `str`?)",
@@ -432,7 +740,16 @@ impl Checker {
             TypeExprKind::Generic(name, args) => match (name.as_str(), args.as_slice()) {
                 ("Future", [inner]) => Ty::Future(Box::new(self.resolve_type(inner)?)),
                 ("Future", _) => return err("`Future` takes one type, e.g. `Future[int]`", t.span),
-                (other, _) => return err(format!("unknown type `{other}[...]`"), t.span),
+                (other, _) => {
+                    let mut tys = Vec::new();
+                    for a in args {
+                        tys.push(self.resolve_type(a)?);
+                    }
+                    match self.named_type(other, &tys, t.span)? {
+                        Some(t) => t,
+                        None => return err(format!("unknown type `{other}[...]`"), t.span),
+                    }
+                }
             },
             TypeExprKind::Array(inner) => Ty::Array(Box::new(self.resolve_type(inner)?)),
             TypeExprKind::Fn(ps, r) => {
@@ -447,6 +764,52 @@ impl Checker {
                 Ty::Fn(params, Box::new(ret))
             }
         })
+    }
+
+    /// A type parameter in scope, a struct or an enum called `name`, with
+    /// `args` as its type arguments.
+    fn named_type(&self, name: &str, args: &[Ty], span: Span) -> CResult<Option<Ty>> {
+        if let Some((_, p)) = self.type_scope.iter().rev().find(|(n, _)| n == name) {
+            if !args.is_empty() {
+                return err(
+                    format!("type parameter `{name}` doesn't take type arguments"),
+                    span,
+                );
+            }
+            return Ok(Some(Ty::Param(*p)));
+        }
+        enum Kind {
+            Struct(u32),
+            Enum(u32),
+        }
+        let (params, kind) = if let Some(&id) = self.struct_ids.get(name) {
+            (self.tt.structs[id as usize].params.len(), Kind::Struct(id))
+        } else if let Some(&id) = self.enum_ids.get(name) {
+            (self.tt.enums[id as usize].params.len(), Kind::Enum(id))
+        } else {
+            return Ok(None);
+        };
+        if params != args.len() {
+            let example = (0..params)
+                .map(|i| ["int", "str", "float", "bool"][i % 4])
+                .collect::<Vec<_>>()
+                .join(", ");
+            return err(
+                if params == 0 {
+                    format!("`{name}` doesn't take type arguments")
+                } else {
+                    format!(
+                        "`{name}` takes {params} type{}, e.g. `{name}[{example}]`",
+                        plural(params)
+                    )
+                },
+                span,
+            );
+        }
+        Ok(Some(match kind {
+            Kind::Struct(id) => Ty::Struct(id, args.to_vec()),
+            Kind::Enum(id) => Ty::Enum(id, args.to_vec()),
+        }))
     }
 
     fn show(&self, t: &Ty) -> String {
@@ -599,10 +962,23 @@ impl Checker {
             return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
         }
         if let Some(g) = self.globals.get(name) {
-            return Ok((Res::Global(g.slot), g.ty.clone(), None));
+            let (slot, ty) = (g.slot, g.ty.clone());
+            // A generic function: fresh type variables for each use.
+            let ty = match self.fn_type_params.get(&slot) {
+                Some(params) => {
+                    let ids: Vec<u32> = params.iter().map(|(_, p)| *p).collect();
+                    let map = self.tt.instantiate(&ids);
+                    self.tt.subst(&ty, &map)
+                }
+                None => ty,
+            };
+            return Ok((Res::Global(slot), ty, None));
         }
         if let Some(b) = BUILTINS.iter().find(|b| **b == name) {
             return Ok((Res::Builtin(b), Ty::Unit, None));
+        }
+        if let Some((e, v)) = self.variant_by_name(name, span)? {
+            return Ok((Res::Variant(e, v), Ty::Unit, None));
         }
         if self.top_vars.contains(name) {
             return err(
@@ -682,7 +1058,7 @@ impl Checker {
                 let def = Arc::get_mut(def).expect("unshared AST");
                 self.check_fn(def)
             }
-            StmtKind::Struct(_) => Ok(()),
+            StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(()),
             StmtKind::Return(value) => {
                 if self.ctx().kind == CtxKind::Top {
                     return err("`return` outside a function", span);
@@ -694,10 +1070,16 @@ impl Checker {
                             let t = self.check_expr(e, None)?;
                             if !self.tt.is_unit(&t) {
                                 let name = self.ctx().name.clone();
-                                let what =
-                                    name.map_or("this lambda".to_string(), |n| format!("`{n}`"));
+                                let what = name
+                                    .as_ref()
+                                    .map_or("this lambda".to_string(), |n| format!("`{n}`"));
+                                let hint = if name.is_some() && !self.type_scope.is_empty() {
+                                    " (a generic function must write its return type, e.g. `-> T`)"
+                                } else {
+                                    ""
+                                };
                                 return err(
-                                    format!("{what} doesn't declare a return type, so it can't return {}", self.an(&t)),
+                                    format!("{what} doesn't declare a return type, so it can't return {}{hint}", self.an(&t)),
                                     e.span,
                                 );
                             }
@@ -775,6 +1157,11 @@ impl Checker {
                 Ok(())
             }
             ExprKind::Block(b) => self.check_block(b, false, None, fn_name).map(|_| ()),
+            ExprKind::Match { value, arms } => {
+                let span = e.span;
+                self.check_match(value, arms, span, None, Some(fn_name))
+                    .map(|_| ())
+            }
             _ => {
                 let t = self.check_expr(e, None)?;
                 if self.tt.is_unit(&t) {
@@ -921,10 +1308,18 @@ impl Checker {
 
     fn field_of(&self, t: &Ty, name: &str, span: Span) -> CResult<(u32, Ty)> {
         match self.tt.resolve(t) {
-            Ty::Struct(id) => {
+            Ty::Enum(id, _) => err(
+                format!(
+                    "`{}` is an enum: use `match` to get at the data inside its variants",
+                    self.tt.enums[id as usize].name
+                ),
+                span,
+            ),
+            Ty::Struct(id, args) => {
                 let s = &self.tt.structs[id as usize];
+                let map: Vec<(u32, Ty)> = s.params.iter().copied().zip(args).collect();
                 match s.fields.iter().position(|(n, _)| n == name) {
-                    Some(i) => Ok((i as u32, s.fields[i].1.clone())),
+                    Some(i) => Ok((i as u32, self.tt.subst(&s.fields[i].1, &map))),
                     None => {
                         let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
                         err(
@@ -1020,6 +1415,12 @@ impl Checker {
             unreachable!("every function's signature is computed before its body")
         };
         let mut ctx = Ctx::new(CtxKind::Fn, Some(name.clone()), (*ret).clone());
+        // `T` in annotations inside a generic function.
+        self.type_scope = self
+            .fn_type_params
+            .get(&def.global)
+            .cloned()
+            .unwrap_or_default();
         for (p, t) in def.params.iter().zip(params.iter()) {
             let slot = ctx.alloc();
             ctx.scopes[0].insert(
@@ -1035,6 +1436,7 @@ impl Checker {
         self.ctxs.push(ctx);
         let r = self.check_block(&mut def.body, false, None, Some(&name));
         let ctx = self.ctxs.pop().expect("ctx");
+        self.type_scope.clear();
         r?;
         def.frame_size = ctx.next_slot;
 
@@ -1155,6 +1557,7 @@ impl Checker {
         if self.is_builtin_call(e, "type_of") {
             return self.check_type_of(e);
         }
+        self.resolve_qualified(e)?;
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) => Ok(Ty::Int),
@@ -1172,10 +1575,42 @@ impl Checker {
             }
             ExprKind::TypeOf { .. } => Ok(Ty::Str),
             ExprKind::Var { name, res } => {
-                let (r, t, _) = self.lookup(name, span)?;
-                *res = r;
-                if let Res::Builtin(b) = r {
-                    return self.builtin_value_type(b, expected, span);
+                let r = match *res {
+                    // `Shape.Circle`, already resolved.
+                    Res::Variant(e, v) => Res::Variant(e, v),
+                    _ => {
+                        let (r, t, _) = self.lookup(name, span)?;
+                        *res = r;
+                        if !matches!(r, Res::Variant(..)) {
+                            if let Res::Builtin(b) = r {
+                                return self.builtin_value_type(b, expected, span);
+                            }
+                            return Ok(t);
+                        }
+                        r
+                    }
+                };
+                let Res::Variant(e, v) = r else {
+                    unreachable!()
+                };
+                let (t, fields) = self.variant_types(e, v);
+                if !fields.is_empty() {
+                    let vi = &self.tt.enums[e as usize].variants[v as usize];
+                    let example = match &vi.layout.field_names {
+                        Some(names) => format!(
+                            "{name} {{ {} }}",
+                            names
+                                .iter()
+                                .map(|n| format!("{n}: ..."))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        None => format!("{name}({})", vec!["..."; fields.len()].join(", ")),
+                    };
+                    return err(
+                        format!("`{name}` holds data: build one with `{example}`"),
+                        span,
+                    );
                 }
                 Ok(t)
             }
@@ -1283,11 +1718,64 @@ impl Checker {
                 fields,
                 positions,
                 layout,
+                variant,
             } => {
                 let Some(&id) = self.struct_ids.get(name.as_str()) else {
-                    return err(format!("unknown struct `{name}`"), span);
+                    // An enum variant with named fields: `Rect { width: 4.0, ... }`.
+                    let found = match name.split_once('.') {
+                        Some((q, v)) => Some(self.qualified_variant(q, v, span)?),
+                        None => self.variant_by_name(name, span)?,
+                    };
+                    let Some((en, v)) = found else {
+                        return err(format!("unknown struct `{name}`"), span);
+                    };
+                    let (t, ftys) = self.variant_types(en, v);
+                    self.expect_result(&t, expected);
+                    let vl = self.tt.enums[en as usize].variants[v as usize]
+                        .layout
+                        .clone();
+                    let Some(names) = vl.field_names.clone() else {
+                        return err(
+                            format!(
+                                "`{}` holds unnamed values: build one with `{}({})`",
+                                vl.name,
+                                vl.name,
+                                vec!["..."; vl.arity as usize].join(", ")
+                            ),
+                            span,
+                        );
+                    };
+                    for (fname, _, fspan) in fields.iter() {
+                        if !names.contains(fname) {
+                            return err(format!("`{}` has no field `{fname}`", vl.name), *fspan);
+                        }
+                    }
+                    for fname in &names {
+                        if !fields.iter().any(|(n, _, _)| n == fname) {
+                            return err(format!("missing field `{fname}` in `{}`", vl.name), span);
+                        }
+                    }
+                    positions.clear();
+                    for (fname, value, _) in fields.iter_mut() {
+                        let pos = names.iter().position(|n| n == fname).expect("checked");
+                        self.check_against(value, &ftys[pos])?;
+                        positions.push(pos as u32);
+                    }
+                    *variant = Some(vl);
+                    return Ok(t);
                 };
                 let info = self.tt.structs[id as usize].clone();
+                let map = self.tt.instantiate(&info.params);
+                let t = Ty::Struct(id, map.iter().map(|(_, t)| t.clone()).collect());
+                self.expect_result(&t, expected);
+                let info = StructInfo {
+                    fields: info
+                        .fields
+                        .iter()
+                        .map(|(n, t)| (n.clone(), self.tt.subst(t, &map)))
+                        .collect(),
+                    ..info
+                };
                 for (fname, _, fspan) in fields.iter() {
                     if !info.fields.iter().any(|(n, _)| n == fname) {
                         return err(format!("`{name}` has no field `{fname}`"), *fspan);
@@ -1311,7 +1799,7 @@ impl Checker {
                     positions.push(pos as u32);
                 }
                 *layout = Some(info.layout.clone());
-                Ok(Ty::Struct(id))
+                Ok(t)
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
@@ -1429,6 +1917,8 @@ impl Checker {
                 let def = Arc::get_mut(def).expect("unshared AST");
                 self.check_lambda(def, expected, span)
             }
+            ExprKind::Match { value, arms } => self.check_match(value, arms, span, expected, None),
+            ExprKind::Try(inner) => self.check_try(inner, span),
             ExprKind::If {
                 cond,
                 then,
@@ -1577,17 +2067,880 @@ impl Checker {
         span: Span,
         pod: bool,
     ) -> CResult<Ty> {
+        self.resolve_qualified(callee)?;
         if let ExprKind::Var { name, res } = &mut callee.kind {
-            let (r, t, _) = self.lookup(name, callee.span)?;
-            *res = r;
-            if let Res::Builtin(b) = r {
-                return self.builtin_call(b, args, expected, span);
+            let r = match *res {
+                Res::Variant(e, v) => Res::Variant(e, v),
+                _ => {
+                    let (r, t, _) = self.lookup(name, callee.span)?;
+                    *res = r;
+                    if let Res::Variant(..) = r {
+                        r
+                    } else {
+                        if let Res::Builtin(b) = r {
+                            return self.builtin_call(b, args, expected, span);
+                        }
+                        let what = format!("`{name}`");
+                        return self.call_type_in(&t, args, expected, span, &what, pod);
+                    }
+                }
+            };
+            let Res::Variant(e, v) = r else {
+                unreachable!()
+            };
+            let name = name.clone();
+            if pod {
+                return err(
+                    format!("`{name}(...)` builds a value, there's nothing to run in a pod: remove `pod[...]`"),
+                    span,
+                );
             }
-            let what = format!("`{name}`");
-            return self.call_type_in(&t, args, span, &what, pod);
+            return self.variant_call(e, v, &name, args, expected, span);
         }
         let t = self.check_expr(callee, None)?;
-        self.call_type_in(&t, args, span, "this function", pod)
+        self.call_type_in(&t, args, expected, span, "this function", pod)
+    }
+
+    /// `match value { arms }`. `discard`: the result isn't used (`Some(fn
+    /// name)` when it ends a function body), so arms may be statements.
+    fn check_match(
+        &mut self,
+        value: &mut Expr,
+        arms: &mut [Arm],
+        span: Span,
+        expected: Option<&Ty>,
+        discard: Option<Option<&str>>,
+    ) -> CResult<Ty> {
+        let vt = self.check_expr(value, None)?;
+        // Each arm's type; the first arm's type is the hint for the rest.
+        let mut types: Vec<Ty> = Vec::new();
+        for arm in arms.iter_mut() {
+            self.ctx().scopes.push(HashMap::new());
+            let hint = expected.cloned().or_else(|| types.first().cloned());
+            let r = self.check_arm(arm, &vt, hint.as_ref(), discard);
+            self.ctx().scopes.pop();
+            if let Some(t) = r? {
+                types.push(t);
+            }
+        }
+        self.check_exhaustive(&vt, arms, span)?;
+        if discard.is_some() || types.is_empty() {
+            return Ok(Ty::Unit);
+        }
+        let is = |this: &Self, t: &Ty, want: Ty| this.tt.resolve(t) == want;
+        // As with `if`: next to an f32 arm (or where an f32 is expected),
+        // number literals become f32s.
+        let f32_arm = types.iter().position(|t| is(self, t, Ty::F32));
+        if f32_arm.is_some() || expected.is_some_and(|t| is(self, t, Ty::F32)) {
+            let literal = |body: &mut Expr| -> bool {
+                match &mut body.kind {
+                    ExprKind::Block(b) => block_tail(b).is_some_and(|e| is_number_literal(e)),
+                    _ => is_number_literal(body),
+                }
+            };
+            let all = arms
+                .iter_mut()
+                .zip(types.iter())
+                .all(|(a, t)| self.tt.resolve(t) == Ty::F32 || literal(&mut a.body));
+            if all {
+                for (arm, t) in arms.iter_mut().zip(types.iter()) {
+                    if self.tt.resolve(t) != Ty::F32 {
+                        let tail = match &mut arm.body.kind {
+                            ExprKind::Block(b) => block_tail(b),
+                            _ => Some(&mut arm.body),
+                        };
+                        wrap(tail.expect("a literal"), ExprKind::ToF32);
+                    }
+                }
+                return Ok(Ty::F32);
+            }
+        }
+        // All arms give the same type, except that int arms next to a float
+        // arm (or where a float is expected) become floats, as with `if`.
+        let numeric = types
+            .iter()
+            .all(|t| matches!(self.tt.resolve(t), Ty::Int | Ty::Float | Ty::Var(_)));
+        let wants_float = numeric
+            && (expected.is_some_and(|t| is(self, t, Ty::Float))
+                || types.iter().any(|t| is(self, t, Ty::Float)));
+        let target_arm = if wants_float {
+            types.iter().position(|t| is(self, t, Ty::Float))
+        } else {
+            None
+        }
+        .unwrap_or(0);
+        let target = if wants_float {
+            Ty::Float
+        } else {
+            types[0].clone()
+        };
+        let target_line = arms[target_arm].span.line;
+        for (arm, t) in arms.iter_mut().zip(types.iter()) {
+            if self.fit(&mut arm.body, t, &target).is_err() {
+                return err(
+                    format!(
+                        "this arm gives {}, but the arm on line {} gives {}: every arm of a `match` must give the same type",
+                        self.an(t),
+                        target_line,
+                        self.an(&target)
+                    ),
+                    arm.body.span,
+                );
+            }
+        }
+        Ok(target)
+    }
+
+    /// Checks one arm: its pattern, guard and body. Returns the body's type,
+    /// or `None` when the `match` is a statement whose value is unused.
+    fn check_arm(
+        &mut self,
+        arm: &mut Arm,
+        vt: &Ty,
+        hint: Option<&Ty>,
+        discard: Option<Option<&str>>,
+    ) -> CResult<Option<Ty>> {
+        self.check_pattern(&mut arm.pattern, vt)?;
+        let mut names = Vec::new();
+        bound_names(&arm.pattern, &mut names);
+        for (i, (name, span)) in names.iter().enumerate() {
+            if names[..i].iter().any(|(n, _)| n == name) {
+                return err(
+                    format!("`{name}` is bound twice in this pattern: give each value its own name (or `_` to skip it)"),
+                    *span,
+                );
+            }
+        }
+        if let Some(g) = &mut arm.guard {
+            self.check_cond(g, "a `match` guard (`if ...`)")?;
+        }
+        if let Some(fn_name) = discard {
+            self.check_discarded(&mut arm.body, fn_name)?;
+            return Ok(None);
+        }
+        Ok(Some(self.check_expr(&mut arm.body, hint)?))
+    }
+
+    /// Check a pattern against the type of the value being matched, and
+    /// declare the names it binds.
+    fn check_pattern(&mut self, p: &mut Pattern, t: &Ty) -> CResult<()> {
+        let span = p.span;
+        // A bare name that is a variant without data: a variant pattern.
+        if let PatternKind::Bind { name, .. } = &p.kind {
+            if let Some((e, v)) = self.variant_by_name(name, span)? {
+                let vi = &self.tt.enums[e as usize].variants[v as usize];
+                if vi.layout.arity > 0 {
+                    let example = match &vi.layout.field_names {
+                        Some(_) => format!("{name} {{ .. }}"),
+                        None => {
+                            format!("{name}({})", vec!["_"; vi.layout.arity as usize].join(", "))
+                        }
+                    };
+                    return err(
+                        format!("`{name}` holds data: match it with `{example}`"),
+                        span,
+                    );
+                }
+                p.kind = PatternKind::Variant {
+                    qualifier: None,
+                    name: name.clone(),
+                    args: VariantPats::Unit,
+                    resolved: (e, v),
+                };
+            }
+        }
+        let simple = |this: &mut Self, want: Ty, what: &str| -> CResult<()> {
+            if this.tt.unify(t, &want).is_err() {
+                return err(
+                    format!(
+                        "this pattern is {what}, but the value being matched is {}",
+                        this.an(t)
+                    ),
+                    span,
+                );
+            }
+            Ok(())
+        };
+        match &mut p.kind {
+            PatternKind::Wildcard => Ok(()),
+            PatternKind::Bind { name, slot } => {
+                *slot = self.declare_local(name, t.clone(), false);
+                Ok(())
+            }
+            PatternKind::Int(_) => simple(self, Ty::Int, "an int"),
+            PatternKind::Range(a, b) => {
+                if a >= b {
+                    return err(
+                        format!("the range `{a}..{b}` is empty (the end is excluded)"),
+                        span,
+                    );
+                }
+                simple(self, Ty::Int, "a range of ints")
+            }
+            PatternKind::Str(_) => simple(self, Ty::Str, "a str"),
+            PatternKind::Bool(_) => simple(self, Ty::Bool, "a bool"),
+            PatternKind::Or(alts) => {
+                for a in alts.iter_mut() {
+                    self.check_pattern(a, t)?;
+                    if binds_names(a) {
+                        return err(
+                            "patterns joined with `|` can't name values (use `_`, or write separate arms)",
+                            a.span,
+                        );
+                    }
+                }
+                Ok(())
+            }
+            PatternKind::Variant {
+                qualifier,
+                name,
+                args,
+                resolved,
+            } => {
+                let (e, v) = match qualifier {
+                    Some(q) => self.qualified_variant(q, name, span)?,
+                    None => match self.variant_by_name(name, span)? {
+                        Some(found) => found,
+                        None if self.struct_ids.contains_key(name.as_str()) => {
+                            return err(
+                                format!("`{name}` is a struct: a pattern can't take it apart (use a name, e.g. `p`, and read `p.field`)"),
+                                span,
+                            )
+                        }
+                        None => return err(format!("unknown variant `{name}`"), span),
+                    },
+                };
+                *resolved = (e, v);
+                let (et, ftys) = self.variant_types(e, v);
+                if self.tt.unify(t, &et).is_err() {
+                    let en = self.tt.enums[e as usize].name.clone();
+                    return err(
+                        format!(
+                            "`{name}` is a variant of `{en}`, but the value being matched is {}",
+                            self.an(t)
+                        ),
+                        span,
+                    );
+                }
+                let vl = self.tt.enums[e as usize].variants[v as usize]
+                    .layout
+                    .clone();
+                match args {
+                    VariantPats::Unit => {
+                        if vl.arity > 0 {
+                            return err(
+                                format!(
+                                    "`{name}` holds data: match it with `{name}({})`",
+                                    vec!["_"; vl.arity as usize].join(", ")
+                                ),
+                                span,
+                            );
+                        }
+                        Ok(())
+                    }
+                    VariantPats::Positional(pats) => {
+                        if let Some(names) = &vl.field_names {
+                            return err(
+                                format!(
+                                    "`{name}` has named fields: match it with `{name} {{ {} }}`",
+                                    names.join(", ")
+                                ),
+                                span,
+                            );
+                        }
+                        if pats.len() != ftys.len() {
+                            return err(
+                                format!(
+                                    "`{name}` holds {} value{}, but this pattern has {}",
+                                    ftys.len(),
+                                    plural(ftys.len()),
+                                    pats.len()
+                                ),
+                                span,
+                            );
+                        }
+                        for (sub, ft) in pats.iter_mut().zip(ftys.iter()) {
+                            self.check_pattern(sub, ft)?;
+                        }
+                        Ok(())
+                    }
+                    VariantPats::Named { fields, rest } => {
+                        let Some(names) = vl.field_names.clone() else {
+                            return err(
+                                format!(
+                                    "`{name}` holds unnamed values: match it with `{name}({})`",
+                                    vec!["_"; vl.arity as usize].join(", ")
+                                ),
+                                span,
+                            );
+                        };
+                        for (fname, sub, index) in fields.iter_mut() {
+                            let Some(i) = names.iter().position(|n| n == fname) else {
+                                return err(
+                                    format!(
+                                        "`{name}` has no field `{fname}` (fields: {})",
+                                        names.join(", ")
+                                    ),
+                                    sub.span,
+                                );
+                            };
+                            *index = i as u32;
+                            self.check_pattern(sub, &ftys[i])?;
+                        }
+                        if !*rest {
+                            let missing: Vec<&String> = names
+                                .iter()
+                                .filter(|n| !fields.iter().any(|(f, _, _)| f == *n))
+                                .collect();
+                            if !missing.is_empty() {
+                                let m: Vec<String> =
+                                    missing.iter().map(|n| format!("`{n}`")).collect();
+                                return err(
+                                    format!(
+                                        "this pattern doesn't mention {} of `{name}` (add {}, or end with `..` to skip the rest)",
+                                        m.join(", "),
+                                        if missing.len() == 1 { "it" } else { "them" }
+                                    ),
+                                    span,
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every possible value must fit some arm, and no arm may come after
+    /// arms that already cover everything it could match.
+    fn check_exhaustive(&self, t: &Ty, arms: &[Arm], span: Span) -> CResult<()> {
+        // An arm after one that matches anything is never reached.
+        let mut all_at: Option<usize> = None;
+        for arm in arms {
+            if let Some(line) = all_at {
+                return err(
+                    format!("this arm is never reached: the arm on line {line} already matches everything"),
+                    arm.span,
+                );
+            }
+            if arm.guard.is_none() && self.irrefutable(&arm.pattern) {
+                all_at = Some(arm.span.line);
+            }
+        }
+        let resolved = self.tt.resolve(t);
+        // A variant handled twice in full is unreachable the second time.
+        if let Ty::Enum(e, _) = &resolved {
+            let info = &self.tt.enums[*e as usize];
+            let mut done = vec![None::<usize>; info.variants.len()];
+            for arm in arms.iter().filter(|a| a.guard.is_none()) {
+                for v in self.covered_variants(&arm.pattern) {
+                    if let Some(line) = done[v as usize] {
+                        return err(
+                            format!(
+                                "this arm is never reached: `{}` is already handled on line {line}",
+                                info.variants[v as usize].name
+                            ),
+                            arm.span,
+                        );
+                    }
+                    done[v as usize] = Some(arm.span.line);
+                }
+            }
+        }
+        // Any other arm that only matches values earlier arms already take.
+        // (Arms with a guard don't take anything for sure.)
+        for (i, arm) in arms.iter().enumerate() {
+            let earlier: Vec<Vec<Option<&Pattern>>> = arms[..i]
+                .iter()
+                .filter(|a| a.guard.is_none())
+                .map(|a| vec![Some(&a.pattern)])
+                .collect();
+            if !earlier.is_empty()
+                && !self.useful(
+                    earlier,
+                    vec![Some(&arm.pattern)],
+                    std::slice::from_ref(&resolved),
+                )
+            {
+                return err(
+                    "this arm is never reached: the arms before it already handle every value it matches",
+                    arm.span,
+                );
+            }
+        }
+        if all_at.is_some() {
+            return Ok(());
+        }
+        let rows: Vec<Vec<Option<&Pattern>>> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| vec![Some(&a.pattern)])
+            .collect();
+        let Some(w) = self.witness(rows, std::slice::from_ref(&resolved)) else {
+            return Ok(());
+        };
+        let guards = if arms.iter().any(|a| a.guard.is_some()) {
+            "; arms with an `if` guard don't count"
+        } else {
+            ""
+        };
+        match resolved {
+            Ty::Enum(..) | Ty::Bool => err(
+                format!(
+                    "this `match` doesn't handle `{}` (add an arm for it, or `_ => ...` at the end for everything else{guards})",
+                    w[0]
+                ),
+                span,
+            ),
+            other => err(
+                format!(
+                    "this `match` doesn't handle every {}: add `_ => ...` at the end for everything else{guards}",
+                    self.show(&other)
+                ),
+                span,
+            ),
+        }
+    }
+
+    /// A value (as text, one per column) that no row of patterns matches,
+    /// or None if the rows cover every value. `None` in a row is a wildcard.
+    /// (The usual pattern-matrix check: split on each enum variant, recurse
+    /// into its fields.)
+    fn witness(&self, rows: Vec<Vec<Option<&Pattern>>>, tys: &[Ty]) -> Option<Vec<String>> {
+        if tys.is_empty() {
+            return if rows.is_empty() {
+                Some(Vec::new())
+            } else {
+                None
+            };
+        }
+        // Spread `a | b` in the first column into separate rows.
+        let mut flat: Vec<Vec<Option<&Pattern>>> = Vec::new();
+        for row in rows {
+            match row[0].map(|p| &p.kind) {
+                Some(PatternKind::Or(alts)) => {
+                    for a in alts {
+                        let mut r = row.clone();
+                        r[0] = Some(a);
+                        flat.push(r);
+                    }
+                }
+                _ => flat.push(row),
+            }
+        }
+        let is_wild = |p: &Option<&Pattern>| {
+            matches!(
+                p.map(|p| &p.kind),
+                None | Some(PatternKind::Wildcard) | Some(PatternKind::Bind { .. })
+            )
+        };
+        let rest_tys = &tys[1..];
+        // No row looks inside this column: it doesn't matter what it holds
+        // (this also stops the split on a recursive enum like a tree).
+        if flat.iter().all(|row| is_wild(&row[0])) {
+            let rest: Vec<Vec<Option<&Pattern>>> =
+                flat.iter().map(|row| row[1..].to_vec()).collect();
+            return self.witness(rest, rest_tys).map(|w| {
+                let mut out = vec!["_".to_string()];
+                out.extend(w);
+                out
+            });
+        }
+        match self.tt.resolve(&tys[0]) {
+            Ty::Enum(e, args) => {
+                let info = &self.tt.enums[e as usize];
+                let map: Vec<(u32, Ty)> = info.params.iter().copied().zip(args).collect();
+                for (vi, variant) in info.variants.iter().enumerate() {
+                    let n = variant.fields.len();
+                    let mut spec = Vec::new();
+                    for row in &flat {
+                        let head: Option<Vec<Option<&Pattern>>> = match row[0].map(|p| &p.kind) {
+                            _ if is_wild(&row[0]) => Some(vec![None; n]),
+                            Some(PatternKind::Variant {
+                                resolved: (_, v),
+                                args,
+                                ..
+                            }) if *v as usize == vi => Some(match args {
+                                VariantPats::Unit => Vec::new(),
+                                VariantPats::Positional(ps) => ps.iter().map(Some).collect(),
+                                VariantPats::Named { fields, .. } => {
+                                    let mut cols = vec![None; n];
+                                    for (_, p, i) in fields {
+                                        cols[*i as usize] = Some(p);
+                                    }
+                                    cols
+                                }
+                            }),
+                            _ => None,
+                        };
+                        if let Some(mut h) = head {
+                            h.extend(row[1..].iter().copied());
+                            spec.push(h);
+                        }
+                    }
+                    let mut sub_tys: Vec<Ty> = variant
+                        .fields
+                        .iter()
+                        .map(|t| self.tt.subst(t, &map))
+                        .collect();
+                    sub_tys.extend(rest_tys.iter().cloned());
+                    if let Some(w) = self.witness(spec, &sub_tys) {
+                        let (inside, rest) = w.split_at(n);
+                        let shown = match (&variant.layout.field_names, n) {
+                            (_, 0) => variant.name.clone(),
+                            (Some(names), _) => {
+                                let parts: Vec<String> = names
+                                    .iter()
+                                    .zip(inside)
+                                    .filter(|(_, v)| *v != "_")
+                                    .map(|(n, v)| format!("{n}: {v}"))
+                                    .collect();
+                                if parts.is_empty() {
+                                    format!("{} {{ .. }}", variant.name)
+                                } else {
+                                    format!("{} {{ {}, .. }}", variant.name, parts.join(", "))
+                                }
+                            }
+                            (None, _) => format!("{}({})", variant.name, inside.join(", ")),
+                        };
+                        let mut out = vec![shown];
+                        out.extend(rest.iter().cloned());
+                        return Some(out);
+                    }
+                }
+                None
+            }
+            Ty::Bool => {
+                for b in [true, false] {
+                    let spec: Vec<Vec<Option<&Pattern>>> = flat
+                        .iter()
+                        .filter(|row| {
+                            is_wild(&row[0])
+                                || matches!(row[0].map(|p| &p.kind), Some(PatternKind::Bool(x)) if *x == b)
+                        })
+                        .map(|row| row[1..].to_vec())
+                        .collect();
+                    if let Some(w) = self.witness(spec, rest_tys) {
+                        let mut out = vec![b.to_string()];
+                        out.extend(w);
+                        return Some(out);
+                    }
+                }
+                None
+            }
+            _ => {
+                // Ints, strings, ...: too many values to list, so only rows
+                // that match anything here count.
+                let rest: Vec<Vec<Option<&Pattern>>> = flat
+                    .iter()
+                    .filter(|row| is_wild(&row[0]))
+                    .map(|row| row[1..].to_vec())
+                    .collect();
+                self.witness(rest, rest_tys).map(|w| {
+                    let mut out = vec!["_".to_string()];
+                    out.extend(w);
+                    out
+                })
+            }
+        }
+    }
+
+    /// Is there a value that row `q` matches but none of `rows` do? (The
+    /// usual pattern-matrix usefulness check, like `witness`.) It may answer
+    /// yes when unsure, so an arm is only reported as unreachable for sure.
+    fn useful<'p>(
+        &self,
+        rows: Vec<Vec<Option<&'p Pattern>>>,
+        q: Vec<Option<&'p Pattern>>,
+        tys: &[Ty],
+    ) -> bool {
+        if tys.is_empty() {
+            return rows.is_empty();
+        }
+        // `a | b` in q: useful if either alternative is.
+        if let Some(PatternKind::Or(alts)) = q[0].map(|p| &p.kind) {
+            return alts.iter().any(|a| {
+                let mut q = q.clone();
+                q[0] = Some(a);
+                self.useful(rows.clone(), q, tys)
+            });
+        }
+        let mut flat: Vec<Vec<Option<&Pattern>>> = Vec::new();
+        for row in rows {
+            match row[0].map(|p| &p.kind) {
+                Some(PatternKind::Or(alts)) => {
+                    for a in alts {
+                        let mut r = row.clone();
+                        r[0] = Some(a);
+                        flat.push(r);
+                    }
+                }
+                _ => flat.push(row),
+            }
+        }
+        let is_wild = |p: &Option<&Pattern>| {
+            matches!(
+                p.map(|p| &p.kind),
+                None | Some(PatternKind::Wildcard) | Some(PatternKind::Bind { .. })
+            )
+        };
+        let rest_tys = &tys[1..];
+        let drop_first = |rows: &[Vec<Option<&'p Pattern>>]| -> Vec<Vec<Option<&'p Pattern>>> {
+            rows.iter()
+                .filter(|r| is_wild(&r[0]))
+                .map(|r| r[1..].to_vec())
+                .collect()
+        };
+        // Nothing looks inside this column: skip it.
+        if is_wild(&q[0]) && flat.iter().all(|r| is_wild(&r[0])) {
+            return self.useful(drop_first(&flat), q[1..].to_vec(), rest_tys);
+        }
+        match self.tt.resolve(&tys[0]) {
+            Ty::Enum(e, args) => {
+                let info = &self.tt.enums[e as usize];
+                let map: Vec<(u32, Ty)> = info.params.iter().copied().zip(args).collect();
+                // The fields of variant `vi` in a pattern, or None if the
+                // pattern is another variant.
+                let fields = |p: &Option<&'p Pattern>, vi: usize, n: usize| {
+                    if is_wild(p) {
+                        return Some(vec![None; n]);
+                    }
+                    match p.map(|p| &p.kind) {
+                        Some(PatternKind::Variant {
+                            resolved: (_, v),
+                            args,
+                            ..
+                        }) if *v as usize == vi => Some(match args {
+                            VariantPats::Unit => Vec::new(),
+                            VariantPats::Positional(ps) => ps.iter().map(Some).collect(),
+                            VariantPats::Named { fields, .. } => {
+                                let mut cols = vec![None; n];
+                                for (_, p, i) in fields {
+                                    cols[*i as usize] = Some(p);
+                                }
+                                cols
+                            }
+                        }),
+                        _ => None,
+                    }
+                };
+                info.variants.iter().enumerate().any(|(vi, variant)| {
+                    let n = variant.fields.len();
+                    let Some(mut q2) = fields(&q[0], vi, n) else {
+                        return false;
+                    };
+                    q2.extend(q[1..].iter().copied());
+                    let spec: Vec<Vec<Option<&Pattern>>> = flat
+                        .iter()
+                        .filter_map(|r| {
+                            let mut h = fields(&r[0], vi, n)?;
+                            h.extend(r[1..].iter().copied());
+                            Some(h)
+                        })
+                        .collect();
+                    let mut sub_tys: Vec<Ty> = variant
+                        .fields
+                        .iter()
+                        .map(|t| self.tt.subst(t, &map))
+                        .collect();
+                    sub_tys.extend(rest_tys.iter().cloned());
+                    self.useful(spec, q2, &sub_tys)
+                })
+            }
+            Ty::Bool => [true, false].iter().any(|&b| {
+                let takes = |p: &Option<&Pattern>| {
+                    is_wild(p)
+                        || matches!(p.map(|p| &p.kind), Some(PatternKind::Bool(x)) if *x == b)
+                };
+                if !takes(&q[0]) {
+                    return false;
+                }
+                let spec: Vec<_> = flat
+                    .iter()
+                    .filter(|r| takes(&r[0]))
+                    .map(|r| r[1..].to_vec())
+                    .collect();
+                self.useful(spec, q[1..].to_vec(), rest_tys)
+            }),
+            _ => {
+                // Ints, strings, ...: a literal in q is taken by a row with
+                // a wildcard, the same literal, or a range around it. A
+                // wildcard or range in q always has values left over.
+                let covers = |r: &Option<&Pattern>| -> bool {
+                    if is_wild(r) {
+                        return true;
+                    }
+                    match (q[0].map(|p| &p.kind), r.map(|p| &p.kind)) {
+                        (Some(PatternKind::Int(a)), Some(PatternKind::Int(b))) => a == b,
+                        (Some(PatternKind::Int(a)), Some(PatternKind::Range(lo, hi))) => {
+                            lo <= a && a < hi
+                        }
+                        (Some(PatternKind::Range(a, b)), Some(PatternKind::Range(lo, hi))) => {
+                            lo <= a && b <= hi
+                        }
+                        (Some(PatternKind::Str(a)), Some(PatternKind::Str(b))) => a == b,
+                        _ => false,
+                    }
+                };
+                let spec: Vec<_> = if is_wild(&q[0]) {
+                    drop_first(&flat)
+                } else {
+                    flat.iter()
+                        .filter(|r| covers(&r[0]))
+                        .map(|r| r[1..].to_vec())
+                        .collect()
+                };
+                self.useful(spec, q[1..].to_vec(), rest_tys)
+            }
+        }
+    }
+
+    /// Does this pattern match every value of its type?
+    fn irrefutable(&self, p: &Pattern) -> bool {
+        match &p.kind {
+            PatternKind::Wildcard | PatternKind::Bind { .. } => true,
+            PatternKind::Or(alts) => alts.iter().any(|a| self.irrefutable(a)),
+            PatternKind::Variant {
+                resolved: (e, _),
+                args,
+                ..
+            } => {
+                self.tt.enums[*e as usize].variants.len() == 1 && self.subpatterns_irrefutable(args)
+            }
+            _ => false,
+        }
+    }
+
+    fn subpatterns_irrefutable(&self, args: &VariantPats) -> bool {
+        match args {
+            VariantPats::Unit => true,
+            VariantPats::Positional(ps) => ps.iter().all(|p| self.irrefutable(p)),
+            VariantPats::Named { fields, .. } => fields.iter().all(|(_, p, _)| self.irrefutable(p)),
+        }
+    }
+
+    /// The variants a pattern handles completely (e.g. `Some(_)`, not `Some(3)`).
+    fn covered_variants(&self, p: &Pattern) -> Vec<u32> {
+        match &p.kind {
+            PatternKind::Variant {
+                resolved: (_, v),
+                args,
+                ..
+            } if self.subpatterns_irrefutable(args) => vec![*v],
+            PatternKind::Or(alts) => alts.iter().flat_map(|a| self.covered_variants(a)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `expr?`: the value inside `Some`/`Ok`, or return the `None`/`Err`.
+    fn check_try(&mut self, inner: &mut Expr, span: Span) -> CResult<Ty> {
+        let t = self.check_expr(inner, None)?;
+        if self.ctx().kind == CtxKind::Top {
+            return err(
+                "`?` only works inside a function (it returns early from it)",
+                span,
+            );
+        }
+        let ret = self.ctx().ret.clone();
+        let (opt, res) = (self.option_id(), self.result_id());
+        let what = |this: &Self| {
+            let name = this.ctxs.last().and_then(|c| c.name.clone());
+            name.map_or("this lambda".to_string(), |n| format!("`{n}`"))
+        };
+        match self.tt.resolve(&t) {
+            Ty::Enum(e, args) if e == opt => {
+                let want = Ty::Enum(opt, vec![self.tt.fresh()]);
+                if self.tt.unify(&ret, &want).is_err() {
+                    return err(
+                        format!(
+                            "`?` on an Option returns `None` early, so {} must return an Option (it returns {})",
+                            what(self),
+                            self.an(&ret)
+                        ),
+                        span,
+                    );
+                }
+                Ok(args[0].clone())
+            }
+            Ty::Enum(e, args) if e == res => {
+                let want = Ty::Enum(res, vec![self.tt.fresh(), args[1].clone()]);
+                if self.tt.unify(&ret, &want).is_err() {
+                    return err(
+                        format!(
+                            "`?` on {} returns the `Err` early, so {} must return a Result with the same error type (it returns {})",
+                            self.an(&t),
+                            what(self),
+                            self.an(&ret)
+                        ),
+                        span,
+                    );
+                }
+                Ok(args[0].clone())
+            }
+            Ty::Var(_) => err(
+                "`?` needs a Result or an Option, and the type here isn't known yet (add a type annotation)",
+                span,
+            ),
+            other => err(
+                format!("`?` needs a Result or an Option, found {}", self.an(&other)),
+                span,
+            ),
+        }
+    }
+
+    /// Before checking the arguments of a call, variant or struct literal,
+    /// use the type the context expects to fill in its type arguments, so
+    /// `Some(3)` where an `Option[float]` is expected checks `3` against
+    /// float (and converts it) instead of fixing `Option[int]`. A mismatch is
+    /// ignored here: the caller reports it with the usual message.
+    ///
+    /// A result that is just a type variable (`-> T`) is left alone: there
+    /// the arguments decide `T` and the result is converted afterwards, so
+    /// `let y: float = first(ints)` still works.
+    fn expect_result(&mut self, t: &Ty, expected: Option<&Ty>) {
+        if let Some(x) = expected {
+            if !matches!(self.tt.resolve(t), Ty::Var(_)) && self.tt.has_vars(t) {
+                let _ = self.tt.unify(t, x);
+            }
+        }
+    }
+
+    /// `Circle(1.0)`: build an enum value.
+    fn variant_call(
+        &mut self,
+        e: u32,
+        v: u32,
+        name: &str,
+        args: &mut [Expr],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Ty> {
+        let (t, fields) = self.variant_types(e, v);
+        let vl = self.tt.enums[e as usize].variants[v as usize]
+            .layout
+            .clone();
+        if let Some(names) = &vl.field_names {
+            return err(
+                format!(
+                    "`{name}` has named fields: build one with `{name} {{ {} }}`",
+                    names
+                        .iter()
+                        .map(|n| format!("{n}: ..."))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                span,
+            );
+        }
+        if fields.is_empty() {
+            return err(
+                format!("`{name}` holds no data: write just `{name}`, without `()`"),
+                span,
+            );
+        }
+        let ft = Ty::Fn(fields, Box::new(t));
+        self.call_type_in(&ft, args, expected, span, &format!("`{name}`"), false)
     }
 
     /// `pod`: the call is `pod[...] f(args)`, where an argument can also be a
@@ -1596,6 +2949,7 @@ impl Checker {
         &mut self,
         t: &Ty,
         args: &mut [Expr],
+        expected: Option<&Ty>,
         span: Span,
         what: &str,
         pod: bool,
@@ -1614,6 +2968,9 @@ impl Checker {
             other => return err(format!("{} is not callable", self.an(&other)), span),
         };
         let Ty::Fn(ps, r) = ft else { unreachable!() };
+        if !pod {
+            self.expect_result(&r, expected);
+        }
         if ps.len() != args.len() {
             return err(
                 format!(
@@ -1682,6 +3039,8 @@ impl Checker {
                 " (did you forget `await`?)"
             } else if ra == Ty::Str || rb == Ty::Str {
                 " (use str(x) to turn a value into a string)"
+            } else if matches!(ra, Ty::Param(_)) || matches!(rb, Ty::Param(_)) {
+                " (a type parameter can be any type, so only things every type supports work on it: passing it around, `==`, putting it in arrays)"
             } else {
                 ""
             };
@@ -2049,6 +3408,36 @@ impl Checker {
             }
             other => err(format!("unknown function `{other}`"), span),
         }
+    }
+}
+
+/// Does a pattern (or a part of it) bind a name?
+fn binds_names(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Bind { .. } => true,
+        PatternKind::Or(alts) => alts.iter().any(binds_names),
+        PatternKind::Variant { args, .. } => match args {
+            VariantPats::Unit => false,
+            VariantPats::Positional(ps) => ps.iter().any(binds_names),
+            VariantPats::Named { fields, .. } => fields.iter().any(|(_, p, _)| binds_names(p)),
+        },
+        _ => false,
+    }
+}
+
+/// The names a pattern binds, in order, with where each is bound.
+fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
+    match &p.kind {
+        PatternKind::Bind { name, .. } => out.push((name, p.span)),
+        PatternKind::Or(alts) => alts.iter().for_each(|a| bound_names(a, out)),
+        PatternKind::Variant { args, .. } => match args {
+            VariantPats::Unit => {}
+            VariantPats::Positional(ps) => ps.iter().for_each(|p| bound_names(p, out)),
+            VariantPats::Named { fields, .. } => {
+                fields.iter().for_each(|(_, p, _)| bound_names(p, out))
+            }
+        },
+        _ => {}
     }
 }
 

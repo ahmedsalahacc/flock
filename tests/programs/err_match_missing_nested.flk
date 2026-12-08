@@ -1,0 +1,8 @@
+// Nested patterns: `Some(Circle(r))` doesn't cover a `Some` holding a `Rect`.
+enum Shape { Circle(float), Rect { width: float, length: float } }
+fn radius(o: Option[Shape]) -> float {
+  return match o {
+    Some(Circle(r)) => r,
+    None => 0.0,
+  }
+}

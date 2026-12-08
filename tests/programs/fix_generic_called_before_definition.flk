@@ -1,0 +1,9 @@
+// Review of PR #13: a generic function used before its definition gets a
+// fresh type at each use, like one defined first.
+fn main() {
+  show(id(3) + 1, id("x"), [id(1.5), id(2.5)])
+  show(wrap(4), wrap("w"))
+}
+
+fn id[T](x: T) -> T { return x }
+fn wrap[T](x: T) -> Option[T] { return Some(id(x)) }

@@ -1,0 +1,5 @@
+error[check]: `?` only works inside a function (it returns early from it)
+ --> tests/programs/err_try_at_top.flk:2:16
+  |
+2 | let x = Some(1)?
+  |                ^

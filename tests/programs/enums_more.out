@@ -1,0 +1,6 @@
+6 Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+Green Yellow Light true false
+[Circle(1.0), Rect { width: 2.0, length: 3.0 }, Empty]
+[1.0, 1.0, 0.0] 0.0
+12.0 6.0
+Red

@@ -1,0 +1,5 @@
+error[check]: this `match` doesn't handle `Some(Rect { .. })` (add an arm for it, or `_ => ...` at the end for everything else)
+ --> tests/programs/err_match_missing_nested.flk:4:10
+  |
+4 |   return match o {
+  |          ^^^^^

@@ -1,0 +1,9 @@
+// Review of PR #13: a generic function's return type isn't inferred. It
+// used to be one type shared by every use, so `[id(3), id("x")]` passed the
+// checker and built a mixed array. Now it must be written.
+fn main() {
+  let xs = [id(3), id("x")]
+  show(xs)
+}
+
+fn id[T](x: T) { return x }

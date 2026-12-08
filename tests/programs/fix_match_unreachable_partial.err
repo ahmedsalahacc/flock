@@ -1,0 +1,5 @@
+error[check]: this arm is never reached: the arms before it already handle every value it matches
+ --> tests/programs/fix_match_unreachable_partial.flk:4:30
+  |
+4 | show(match o { Some(_) => 1, Some(2) => 2, None => 3 })
+  |                              ^^^^

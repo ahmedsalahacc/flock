@@ -1,0 +1,9 @@
+// Every arm of a match gives the same type.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn f(s: Shape) -> int {
+  return match s {
+    Circle(_) => 1,
+    Empty => "none",
+    _ => 4,
+  }
+}

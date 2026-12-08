@@ -1,0 +1,5 @@
+error[check]: `?` on a Result[int, str] returns the `Err` early, so `half` must return a Result with the same error type (it returns an int)
+ --> tests/programs/err_try_wrong_return.flk:3:19
+  |
+3 |   let n = parse(s)?
+  |                   ^

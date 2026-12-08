@@ -1,0 +1,5 @@
+// A named-field pattern must mention every field, or end with `..`.
+enum Shape { Circle(float), Rect { width: float, length: float }, Empty }
+fn f(s: Shape) -> float {
+  return match s { Rect { width } => width, _ => 0.0 }
+}
