@@ -1,0 +1,3 @@
+// Review of PR #12: indexing a range whose length doesn't fit in an int.
+let r = -9_000_000_000_000_000_000..9_000_000_000_000_000_000
+show(r[0])

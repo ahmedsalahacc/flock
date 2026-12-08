@@ -4,8 +4,10 @@
 //! a fast path that turns quadratic again, not small slowdowns.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 fn limit(source: &str) -> Duration {
@@ -16,6 +18,56 @@ fn limit(source: &str) -> Duration {
         .and_then(|s| s.trim().parse::<u64>().ok())
         .expect("the first line must be `// limit: <seconds>s`");
     Duration::from_secs(secs)
+}
+
+/// What one program did: its exit status (None if it was killed for
+/// running past `max`), stdout, stderr and how long it ran.
+struct Run {
+    status: Option<ExitStatus>,
+    stdout: String,
+    stderr: String,
+    took: Duration,
+}
+
+/// Runs `flock run path`, killing it once it runs longer than `max`, so a
+/// program that hangs fails the test instead of hanging `cargo test`.
+fn run(path: &Path, max: Duration) -> Run {
+    let start = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .arg("run")
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Drain both pipes while waiting, so a full pipe can't block the child.
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).replace("\r\n", "\n")
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > max {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let took = start.elapsed();
+    Run {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+        took,
+    }
 }
 
 #[test]
@@ -33,25 +85,32 @@ fn speed_gate() {
         let source = fs::read_to_string(&path).unwrap();
         let max = limit(&source);
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
-        let start = Instant::now();
-        let out = Command::new(env!("CARGO_BIN_EXE_flock"))
-            .arg("run")
-            .arg(&path)
-            .output()
-            .unwrap();
-        let took = start.elapsed();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-        if !out.status.success() || stdout != expected.replace("\r\n", "\n") {
-            failures.push(format!(
-                "{name}: wrong output\n{stdout}{}",
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        } else if took > max {
-            failures.push(format!("{name}: took {took:.1?}, the limit is {max:?}"));
-        } else {
-            eprintln!("{name}: {took:.2?} (limit {max:?})");
+        let r = run(&path, max);
+        match r.status {
+            None => failures.push(format!(
+                "{name}: still running after the {max:?} limit, so it was stopped\n{}{}",
+                r.stdout, r.stderr
+            )),
+            Some(status) if !status.success() || r.stdout != expected.replace("\r\n", "\n") => {
+                failures.push(format!("{name}: wrong output\n{}{}", r.stdout, r.stderr))
+            }
+            Some(_) if r.took > max => {
+                failures.push(format!("{name}: took {:.1?}, the limit is {max:?}", r.took))
+            }
+            Some(_) => eprintln!("{name}: {:.2?} (limit {max:?})", r.took),
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// Review of PR #12: a program that never finishes must be stopped at its
+// limit, not hang `cargo test`.
+#[test]
+fn a_hanging_program_is_stopped_at_the_limit() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hangs.flk");
+    fs::write(&path, "var i = 0\nwhile true { i = i + 1 }\n").unwrap();
+    let r = run(&path, Duration::from_millis(500));
+    assert!(r.status.is_none(), "the program should have been stopped");
+    assert!(r.took < Duration::from_secs(10), "took {:?}", r.took);
 }

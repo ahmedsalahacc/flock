@@ -1,0 +1,18 @@
+// Review of PR #12: `xs = push(xs, item)` reads `xs` before the item, like
+// any call. If the item assigns to `xs`, the push still goes onto the array
+// `xs` held before, so this gives [1, 3], the same as `let r = push(...)`.
+fn main() {
+  var xs = [1]
+  xs = push(xs, if true {
+    xs = push(xs, 2)
+    3
+  } else { 4 })
+  show(xs)
+
+  var ys = [1]
+  let r = push(ys, if true {
+    ys = push(ys, 2)
+    3
+  } else { 4 })
+  show(r, ys)
+}

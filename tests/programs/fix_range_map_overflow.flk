@@ -1,0 +1,4 @@
+// Review of PR #12: turning a range wider than an int can count into an
+// array is an error, not an overflow (or, in a release build, a huge loop).
+let xs = map(-9_000_000_000_000_000_000..9_000_000_000_000_000_000, (x) => x)
+show(len(xs))
