@@ -215,6 +215,7 @@ Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for 
 - **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
 - **String interpolation** `"score: {score}"` and `1e9` float notation.
+- **Deep recursive values** (follow-up from the PR #13 review): freeing a long `enum List { Nil, Cons(int, List) }` chain is done in a loop, but `==` and `str`/`show` on chains of millions of links still recurse and can overflow the native stack. Make them loop, or stop with a Flock error.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
 

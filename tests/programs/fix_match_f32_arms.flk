@@ -1,0 +1,12 @@
+// Re-review of PR #13: as with `if`, a number literal arm next to an f32
+// arm becomes an f32.
+fn main() {
+  let x = f32(2.5)
+  let b = true
+  let m = match b { true => 1.5, false => x }
+  show(m, type_of(m))
+  let n = match b { true => x, false => { 2 } }
+  show(n, type_of(n))
+  let k: f32 = match b { true => 1, false => 2.5 }
+  show(k, type_of(k))
+}

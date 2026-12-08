@@ -2127,9 +2127,36 @@ impl Checker {
         if discard.is_some() || types.is_empty() {
             return Ok(Ty::Unit);
         }
+        let is = |this: &Self, t: &Ty, want: Ty| this.tt.resolve(t) == want;
+        // As with `if`: next to an f32 arm (or where an f32 is expected),
+        // number literals become f32s.
+        let f32_arm = types.iter().position(|t| is(self, t, Ty::F32));
+        if f32_arm.is_some() || expected.is_some_and(|t| is(self, t, Ty::F32)) {
+            let literal = |body: &mut Expr| -> bool {
+                match &mut body.kind {
+                    ExprKind::Block(b) => block_tail(b).is_some_and(|e| is_number_literal(e)),
+                    _ => is_number_literal(body),
+                }
+            };
+            let all = arms
+                .iter_mut()
+                .zip(types.iter())
+                .all(|(a, t)| self.tt.resolve(t) == Ty::F32 || literal(&mut a.body));
+            if all {
+                for (arm, t) in arms.iter_mut().zip(types.iter()) {
+                    if self.tt.resolve(t) != Ty::F32 {
+                        let tail = match &mut arm.body.kind {
+                            ExprKind::Block(b) => block_tail(b),
+                            _ => Some(&mut arm.body),
+                        };
+                        wrap(tail.expect("a literal"), ExprKind::ToF32);
+                    }
+                }
+                return Ok(Ty::F32);
+            }
+        }
         // All arms give the same type, except that int arms next to a float
         // arm (or where a float is expected) become floats, as with `if`.
-        let is = |this: &Self, t: &Ty, want: Ty| this.tt.resolve(t) == want;
         let numeric = types
             .iter()
             .all(|t| matches!(self.tt.resolve(t), Ty::Int | Ty::Float | Ty::Var(_)));
@@ -2867,9 +2894,13 @@ impl Checker {
     /// `Some(3)` where an `Option[float]` is expected checks `3` against
     /// float (and converts it) instead of fixing `Option[int]`. A mismatch is
     /// ignored here: the caller reports it with the usual message.
+    ///
+    /// A result that is just a type variable (`-> T`) is left alone: there
+    /// the arguments decide `T` and the result is converted afterwards, so
+    /// `let y: float = first(ints)` still works.
     fn expect_result(&mut self, t: &Ty, expected: Option<&Ty>) {
         if let Some(x) = expected {
-            if self.tt.has_vars(t) {
+            if !matches!(self.tt.resolve(t), Ty::Var(_)) && self.tt.has_vars(t) {
                 let _ = self.tt.unify(t, x);
             }
         }
