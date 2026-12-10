@@ -1,0 +1,5 @@
+error[check]: this arm is never reached: `Green` is already handled on line 4
+ --> tests/programs/err_or_arm_adds_nothing.flk:4:38
+  |
+4 | show(match l { Red => 1, Green => 2, Green | Red => 3, Blue => 4 })
+  |                                      ^^^^^

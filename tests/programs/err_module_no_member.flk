@@ -1,0 +1,3 @@
+// A name the module does not have.
+import std.math
+show(math.nope)

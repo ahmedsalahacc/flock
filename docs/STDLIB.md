@@ -1,0 +1,280 @@
+# Flock standard library
+
+Import a module to use it, then put its name in front of what you use (see [Modules](LANGUAGE.md#modules-import-and-pub)):
+
+```
+import std.string
+import std.list
+
+let words = string.split("the cat sat", " ")
+show(list.sort(words))                     // ["cat", "sat", "the"]
+show(string.join(list.reverse(words), "-"))  // sat-cat-the
+```
+
+`import std.list.{sort, sum}` lets you write `sort(...)` and `sum(...)` alone.
+
+Most functions here are **pure**: they only compute a new value from their arguments, so they work the same in every kind of pod. The ones that reach the outside world (`std.io`, `std.fs`, `time.sleep`) or read something that changes between runs (`time.now`, `env.args`, `random_seed`) have an **effect**; see [Effects](#effects). Things that can fail return an `Option` or a `Result` instead of stopping the program.
+
+Built in, with no import: everything in the [Built-in functions](LANGUAGE.md#built-in-functions) table, the map and set functions (`get`, `insert`, `remove`, `contains`, `keys`, `values`, `union`, `intersect`, `difference`, see [Maps and sets](LANGUAGE.md#maps-and-sets)), `Option`, `Result`, and:
+
+| Function | What it does |
+|---|---|
+| `assert(cond)` | stops the program with "assertion failed" if `cond` is false |
+| `assert_eq(a, b)` | stops the program if `a != b`, showing both values |
+
+---
+
+## `std.string`
+
+Positions count characters (not bytes), from 0, as indexing does.
+
+| Function | Result |
+|---|---|
+| `split(s, sep)` | `[str]`: the parts between each `sep` (`split("a,,b", ",")` is `["a", "", "b"]`; an empty `sep` gives the characters) |
+| `join(parts, sep)` | `str`: the parts with `sep` between them |
+| `trim(s)` | `s` without spaces, tabs and line breaks at either end |
+| `replace(s, old, new)` | every `old` replaced by `new` |
+| `starts_with(s, prefix)`, `ends_with(s, suffix)`, `contains(s, part)` | `bool` |
+| `find(s, part)` | `Option[int]`: where `part` first appears |
+| `slice(s, start, end)` | the characters from `start` up to (not including) `end`; positions past either end are clamped |
+| `upper(s)`, `lower(s)` | |
+| `repeat(s, n)` | `s` `n` times |
+| `chars(s)` | `[str]`: each character |
+| `lines(s)` | `[str]`: the lines, without `\n` or `\r\n` |
+| `parse_int(s)`, `parse_float(s)` | `Result[int, str]`, `Result[float, str]`: `Err` with a message if `s` isn't a number (spaces around it are fine) |
+| `char_code(c)`, `from_char_code(n)` | a character's Unicode number, and back |
+| `is_digit(c)`, `is_space(c)`, `is_empty(s)` | `bool` |
+
+## `std.list`
+
+Every function returns a new array; the original is unchanged.
+
+| Function | Result |
+|---|---|
+| `sort(xs)` | sorted, smallest first (numbers or strings) |
+| `sort_by(xs, key)` | sorted by `key(x)` (a number or string); equal keys keep their order |
+| `reverse(xs)` | |
+| `slice(xs, start, end)`, `take(xs, n)`, `drop(xs, n)` | a part of `xs` (out-of-range positions are clamped) |
+| `concat(xs, ys)` | `xs` then `ys` (`xs + ys` does the same) |
+| `zip(xs, ys)` | `[(A, B)]`: pairs, as long as the shorter array |
+| `enumerate(xs)` | `[(int, A)]`: each element with its position |
+| `any(xs, f)`, `all(xs, f)` | `bool`; they stop at the first answer |
+| `find(xs, f)`, `index_of(xs, f)` | `Option`: the first element where `f(x)` is true, or its position |
+| `count(xs, f)` | how many elements `f(x)` is true for |
+| `first(xs)`, `last(xs)` | `Option` |
+| `sum(xs)`, `product(xs)` | of an array of numbers (`0` / `1` when empty) |
+| `unique(xs)` | the first of each value, in order |
+| `flatten(xss)` | `[[A]]` → `[A]` |
+| `chunks(xs, n)` | `[[A]]`: pieces of `n` elements (the last can be shorter) |
+| `set_at(xs, i, x)` | a copy with element `i` replaced |
+| `repeat(x, n)` | `[x, x, ...]`, `n` times |
+| `is_empty(xs)` | `bool` |
+
+Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place).
+
+## `std.map`
+
+| Function | Result |
+|---|---|
+| `entries(m)` | `[(K, V)]`, in key order |
+| `from_entries(pairs)` | a map from `(key, value)` pairs (a later pair wins) |
+| `merge(a, b)` | all keys of both; where both have a key, `b`'s value wins |
+| `get_or(m, k, default)` | `m[k]`, or `default` if `k` isn't there |
+
+## `std.math`
+
+| Name | |
+|---|---|
+| `pi`, `tau`, `e`, `inf` | constants (floats) |
+| `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)` | floats (use `int(...)` for an int) |
+| `log(x)`, `log2(x)`, `log10(x)` | runtime error for `x <= 0` |
+| `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `hypot(x, y)` | radians |
+| `radians(deg)`, `degrees(rad)` | |
+| `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats) |
+| `sign(x)` | `-1`, `0` or `1`, of the same type |
+| `lerp(a, b, t)` | `a + (b - a) * t` |
+| `div(a, b)`, `mod(a, b)` | integer division and remainder rounding down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
+
+## `std.vec`
+
+`Vec2 { x, y }` and `Vec3 { x, y, z }`, with floats.
+
+| Vec2 | Vec3 | |
+|---|---|---|
+| `vec2(x, y)` | `vec3(x, y, z)` | make one |
+| `add`, `sub` | `add3`, `sub3` | |
+| `scale(v, k)` | `scale3(v, k)` | |
+| `dot` | `dot3` | |
+| `length`, `distance`, `normalize` | `length3`, `distance3`, `normalize3` | `normalize` keeps the zero vector as it is |
+| `rotate(v, angle)` | `cross(a, b)` | radians, counterclockwise |
+
+## `std.random`
+
+Random numbers come from a **generator value**. Each call returns a number *and the next generator*, so the same seed always gives the same numbers, on every run and in every pod:
+
+```
+import std.random
+
+var rng = random.new(42)
+for i in 0..3 {
+  let (die, next) = random.next_int(rng, 1, 6)
+  rng = next
+  show(die)
+}
+```
+
+| Function | Result |
+|---|---|
+| `new(seed)` | an `Rng` |
+| `next_int(rng, lo, hi)` | `(int, Rng)`: from `lo` to `hi`, both included |
+| `next_float(rng)` | `(float, Rng)`: from `0.0` up to (not including) `1.0` |
+| `next(rng)` | `(int, Rng)`: from `0` up to 2^63 - 1 |
+| `shuffle(rng, xs)` | `([A], Rng)` |
+| `choice(rng, xs)` | `(A, Rng)` (`xs` must not be empty) |
+| `random_seed()` | a seed from the operating system, different on every run |
+
+## `std.json`
+
+```
+import std.json
+
+match json.parse("{{\"name\": \"Ada\", \"tags\": [1, 2]}}") {
+  Ok(v) => show(json.field(v, "name"), json.stringify(v)),
+  Err(e) => show("bad JSON: {e}"),
+}
+```
+
+(`{{` and `}}` are braces inside a Flock string; see [String interpolation](LANGUAGE.md#string-interpolation).)
+
+A JSON value is a `json.Json`:
+
+```
+enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj({str: Json}) }
+```
+
+| Function | Result |
+|---|---|
+| `parse(text)` | `Result[Json, str]`: the error says what's wrong and where |
+| `stringify(j)` | compact JSON text (object keys in sorted order) |
+| `field(j, key)` | `Option[Json]`: an object's value for `key` |
+
+Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)`.
+
+## `std.io`
+
+| Function | |
+|---|---|
+| `print(text)` | prints without a newline (`show` adds one) |
+| `eprint(text)` | prints a line to standard error |
+| `read_line()` | `Option[str]`: the next line of input without its line ending, or `None` at the end of the input |
+
+## `std.fs`
+
+Paths are relative to the folder `flock` runs in. Errors are messages like `"notes.txt: there is no such file or folder"`.
+
+| Function | Result |
+|---|---|
+| `read_file(path)` | `Result[str, str]` |
+| `read_lines(path)` | `Result[[str], str]`: the lines without their endings |
+| `write_file(path, text)` | `Result[(), str]`: creates the file or replaces what it had |
+| `append_file(path, text)` | `Result[(), str]`: adds to the end (creating the file if needed) |
+| `exists(path)` | `bool` |
+| `list_dir(path)` | `Result[[str], str]`: the names in a folder, sorted |
+| `remove(path)` | `Result[(), str]`: deletes a file or an empty folder |
+
+```
+import std.fs
+
+match fs.read_lines("todo.txt") {
+  Ok(lines) => show("{len(lines)} things to do"),
+  Err(e) => show("no list: {e}"),
+}
+```
+
+## `std.env`
+
+| Function | |
+|---|---|
+| `args()` | `[str]`: the words after the file name, `flock run main.flk a b` gives `["a", "b"]` (empty inside an isolated pod) |
+| `env(name)` | `Option[str]`: an environment variable |
+
+## `std.time`
+
+| Function | |
+|---|---|
+| `now()` | seconds since 1970-01-01 UTC, as a float |
+| `clock()` | seconds since the program started (same as the built-in `clock()`) |
+| `sleep(seconds)` | waits |
+
+## `std.pods`
+
+(`pod` is a keyword, so this module is `pods`.)
+
+| Function | |
+|---|---|
+| `await_all(fs)` | `[T]`: waits for every future, values in the same order |
+| `await_any(fs)` | `(int, T)`: waits for the first future to finish; its position and value |
+| `await_timeout(f, seconds)` | `Option[T]`: the value, or `None` if the pod isn't done in time (it keeps running; await it again later) |
+| `pmap(xs, f)` | like `map`, with the work split into one `pod[thread]` per core; results in order |
+| `cores()` | how many threads the computer runs at once |
+
+```
+import std.pods
+
+fn slow_square(x: int) -> int { return x * x }
+show(pods.pmap([1, 2, 3, 4], slow_square))       // [1, 4, 9, 16]
+```
+
+---
+
+## Effects
+
+Every function has an **effect**, worked out by the checker from what it calls:
+
+| Effect | Means | Built-ins with it |
+|---|---|---|
+| pure | only computes: the same arguments always give the same result | everything not listed below |
+| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `thread_id`, `pod_id` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep` |
+
+A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
+
+```
+error[check]: `fs.read_file` is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
+```
+
+You don't write effects anywhere: they are inferred.
+
+---
+
+## Testing: `flock test`
+
+`flock test <file or folder>` runs every function whose name starts with `test_` (and takes no parameters) in each `.flk` file, and reports each one:
+
+```
+tests/std/list_test.flk
+  ok    test_sort
+  FAIL  test_sum (line 12)
+        error[runtime]: assertion failed: 6 is not equal to 7
+        ...
+13 passed, 1 failed
+```
+
+A test fails when it stops with an error, usually a failed `assert` or `assert_eq`. The file's top-level code runs first; `main` is not called. The exit code is non-zero when anything fails. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
+
+---
+
+## Generic bounds
+
+Some library functions only make sense for numbers, or for things that can be sorted. Their type parameters say so:
+
+```
+pub extern fn sum[T: num](xs: [T]) -> T        // T must be a number
+pub extern fn sort[T: ord](xs: [T]) -> [T]     // T must be a number or a string
+```
+
+Calling them with something else is a check error (`list.sum(["a"])`: "expected a number, found str"). Your own generic functions can declare bounds too, which callers must respect. Inside the function, `T` is still any type, so `+` on two `T`s isn't allowed.
+
+## How the library is built
+
+The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec`, `pods.pmap` and most of `random`, is plain Flock.

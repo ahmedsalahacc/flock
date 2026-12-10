@@ -1,0 +1,39 @@
+// Reading a JSON config file, with every failure handled as a value:
+//   flock run examples/phase7/config.flk examples/phase7/config.json
+//   flock run examples/phase7/config.flk examples/phase7/broken.json
+import std.env
+import std.fs
+import std.json
+
+struct Config { name: str, players: int, levels: [str] }
+
+fn text_of(j: Option[json.Json], what: str) -> Result[str, str] {
+  return match j {
+    Some(json.Str(s)) => Ok(s),
+    _ => Err("`{what}` must be a string"),
+  }
+}
+
+fn load(path: str) -> Result[Config, str] {
+  let text = fs.read_file(path)?
+  let doc = json.parse(text)?
+  let name = text_of(json.field(doc, "name"), "name")?
+  let players = match json.field(doc, "players") {
+    Some(json.Num(n)) => int(n),
+    _ => { return Err("`players` must be a number") },
+  }
+  let levels = match json.field(doc, "levels") {
+    Some(json.Arr(items)) => map(items, (l) => match l { json.Str(s) => s, _ => "?" }),
+    _ => [],
+  }
+  return Ok(Config { name: name, players: players, levels: levels })
+}
+
+fn main() {
+  let args = env.args()
+  let path = if len(args) > 0 { args[0] } else { "examples/phase7/config.json" }
+  match load(path) {
+    Ok(c) => show("{c.name}: {c.players} players, levels {c.levels}"),
+    Err(e) => show("bad config ({path}): {e}"),
+  }
+}

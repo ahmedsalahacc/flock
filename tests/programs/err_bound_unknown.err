@@ -1,0 +1,5 @@
+error[syntax]: unknown bound `eq`: a type parameter can be `T: num` (a number) or `T: ord` (a number or string)
+ --> tests/programs/err_bound_unknown.flk:2:9
+  |
+2 | fn f[T: eq](x: T) -> T { return x }
+  |         ^^

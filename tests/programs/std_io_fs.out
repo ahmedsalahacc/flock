@@ -1,0 +1,9 @@
+no newline, then one
+[] None
+Ok(()) Ok(()) Ok(["a", "b", "c"]) true
+Ok(()) false Err("target_std_io_fs_test.txt: there is no such file or folder")
+true true
+[1, 0]
+(1, 0)
+None Some(0)
+[1, 4, 9, 16, 25] true

@@ -1,0 +1,6 @@
+error[check]: `log` (which calls `show`) is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
+ --> tests/programs/err_gpu_effect_nested.flk:7:55
+  |
+7 | fn kernel(xs: [f32]) -> [f32] { return map(xs, (x) => log(x) * 2.0) }
+  |                                                       ^^^
+  = note: `kernel` runs on the GPU because of `pod[gpu]` at line 9

@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::value::{Closure, EnumValue, FStr, FutureCell, StructValue, Value};
+use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
 
 /// Native stack reserved for each pod thread: the same as the main
 /// interpreter thread, so the same recursion depth works inline and in a pod.
@@ -195,6 +195,12 @@ impl Runtime {
     }
 
     /// Write one line of program output.
+    /// `io.print`: program output without a newline.
+    fn write_text(&self, text: &str) -> std::io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        write!(out, "{text}")
+    }
+
     fn show_line(&self, line: &str) -> std::io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(out, "{line}")
@@ -358,6 +364,8 @@ impl Drop for CompleteOnDrop {
 /// Maximum nested function calls before reporting a stack overflow.
 pub const MAX_DEPTH: usize = 10_000;
 
+pub mod stdlib;
+
 /// Non-error ways to leave a block.
 enum Ctrl {
     // Boxed so `Result<Value, Ctrl>` stays small on the hot path.
@@ -423,6 +431,51 @@ impl Interpreter {
         self.variants[&(e, v)].clone()
     }
 
+    /// The prelude's `Option`: `Some` is variant 0, `None` variant 1.
+    fn option_variant(&self, index: u32) -> Arc<VariantLayout> {
+        self.variants
+            .values()
+            .find(|l| l.enum_name == "Option" && l.index == index)
+            .expect("the prelude declares Option")
+            .clone()
+    }
+
+    fn some(&self, v: Value) -> Value {
+        Value::Enum(Arc::new(EnumValue {
+            layout: self.option_variant(0),
+            fields: vec![v],
+        }))
+    }
+
+    fn none(&self) -> Value {
+        Value::Enum(Arc::new(EnumValue {
+            layout: self.option_variant(1),
+            fields: Vec::new(),
+        }))
+    }
+
+    /// The prelude's `Result`: `Ok(v)` is variant 0, `Err(e)` variant 1.
+    fn result_value(&self, index: u32, v: Value) -> Value {
+        let layout = self
+            .variants
+            .values()
+            .find(|l| l.enum_name == "Result" && l.index == index)
+            .expect("the prelude declares Result")
+            .clone();
+        Value::Enum(Arc::new(EnumValue {
+            layout,
+            fields: vec![v],
+        }))
+    }
+
+    fn ok(&self, v: Value) -> Value {
+        self.result_value(0, v)
+    }
+
+    fn err(&self, e: Value) -> Value {
+        self.result_value(1, e)
+    }
+
     /// Set the functions compiled for `pod[gpu]` (from the checker).
     pub fn set_gpu_fns(&mut self, fns: HashMap<u32, Arc<crate::gpu::GpuFn>>) {
         self.gpu_fns = Arc::new(fns);
@@ -465,6 +518,14 @@ impl Interpreter {
             last = None;
         }
         Ok(last)
+    }
+
+    /// `flock test`: call the function in global `slot` with no arguments.
+    pub fn call_global(&mut self, slot: u32, span: Span) -> Result<(), FlockError> {
+        let f = self.globals[slot as usize].clone();
+        self.call_value(f, vec![], span)
+            .map(|_| ())
+            .map_err(|c| self.top_level(c))
     }
 
     /// Size the globals and frames for checked `programs` and create their
@@ -540,6 +601,11 @@ impl Interpreter {
                 }
                 Ok(Value::Unit)
             }
+            StmtKind::LetTuple { pattern, value, .. } => {
+                let v = self.eval(value)?;
+                self.unpack(pattern, v);
+                Ok(Value::Unit)
+            }
             StmtKind::Assign { target, value } => {
                 if let Some((slot, item)) = push_in_place(target, value) {
                     return self.push_into(slot, item);
@@ -548,7 +614,11 @@ impl Interpreter {
                 self.assign(target, v)?;
                 Ok(Value::Unit)
             }
-            StmtKind::Fn(_) | StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(Value::Unit),
+            StmtKind::Fn(_)
+            | StmtKind::Struct(_)
+            | StmtKind::Enum(_)
+            | StmtKind::Import(_)
+            | StmtKind::Module { .. } => Ok(Value::Unit),
             StmtKind::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e)?,
@@ -600,6 +670,22 @@ impl Interpreter {
                             }
                         }
                     }
+                    Value::Map(m) => {
+                        // A snapshot, in key order: `(key, value)` pairs.
+                        for (k, v) in m.iter() {
+                            let pair = Value::Tuple(Arc::new(vec![k.0.clone(), v.clone()]));
+                            if self.loop_body(slot, pair, body)? {
+                                break;
+                            }
+                        }
+                    }
+                    Value::Set(set) => {
+                        for k in set.iter() {
+                            if self.loop_body(slot, k.0.clone(), body)? {
+                                break;
+                            }
+                        }
+                    }
                     other => {
                         return Err(rt(
                             format!("cannot loop over a {}", other.type_name()),
@@ -636,6 +722,26 @@ impl Interpreter {
         Ok(last)
     }
 
+    /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
+    fn unpack(&mut self, pattern: &LetPattern, v: Value) {
+        match pattern {
+            LetPattern::Skip => {}
+            LetPattern::Name { target, .. } => match target {
+                Res::Local(s) => self.frame()[*s as usize] = v,
+                Res::Global(g) => self.globals[*g as usize] = v,
+                _ => {}
+            },
+            LetPattern::Tuple(parts, _) => {
+                let Value::Tuple(items) = v else {
+                    unreachable!("the checker only allows tuples here")
+                };
+                for (p, item) in parts.iter().zip(items.iter()) {
+                    self.unpack(p, item.clone());
+                }
+            }
+        }
+    }
+
     /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
     fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
         match (&p.kind, v) {
@@ -649,6 +755,10 @@ impl Interpreter {
             (PatternKind::Str(a), Value::Str(b)) => **a == **b,
             (PatternKind::Bool(a), Value::Bool(b)) => a == b,
             (PatternKind::Or(alts), v) => alts.iter().any(|a| self.bind_pattern(a, v)),
+            (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
+                .iter()
+                .zip(items.iter())
+                .all(|(p, item)| self.bind_pattern(p, item)),
             (
                 PatternKind::Variant {
                     resolved: (_, idx),
@@ -750,13 +860,26 @@ impl Interpreter {
         steps.reverse();
 
         let mut place = &mut self.frames.last_mut().expect("frame")[slot];
-        for step in &steps {
+        let last = steps.len().saturating_sub(1);
+        for (n, step) in steps.iter().enumerate() {
             place = match (step, place) {
+                (Step::Index(k, span), Value::Map(m)) => {
+                    let key = Key(k.clone());
+                    if !m.contains_key(&key) {
+                        if n != last {
+                            return Err(rt(missing_key(k), *span));
+                        }
+                        // `m[k] = v` adds a new key.
+                        m.insert(key.clone(), Value::Unit);
+                    }
+                    m.get_mut(&key).expect("just checked")
+                }
                 (Step::Index(i, span), Value::Array(rc)) => {
                     let k = check_index(i, rc.len()).map_err(|m| rt(m, *span))?;
                     &mut Arc::make_mut(rc)[k] // copy-on-write
                 }
                 (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
+                (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
                 (Step::Index(_, span), other) => {
                     return Err(rt(
                         format!("cannot assign into a {}", other.type_name()),
@@ -880,8 +1003,31 @@ impl Interpreter {
                 let i = self.eval(index)?;
                 index_value(&t, &i).map_err(|m| rt(m, span))
             }
+            ExprKind::Interp(pieces) => {
+                let mut out = String::new();
+                for p in pieces {
+                    out.push_str(&self.eval(p)?.to_string());
+                }
+                Ok(Value::str(&out))
+            }
+            ExprKind::MapLit(entries) => {
+                let mut m = imbl::OrdMap::new();
+                for (k, v) in entries {
+                    let k = self.eval(k)?;
+                    m.insert(Key(k), self.eval(v)?);
+                }
+                Ok(Value::Map(m))
+            }
+            ExprKind::Tuple(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(item)?);
+                }
+                Ok(Value::Tuple(Arc::new(values)))
+            }
             ExprKind::Field { target, index, .. } => match self.eval(target)? {
                 Value::Struct(s) => Ok(s.fields[*index as usize].clone()),
+                Value::Tuple(items) => Ok(items[*index as usize].clone()),
                 other => Err(rt(format!("a {} has no fields", other.type_name()), span)),
             },
             ExprKind::StructLit {
@@ -1296,6 +1442,10 @@ impl Interpreter {
         span: Span,
     ) -> R<Value> {
         let def = &closure.def;
+        if def.intrinsic {
+            let name = def.name.clone().unwrap_or_default();
+            return self.call_intrinsic(&name, frame, span);
+        }
         if self.frames.len() >= MAX_DEPTH {
             return Err(rt(
                 format!("stack overflow: more than {MAX_DEPTH} nested calls (infinite recursion?)"),
@@ -1362,6 +1512,8 @@ impl Interpreter {
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
                 Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
+                Value::Map(m) => Ok(Value::Int(m.len() as i64)),
+                Value::Set(s) => Ok(Value::Int(s.len() as i64)),
                 other => Err(rt(
                     format!("`len` doesn't work on a {}", other.type_name()),
                     span,
@@ -1449,6 +1601,87 @@ impl Interpreter {
                     .map(Value::F32)
                     .map_err(|_| rt(format!("cannot convert \"{s}\" to f32"), span)),
                 v => Ok(Value::F32(num(v) as f32)),
+            },
+            "assert" => match &args[0] {
+                Value::Bool(true) => Ok(Value::Unit),
+                _ => Err(rt("assertion failed", span)),
+            },
+            "assert_eq" => {
+                if args[0].equals(&args[1]) {
+                    Ok(Value::Unit)
+                } else {
+                    Err(rt(
+                        format!(
+                            "assertion failed: {} is not equal to {}",
+                            args[0].repr(),
+                            args[1].repr()
+                        ),
+                        span,
+                    ))
+                }
+            }
+            "set" => Ok(Value::Set(
+                items(&args[0], span)?
+                    .iter()
+                    .map(|v| Key(v.clone()))
+                    .collect(),
+            )),
+            "get" => match (&args[0], &args[1]) {
+                (Value::Map(m), k) => Ok(match m.get(&Key(k.clone())) {
+                    Some(v) => self.some(v.clone()),
+                    None => self.none(),
+                }),
+                (other, _) => Err(rt(
+                    format!("`get` needs a map, found a {}", other.type_name()),
+                    span,
+                )),
+            },
+            "insert" => {
+                let mut args = args.into_iter();
+                match (args.next(), args.next(), args.next()) {
+                    (Some(Value::Map(m)), Some(k), Some(v)) => Ok(Value::Map(m.update(Key(k), v))),
+                    (Some(Value::Set(s)), Some(x), None) => Ok(Value::Set(s.update(Key(x)))),
+                    _ => Err(rt("`insert` needs (map, key, value) or (set, value)", span)),
+                }
+            }
+            "remove" => match (&args[0], &args[1]) {
+                (Value::Map(m), k) => Ok(Value::Map(m.without(&Key(k.clone())))),
+                (Value::Set(s), x) => Ok(Value::Set(s.without(&Key(x.clone())))),
+                (other, _) => Err(rt(
+                    format!("`remove` needs a map or set, found a {}", other.type_name()),
+                    span,
+                )),
+            },
+            "contains" => Ok(Value::Bool(match (&args[0], &args[1]) {
+                (Value::Map(m), k) => m.contains_key(&Key(k.clone())),
+                (Value::Set(s), x) => s.contains(&Key(x.clone())),
+                (Value::Str(s), Value::Str(part)) => s.contains(&**part),
+                (Value::Array(a), x) => a.iter().any(|v| v.equals(x)),
+                (other, _) => {
+                    return Err(rt(
+                        format!("`contains` doesn't work on a {}", other.type_name()),
+                        span,
+                    ))
+                }
+            })),
+            "keys" | "values" => match &args[0] {
+                Value::Map(m) => Ok(Value::array(if name == "keys" {
+                    m.keys().map(|k| k.0.clone()).collect()
+                } else {
+                    m.values().cloned().collect()
+                })),
+                other => Err(rt(
+                    format!("`{name}` needs a map, found a {}", other.type_name()),
+                    span,
+                )),
+            },
+            "union" | "intersect" | "difference" => match (&args[0], &args[1]) {
+                (Value::Set(a), Value::Set(b)) => Ok(Value::Set(match name {
+                    "union" => a.clone().union(b.clone()),
+                    "intersect" => a.clone().intersection(b.clone()),
+                    _ => a.clone().relative_complement(b.clone()),
+                })),
+                _ => Err(rt(format!("`{name}` needs two sets"), span)),
             },
             "zip_with" => {
                 let xs = items(&args[0], span)?;
@@ -1667,6 +1900,13 @@ fn items(v: &Value, span: Span) -> R<std::borrow::Cow<'_, [Value]>> {
         Value::Str(s) => Ok(Cow::Owned(
             s.chars().map(|c| Value::str(&c.to_string())).collect(),
         )),
+        // A map's `(key, value)` pairs and a set's values, in sorted order.
+        Value::Map(m) => Ok(Cow::Owned(
+            m.iter()
+                .map(|(k, v)| Value::Tuple(Arc::new(vec![k.0.clone(), v.clone()])))
+                .collect(),
+        )),
+        Value::Set(set) => Ok(Cow::Owned(set.iter().map(|k| k.0.clone()).collect())),
         other => Err(rt(
             format!(
                 "expected an array, range or string, found {}",
@@ -1699,8 +1939,20 @@ fn check_index(i: &Value, len: usize) -> Result<usize, String> {
     }
 }
 
+/// The error for `m[k]` when `k` isn't in `m`.
+fn missing_key(k: &Value) -> String {
+    format!(
+        "the key {} isn't in this map (use `get(m, k)` to get an Option instead)",
+        k.repr()
+    )
+}
+
 fn index_value(t: &Value, i: &Value) -> Result<Value, String> {
     match t {
+        Value::Map(m) => m
+            .get(&Key(i.clone()))
+            .cloned()
+            .ok_or_else(|| missing_key(i)),
         Value::Array(items) => Ok(items[check_index(i, items.len())?].clone()),
         Value::Str(s) => {
             let k = check_index(i, s.char_len())?;

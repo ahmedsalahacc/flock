@@ -1,0 +1,20 @@
+// Modules: `import std.x`, `import "./file.flk"`, `as`, `.{names}`, `pub`.
+import std.math
+import "./modules/geometry.flk"
+import "./modules/shapes.flk".{ring_at}
+import "./modules/geometry.flk".{Point, dist} as geo2
+
+// A name of our own that a module also has inside it: no clash.
+fn sq(x: int) -> int { return x * x * x }
+
+fn main() {
+  let p = geometry.Point { x: 3.0, y: 4.0 }
+  show(geometry.dist(p, geometry.origin), geometry.far(p))
+  show(dist(p, Point { x: 0.0, y: 0.0 }), geo2.dist(p, p))
+  show(geometry.area(ring_at(1.0, 2.0)), math.pi, math.clamp(5.0, 0.0, 1.0))
+  show(sq(2), type_of(p))
+  let s: geometry.Shape = geometry.Dot(p)
+  show(match s { geometry.Shape.Dot(q) => q.x, _ => 0.0 })
+  show(await pod[isolated] geometry.dist(p, geometry.origin))
+  show(await pod[thread] geometry.area(ring_at(0.0, 1.0)))
+}

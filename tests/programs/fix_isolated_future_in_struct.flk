@@ -1,0 +1,10 @@
+// QA: a future inside a struct field, sent to an isolated pod, is caught
+// by the checker too.
+struct Job { id: int, result: Future[int] }
+fn g() -> int { return 1 }
+fn id_of(j: Job) -> int { return j.id }
+
+fn main() {
+  let j = Job { id: 3, result: pod[thread] g() }
+  show(await pod[isolated] id_of(j))
+}

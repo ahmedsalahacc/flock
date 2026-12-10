@@ -1,0 +1,4 @@
+// QA (#17): a function parameter named like a variant hid the variant.
+enum Shape { Circle(int), Sq }
+fn f(Circle: int) -> int { return Circle }
+show(f(1))

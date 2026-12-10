@@ -1,0 +1,5 @@
+error[runtime]: assertion failed
+ --> tests/programs/err_json_value.flk:8:1
+  |
+8 | assert(false)
+  | ^^^^^^

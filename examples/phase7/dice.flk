@@ -1,0 +1,28 @@
+// Seeded random numbers: the same output on every run, in every pod.
+//   flock run examples/phase7/dice.flk
+import std.random
+import std.list
+
+// Rolls `n` dice from a generator, and returns them with the next generator.
+fn roll(rng: random.Rng, n: int) -> ([int], random.Rng) {
+  var r = rng
+  var dice: [int] = []
+  for i in 0..n {
+    let (d, next) = random.next_int(r, 1, 6)
+    dice = push(dice, d)
+    r = next
+  }
+  return (dice, r)
+}
+
+fn main() {
+  let (first, rng) = roll(random.new(2026), 5)
+  let (second, _) = roll(rng, 5)
+  show("first throw:  {first} = {list.sum(first)}")
+  show("second throw: {second} = {list.sum(second)}")
+  // A pod with the same seed gets the same dice.
+  let (again, _) = await pod[isolated] roll(random.new(2026), 5)
+  show("same seed in an isolated pod: {again}")
+  let (deck, _) = random.shuffle(random.new(7), ["A", "K", "Q", "J", "10"])
+  show("shuffled: {deck}")
+}

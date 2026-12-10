@@ -1,0 +1,9 @@
+// The effect of a function includes what the functions it calls do.
+fn log(x: f32) -> f32 {
+  show("value")
+  return x
+}
+
+fn kernel(xs: [f32]) -> [f32] { return map(xs, (x) => log(x) * 2.0) }
+
+show(await pod[gpu] kernel([f32(1)]))
