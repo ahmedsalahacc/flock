@@ -1,0 +1,5 @@
+// QA: for a variant with named fields, the pattern `R.Rect` suggested
+// `Rect(_, _)`. It should suggest `Rect { .. }`.
+enum R { Rect { w: int, h: int }, Dot }
+let r = Dot
+show(match r { R.Rect => 1, Dot => 0 })

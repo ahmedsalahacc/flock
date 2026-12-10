@@ -1,0 +1,2 @@
+// Only `num` and `ord` are bounds.
+fn f[T: eq](x: T) -> T { return x }

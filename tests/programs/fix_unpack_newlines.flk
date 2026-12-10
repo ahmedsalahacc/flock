@@ -1,0 +1,8 @@
+// Review of PR #16: `let (...)` can break lines after commas and brackets.
+let (a,
+  b) = (1, 2)
+var (
+  c,
+  (d, _)
+) = (3, (4, 5))
+show(a, b, c, d)

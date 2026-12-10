@@ -1,0 +1,5 @@
+error[runtime]: assertion failed
+ --> tests/programs/err_assert.flk:2:1
+  |
+2 | assert(len([1]) == 2)
+  | ^^^^^^

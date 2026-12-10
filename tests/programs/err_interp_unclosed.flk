@@ -1,0 +1,2 @@
+// A `{` in a string needs its `}` (or `{{` for a brace).
+show("a {x b")

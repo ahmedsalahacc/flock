@@ -1,0 +1,8 @@
+// json.parse returns an Err for bad JSON; `?` passes it on.
+import std.json
+fn load(text: str) -> Result[float, str] {
+  let v = json.parse(text)?
+  return match v { json.Num(x) => Ok(x), _ => Err("not a number") }
+}
+show(load("12.5"), load("[1,"), load("\"x\""))
+assert(false)

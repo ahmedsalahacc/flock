@@ -1,0 +1,6 @@
+// Maps can not run on the GPU.
+fn f(x: f32) -> f32 {
+  let m = {1: x}
+  return x
+}
+show(await pod[gpu] f(f32(1)))

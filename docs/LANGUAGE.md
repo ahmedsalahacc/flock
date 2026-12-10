@@ -1,9 +1,10 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result` and generics)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets, string interpolation and modules)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
+- [Modules: `import` and `pub`](#modules-import-and-pub)
 - [Comments and lines](#comments-and-lines)
 - [Types](#types)
 - [Variables: `let` and `var`](#variables-let-and-var)
@@ -13,6 +14,8 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 - [Functions](#functions)
 - [Lambdas](#lambdas)
 - [Structs](#structs)
+- [Tuples](#tuples)
+- [Maps and sets](#maps-and-sets)
 - [Enums](#enums)
 - [`match`](#match)
 - [Option and Result](#option-and-result)
@@ -71,6 +74,43 @@ Both styles work: a script with only top-level statements, or a program built ar
 
 ---
 
+## Modules: `import` and `pub`
+
+A program can use code from other files, and from the standard library:
+
+```
+import std.math                       // the standard library's `math` module
+import "./geometry.flk"               // a file, relative to this file
+import "./geometry.flk" as geo        // the same, called `geo` here
+import "./geometry.flk".{Point, dist} // also use these two without `geometry.`
+
+let p = geometry.Point { x: 3.0, y: 4.0 }
+show(geometry.dist(p, geometry.origin), math.pi)
+show(dist(p, Point { x: 0.0, y: 0.0 }))
+```
+
+In `geometry.flk`, **`pub`** marks what other files may use; everything else stays private to the file:
+
+```
+pub struct Point { x: float, y: float }
+pub let origin = Point { x: 0.0, y: 0.0 }
+pub fn dist(a: Point, b: Point) -> float { return sqrt(sq(a.x - b.x) + sq(a.y - b.y)) }
+fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can call it
+```
+
+- **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` (or `geometry.Shape.Ring`). `.{a, b}` after the import lets you write `a` and `b` alone.
+- **The module's name** is the file name without `.flk` (`geometry`), or `std.<name>`'s `<name>` (`math`); `as` picks another one.
+- **No clashes:** each file has its own top-level names, so two files can both have a `sq` function, and so can your program.
+- **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.
+- **Top-level code in a module** (its `let`s) runs once, before the program's own code. A module's `main` is not called.
+- Errors inside a module point at the module's file and line.
+- Imports go at the top level of a file.
+- Isolated pods get the same modules, without reading the files again.
+
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`) is described in [STDLIB.md](STDLIB.md).
+
+---
+
 ## Comments and lines
 
 ```
@@ -99,16 +139,19 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.`. No `1e9` notation yet. Shown with a decimal: `3.0`. |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal: `3.0`. |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
-| string | `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Immutable. |
+| string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
 | future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
 | struct | its name | `Point` | See [Structs](#structs). |
-| unit | (not written) | `()` | "No value". What `show` and functions without a return value produce. |
+| tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
+| map | `{K: V}` | `{"a": 1}` is `{str: int}` | Values looked up by key. See [Maps and sets](#maps-and-sets). |
+| set | `{T}` | `set([1, 2])` is `{int}` | Values without duplicates. See [Maps and sets](#maps-and-sets). |
+| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
@@ -121,7 +164,7 @@ type_of(add)                   // "fn(int, int) -> int"
 type_of([])                    // "[_]"  (`_` = not determined by anything yet)
 ```
 
-The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time.
+The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time. For the same reason, `type_of` can't name a type parameter: inside `fn f[T](x: T)`, `type_of(x)` is a check error, because `T` is a different type at each call.
 
 **Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
@@ -202,7 +245,7 @@ To get whole-number division, use `int(a / b)`.
 
 ### Comparison
 
-- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
+- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
 
@@ -252,6 +295,7 @@ while count < 10 {
 for i in 0..5 { show(i) }            // 0 1 2 3 4
 for x in [10, 20, 30] { show(x) }    // each element
 for ch in "héllo" { show(ch) }       // each character
+for (k, v) in {"a": 1} { show(k, v) } // a map's keys and values, unpacked
 ```
 
 - `for` works over ranges, arrays and strings.
@@ -299,6 +343,7 @@ fn apply(f: fn(int) -> int, x: int) -> int {
     if x < 0 { return -1 }
   }              // error: `sign` must return an int on every path
   ```
+  An `if`/`else` whose branches both return counts as returning, and so does a `match` whose arms all return.
 - `return` works with any expression, including `if`: `return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
 - Calling with the wrong number or types of arguments is a check error.
 - Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
@@ -384,6 +429,85 @@ struct Line { from: Point, to: Point, label: str }
 
 ---
 
+## Tuples
+
+A tuple groups a fixed number of values, each with its own type, without declaring a struct. It's the easy way for a function to return two things:
+
+```
+fn divmod(a: int, b: int) -> (int, int) {
+  return (int(a / b), a % b)
+}
+
+let (q, r) = divmod(17, 5)       // unpacks: q = 3, r = 2
+let t = (1, "one", 2.5)          // a (int, str, float)
+show(t.0, t.1)                   // 1 one
+show(t)                          // (1, "one", 2.5)
+```
+
+- **Writing one:** values in brackets, separated by commas: `(a, b)`. A tuple has **at least two** values; `(x)` is just `x` in brackets.
+- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value").
+- **Reading a value:** `.0`, `.1`, ... by position: `t.0` is the first value. `pair.0.1` reads inside a nested tuple. Using a position the tuple doesn't have is a check error.
+- **Unpacking:** `let (a, b) = t` gives each value a name in one go. It nests (`let (x, (y, z)) = ...`), `_` skips a value, and `var (a, b) = ...` makes the names reassignable. The tuple must have exactly as many values as there are names.
+- **Changing one value** of a `var` tuple: `p.0 = 5` (like a struct field).
+- **Comparing:** `==` compares value by value. `<` doesn't work on tuples.
+- **In `match`:** a tuple pattern matches each value: `match (x, y) { (0, _) => ..., (_, true) => ..., _ => ... }`. The checker makes sure every combination is handled.
+- Tuples work with generics (`fn flip[A, B](t: (A, B)) -> (B, A)`), go in arrays and enums (`Option[(int, str)]`), and can be sent to `pod[thread]` and `pod[isolated]`. Not to `pod[gpu]`.
+- A `for` loop can unpack too: `for (name, age) in pairs { ... }`.
+
+When the values have meanings worth naming, prefer a [struct](#structs): `p.x` reads better than `p.0`.
+
+---
+
+## Maps and sets
+
+A **map** looks values up by key. A **set** holds values without duplicates.
+
+```
+var ages = {"bob": 31, "al": 40}     // a {str: int}
+show(ages["bob"])                    // 31
+ages["cy"] = 7                       // add a key, or replace its value (needs `var`)
+show(get(ages, "zed"))               // None: `get` gives an Option
+show(ages["zed"])                    // runtime error: the key "zed" isn't in this map
+
+let seen = set(["a", "b", "a"])      // {"a", "b"}, a {str}
+show(contains(seen, "a"))            // true
+```
+
+- **Writing a map:** `{key: value, ...}`, over several lines if you like. `{:}` is an empty map; it needs its type written somewhere, e.g. `let m: {str: int} = {:}`.
+- **Making a set:** `set(xs)` from an array, range or string. There is no set literal, because `{x}` is already a block.
+- **The types** are `{K: V}` and `{T}`.
+- **Keys** (and set values) must be ints, strings, bools, or tuples of those, so a map can keep its keys in **sorted order**. Printing and looping go in that order, so the output is the same on every run and in every pod.
+- **Reading:** `m[k]` is the value, and stops the program if `k` isn't there. `get(m, k)` gives `Some(value)` or `None` instead.
+- **Changing:** `m[k] = v` on a `var` adds or replaces a key. The functions below make a new map or set and leave the original alone. Maps and sets are persistent trees: a copy shares almost everything with the original, so it is cheap, and the copy is safe to hand to any pod.
+- **Looping:** `for (k, v) in m` visits each key with its value; `for x in s` visits each value. `map`, `filter`, `fold` and `len` work on them too (a map's elements are `(key, value)` tuples).
+- **Comparing:** `==` is true when both have the same keys with equal values.
+- Maps and sets go to `pod[thread]` and `pod[isolated]`, but not to `pod[gpu]`.
+
+| Function | What it does |
+|---|---|
+| `get(m, k)` | `Some(value)` or `None` |
+| `insert(m, k, v)` / `insert(s, x)` | a new map / set with that entry added (or replaced) |
+| `remove(m, k)` / `remove(s, x)` | a new map / set without it |
+| `contains(m, k)` / `contains(s, x)` | is the key / value there? (also works on arrays and strings) |
+| `keys(m)`, `values(m)` | arrays, in key order |
+| `len(m)`, `len(s)` | the number of entries |
+| `union(a, b)`, `intersect(a, b)`, `difference(a, b)` | set operations |
+
+Counting words, for example:
+
+```
+fn count(words: [str]) -> {str: int} {
+  var m: {str: int} = {:}
+  for w in words {
+    m[w] = match get(m, w) { Some(n) => n + 1, None => 1 }
+  }
+  return m
+}
+show(count(["a", "b", "a"]))         // {"a": 2, "b": 1}
+```
+
+---
+
 ## Enums
 
 A **struct** is one shape of data: every `Point` has an `x` and a `y`. An **enum** is a value that is *one of several shapes*. Each shape is a **variant**, and each variant can carry its own data:
@@ -419,6 +543,8 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 - **Unnamed values** `Circle(float)` are shorter. They suit a variant with one obvious value (and `Some(x)`, `Ok(v)`, `Err(msg)`). With several unnamed values, their meaning comes only from their order: in `Rect(float, float)`, nothing says which float is the width, which is easy to mix up.
 
 ### Full names
+
+A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 
@@ -643,6 +769,8 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Bounds:** `fn twice[T: num](x: T)` only accepts numbers for `T`, and `[T: ord]` numbers or strings (things `<` works on). Calling it with anything else is a check error. Inside the function, `T` is still treated as any type.
+- **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
 ---
@@ -793,7 +921,7 @@ for r in [4, -1, 7] {
 ```
 
 - **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
-- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. When the types show it (a function parameter or result of type `Future[...]`), this is a check error; otherwise (a lambda that captured a future, a top-level constant holding one) it's a runtime error that says so.
+- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This goes by type, not by value: anything whose type can hold a future is refused, even when it holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`; an array of `[Future[int]]` can't be sent even when it's empty. When the types show it (an argument, parameter or result whose type has a `Future` anywhere inside: in an array, tuple, struct field, enum variant or type argument), this is a check error. Otherwise (a lambda that captured a future, a top-level constant holding one, the arguments of a built-in like `len`) it's a runtime error that says so.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
@@ -1045,6 +1173,22 @@ xs[0]            // 10
 - Out-of-range indexes are a runtime error (`index 3 is out of bounds (length is 3)`).
 - Indexing is instant for arrays, ranges and ASCII strings. A string with non-ASCII characters is walked from the start, so looping over a long non-ASCII string by index is slow; `for ch in s` is fast for any string.
 
+### String interpolation
+
+`{...}` inside a string puts a value there, printed the way `show` prints it:
+
+```
+let name = "Ada"
+let score = 42
+show("{name} scored {score}")          // Ada scored 42
+show("next: {score + 1}, {[1, 2]}")    // next: 43, [1, 2]
+show("a set: {{1, 2}}")                // a set: {1, 2}
+```
+
+- Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
+- `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
+- A future must be awaited first: `"{await f}"`.
+
 ### Changing arrays
 
 Only arrays held in a `var` can be changed, element by element:
@@ -1089,6 +1233,8 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `f32(x)` | number or str → `f32` | Converts to a 32-bit float. |
 | `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
 | `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code (0 to 255; anything else is a runtime error, because some systems would wrap it around to 0 = success): the whole program, or just the pod inside `pod[isolated]`. |
+| `assert(cond)` | `bool` → `()` | Stops the program with "assertion failed" when `cond` is false. |
+| `assert_eq(a, b)` | `A`, `A` → `()` | Stops the program when `a != b`, showing both values. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.
@@ -1144,7 +1290,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 ## Keywords
 
-`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
+`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await` `import` `pub` `as`
 
 ---
 
@@ -1152,7 +1298,6 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Tuples, maps and sets, modules / imports, string interpolation, `1e9` notation | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |

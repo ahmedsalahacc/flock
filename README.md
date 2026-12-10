@@ -2,7 +2,7 @@
 
 A small, clean, functional language where code runs sequentially by default and
 **where a call runs is chosen at the call site** (`pod[thread]`, `pod[isolated]`, `pod[gpu]`).
-See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference and [ROADMAP.md](ROADMAP.md) for the plan.
+See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the full language reference, [docs/STDLIB.md](docs/STDLIB.md) for the standard library, and [ROADMAP.md](ROADMAP.md) for the plan.
 
 **Current status: Phase 6** — `pod[thread]`, `pod[isolated]` and `pod[gpu]`: run any call on another thread, in a separate process, or on any GPU (Vulkan, Metal, DX12 or OpenGL via `wgpu`). Pods can take other pods' futures, GPU results stay on the GPU between `pod[gpu]` calls, GPU kernels are fused, and `flock bench` compares every placement.
 
@@ -169,6 +169,8 @@ tests/
   bench/       a small program for the `flock bench` test
 examples/phase0/ ... examples/phase6/
 docs/LANGUAGE.md  the language reference
+docs/STDLIB.md    the standard library
+std/              the standard library's Flock source (built into the binary)
 vscode-flock/     VS Code syntax highlighting
 ```
 

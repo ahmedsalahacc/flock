@@ -1,0 +1,5 @@
+error[check]: `extern fn nope`: there is no built-in implementation with that name
+ --> tests/programs/err_extern_unknown.flk:2:1
+  |
+2 | extern fn nope(x: int) -> int
+  | ^^^^^^

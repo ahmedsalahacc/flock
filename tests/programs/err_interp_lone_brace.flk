@@ -1,0 +1,2 @@
+// A `}` on its own in a string must be written `}}`.
+show("a } b")

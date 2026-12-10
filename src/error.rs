@@ -72,6 +72,12 @@ impl FlockError {
     ///   |        ^
     /// ```
     pub fn render(&self, file: &str, source: &str) -> String {
+        // An error in an imported module: show that module's file and line.
+        if let Some((file, text, span)) = crate::modules::locate(self.span) {
+            let mut e = self.clone();
+            e.span = span;
+            return e.render(&file, &text);
+        }
         let kind = match self.kind {
             ErrorKind::Syntax => "syntax",
             ErrorKind::Check => "check",

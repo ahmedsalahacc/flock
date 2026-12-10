@@ -1,0 +1,5 @@
+error[check]: `Sq` is a variant of `Shape`, so a loop variable can't use that name: pick another one
+ --> tests/programs/fix_for_var_named_like_variant.flk:3:1
+  |
+3 | for Sq in 0..2 { show(Sq) }
+  | ^^^

@@ -1,0 +1,2 @@
+// Map keys must be ints, strings, bools or tuples of those.
+let m = {1.5: 1}

@@ -1,0 +1,5 @@
+error[syntax]: this `{` in a string has no closing `}` (write `{{` for a brace)
+ --> tests/programs/err_interp_unclosed.flk:2:9
+  |
+2 | show("a {x b")
+  |         ^

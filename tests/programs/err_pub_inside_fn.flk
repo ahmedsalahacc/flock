@@ -1,0 +1,5 @@
+// `pub` only goes on top-level definitions.
+fn f() -> int {
+  pub let x = 1
+  return x
+}

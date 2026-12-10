@@ -1,0 +1,9 @@
+// QA (#17): `type_of` printed `[T]` when the type was only worked out
+// later in the generic function. That's checked at the end too.
+fn f[T](x: T) -> str {
+  let a = []
+  let s = type_of(a)
+  let b = a == [x]
+  return s
+}
+show(f(1))
