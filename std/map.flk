@@ -1,0 +1,13 @@
+// std.map: more for maps. `get`, `insert`, `remove`, `contains`, `keys` and
+// `values` are built in, as are the set operations `union`, `intersect` and
+// `difference`.
+
+// The `(key, value)` pairs, in key order.
+pub extern fn entries[K, V](m: {K: V}) -> [(K, V)]
+// Both maps' keys; where both have a key, `b`'s value wins.
+pub extern fn merge[K, V](a: {K: V}, b: {K: V}) -> {K: V}
+pub extern fn from_entries[K, V](pairs: [(K, V)]) -> {K: V}
+
+pub fn get_or[K, V](m: {K: V}, k: K, default: V) -> V {
+  return match get(m, k) { Some(v) => v, None => default }
+}

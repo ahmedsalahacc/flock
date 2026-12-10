@@ -327,10 +327,46 @@ impl Parser {
                 }
                 self.advance();
                 let (name, _) = self.expect_ident("a function name")?;
-                let type_params = self.type_params()?;
+                let (type_params, bounds) = self.bounded_type_params()?;
                 let mut def = self.fn_rest(Some(name), start)?;
                 def.type_params = type_params;
+                def.bounds = bounds;
                 StmtKind::Fn(Arc::new(def))
+            }
+            TokenKind::Ident(word) if word == "extern" && top_level => {
+                // `extern fn name(params) -> ret`: implemented in Rust.
+                self.advance();
+                if !self.at_kw(Keyword::Fn) {
+                    return Err(self.error_here("`fn` after `extern`"));
+                }
+                self.advance();
+                let (name, _) = self.expect_ident("a function name")?;
+                let (type_params, bounds) = self.bounded_type_params()?;
+                self.expect(TokenKind::LParen, "`(`")?;
+                let params = self.params()?;
+                let ret = if self.at(&TokenKind::Arrow) {
+                    self.advance();
+                    Some(self.type_ann()?)
+                } else {
+                    None
+                };
+                StmtKind::Fn(Arc::new(FnDef {
+                    name: Some(name),
+                    type_params,
+                    bounds,
+                    intrinsic: true,
+                    params,
+                    ret,
+                    body: Block {
+                        stmts: Vec::new(),
+                        span: start,
+                    },
+                    span: start,
+                    frame_size: 0,
+                    captures: Vec::new(),
+                    global: 0,
+                    lambda_id: 0,
+                }))
             }
             TokenKind::Kw(Keyword::Struct) => {
                 if !top_level {
@@ -457,6 +493,8 @@ impl Parser {
         Ok(FnDef {
             name,
             type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
             params,
             ret,
             body,
@@ -466,6 +504,46 @@ impl Parser {
             global: 0,
             lambda_id: 0,
         })
+    }
+
+    /// A function's `[T, U: num, V: ord]`: names, and each one's bound.
+    fn bounded_type_params(&mut self) -> Result<(Vec<String>, Vec<Option<String>>), FlockError> {
+        let mut params = Vec::new();
+        let mut bounds = Vec::new();
+        if !self.at(&TokenKind::LBracket) {
+            return Ok((params, bounds));
+        }
+        self.advance();
+        loop {
+            let (p, pspan) = self.expect_ident("a type parameter name, e.g. `T`")?;
+            if params.contains(&p) {
+                return Err(FlockError::syntax(
+                    format!("type parameter `{p}` appears twice"),
+                    pspan,
+                ));
+            }
+            params.push(p);
+            bounds.push(if self.at(&TokenKind::Colon) {
+                self.advance();
+                let (b, bspan) = self.expect_ident("`num` or `ord`")?;
+                if b != "num" && b != "ord" {
+                    return Err(FlockError::syntax(
+                        format!("unknown bound `{b}`: a type parameter can be `T: num` (a number) or `T: ord` (a number or string)"),
+                        bspan,
+                    ));
+                }
+                Some(b)
+            } else {
+                None
+            });
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket, "`,` or `]`")?;
+        Ok((params, bounds))
     }
 
     /// `[T, U]` after the name of a generic function, struct or enum.
@@ -1255,6 +1333,8 @@ impl Parser {
         let def = FnDef {
             name: None,
             type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
             params,
             ret: None,
             body,

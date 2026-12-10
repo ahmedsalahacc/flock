@@ -107,7 +107,7 @@ fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can ca
 - Imports go at the top level of a file.
 - Isolated pods get the same modules, without reading the files again.
 
-The standard library so far: `std.math` (`pi`, `e`, `clamp`). The rest of it comes with the next steps of Phase 7.
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`) is described in [STDLIB.md](STDLIB.md).
 
 ---
 
@@ -142,7 +142,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal: `3.0`. |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
-| string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
+| string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
@@ -769,6 +769,7 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Bounds:** `fn twice[T: num](x: T)` only accepts numbers for `T`, and `[T: ord]` numbers or strings (things `<` works on). Calling it with anything else is a check error. Inside the function, `T` is still treated as any type.
 - **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
@@ -1232,6 +1233,8 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `f32(x)` | number or str → `f32` | Converts to a 32-bit float. |
 | `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
 | `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code (0 to 255; anything else is a runtime error, because some systems would wrap it around to 0 = success): the whole program, or just the pod inside `pod[isolated]`. |
+| `assert(cond)` | `bool` → `()` | Stops the program with "assertion failed" when `cond` is false. |
+| `assert_eq(a, b)` | `A`, `A` → `()` | Stops the program when `a != b`, showing both values. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.

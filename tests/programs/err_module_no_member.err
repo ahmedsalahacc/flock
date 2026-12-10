@@ -1,5 +1,5 @@
-error[check]: module `math` has no `tau`
+error[check]: module `math` has no `nope`
  --> tests/programs/err_module_no_member.flk:3:10
   |
-3 | show(math.tau)
+3 | show(math.nope)
   |          ^

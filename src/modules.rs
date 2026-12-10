@@ -26,7 +26,15 @@ use crate::error::{FlockError, Span};
 pub const MODULE_LINE: usize = 1 << 20;
 
 /// The standard library modules: name and source.
-const STD: &[(&str, &str)] = &[("math", include_str!("../std/math.flk"))];
+const STD: &[(&str, &str)] = &[
+    ("string", include_str!("../std/string.flk")),
+    ("list", include_str!("../std/list.flk")),
+    ("map", include_str!("../std/map.flk")),
+    ("math", include_str!("../std/math.flk")),
+    ("vec", include_str!("../std/vec.flk")),
+    ("random", include_str!("../std/random.flk")),
+    ("json", include_str!("../std/json.flk")),
+];
 
 /// The directory relative imports in the main program start from.
 static BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);

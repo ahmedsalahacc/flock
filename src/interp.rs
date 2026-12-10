@@ -358,6 +358,8 @@ impl Drop for CompleteOnDrop {
 /// Maximum nested function calls before reporting a stack overflow.
 pub const MAX_DEPTH: usize = 10_000;
 
+pub(crate) mod stdlib;
+
 /// Non-error ways to leave a block.
 enum Ctrl {
     // Boxed so `Result<Value, Ctrl>` stays small on the hot path.
@@ -444,6 +446,28 @@ impl Interpreter {
             layout: self.option_variant(1),
             fields: Vec::new(),
         }))
+    }
+
+    /// The prelude's `Result`: `Ok(v)` is variant 0, `Err(e)` variant 1.
+    fn result_value(&self, index: u32, v: Value) -> Value {
+        let layout = self
+            .variants
+            .values()
+            .find(|l| l.enum_name == "Result" && l.index == index)
+            .expect("the prelude declares Result")
+            .clone();
+        Value::Enum(Arc::new(EnumValue {
+            layout,
+            fields: vec![v],
+        }))
+    }
+
+    fn ok(&self, v: Value) -> Value {
+        self.result_value(0, v)
+    }
+
+    fn err(&self, e: Value) -> Value {
+        self.result_value(1, e)
     }
 
     /// Set the functions compiled for `pod[gpu]` (from the checker).
@@ -1404,6 +1428,10 @@ impl Interpreter {
         span: Span,
     ) -> R<Value> {
         let def = &closure.def;
+        if def.intrinsic {
+            let name = def.name.clone().unwrap_or_default();
+            return self.call_intrinsic(&name, frame, span);
+        }
         if self.frames.len() >= MAX_DEPTH {
             return Err(rt(
                 format!("stack overflow: more than {MAX_DEPTH} nested calls (infinite recursion?)"),
@@ -1560,6 +1588,24 @@ impl Interpreter {
                     .map_err(|_| rt(format!("cannot convert \"{s}\" to f32"), span)),
                 v => Ok(Value::F32(num(v) as f32)),
             },
+            "assert" => match &args[0] {
+                Value::Bool(true) => Ok(Value::Unit),
+                _ => Err(rt("assertion failed", span)),
+            },
+            "assert_eq" => {
+                if args[0].equals(&args[1]) {
+                    Ok(Value::Unit)
+                } else {
+                    Err(rt(
+                        format!(
+                            "assertion failed: {} is not equal to {}",
+                            args[0].repr(),
+                            args[1].repr()
+                        ),
+                        span,
+                    ))
+                }
+            }
             "set" => Ok(Value::Set(
                 items(&args[0], span)?
                     .iter()

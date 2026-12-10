@@ -374,12 +374,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                         let esc = chars.get(i + 1).copied();
                         let ch = match esc {
                             Some('n') => '\n',
+                            Some('r') => '\r',
                             Some('t') => '\t',
                             Some('"') => '"',
                             Some('\\') => '\\',
                             _ => {
                                 return Err(FlockError::syntax(
-                                    "unknown escape (use \\n, \\t, \\\" or \\\\)",
+                                    "unknown escape (use \\n, \\r, \\t, \\\" or \\\\)",
                                     Span::new(line, col, 2),
                                 ))
                             }

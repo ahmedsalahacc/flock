@@ -54,6 +54,8 @@ pub const BUILTINS: &[&str] = &[
     "union",
     "intersect",
     "difference",
+    "assert",
+    "assert_eq",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -179,6 +181,9 @@ pub struct Checker {
     type_scope: Vec<(String, u32)>,
     /// Type parameters of each generic function, by global slot.
     fn_type_params: HashMap<u32, Vec<(String, u32)>>,
+    /// A generic function's bounds (`T: num`), as allowed kinds, by
+    /// position.
+    fn_type_bounds: HashMap<u32, Vec<u8>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
@@ -229,6 +234,7 @@ impl Checker {
             variant_names: HashMap::new(),
             type_scope: Vec::new(),
             fn_type_params: HashMap::new(),
+            fn_type_bounds: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
@@ -723,7 +729,8 @@ impl Checker {
     fn key_type(&mut self, t: &Ty, span: Span) -> CResult<()> {
         fn ok(c: &Checker, t: &Ty) -> Option<bool> {
             match c.tt.resolve(t) {
-                Ty::Int | Ty::Str | Ty::Bool => Some(true),
+                // A type parameter: checked where real types are used.
+                Ty::Int | Ty::Str | Ty::Bool | Ty::Param(_) => Some(true),
                 Ty::Tuple(ts) => {
                     let mut all = true;
                     for t in &ts {
@@ -1086,6 +1093,22 @@ impl Checker {
                 self.type_scope.clear();
                 if !tparams.is_empty() {
                     self.fn_type_params.insert(self.global_count, tparams);
+                    let kinds = def
+                        .bounds
+                        .iter()
+                        .map(|b| match b.as_deref() {
+                            Some("num") => K_NUM,
+                            Some("ord") => K_ORD,
+                            _ => K_ANY,
+                        })
+                        .collect();
+                    self.fn_type_bounds.insert(self.global_count, kinds);
+                }
+                if def.intrinsic && !crate::interp::stdlib::exists(&name) {
+                    return err(
+                        format!("`extern fn {name}`: there is no built-in implementation with that name"),
+                        def.span,
+                    );
                 }
                 if name == "main" {
                     if !def.params.is_empty() {
@@ -1487,6 +1510,12 @@ impl Checker {
                 Some(params) => {
                     let ids: Vec<u32> = params.iter().map(|(_, p)| *p).collect();
                     let map = self.tt.instantiate(&ids);
+                    // `T: num`: this use's `T` must be a number.
+                    if let Some(kinds) = self.fn_type_bounds.get(&slot) {
+                        for ((_, t), k) in map.iter().zip(kinds.iter()) {
+                            let _ = self.tt.restrict(t, *k);
+                        }
+                    }
                     self.tt.subst(&ty, &map)
                 }
                 None => ty,
@@ -1958,6 +1987,11 @@ impl Checker {
 
     fn check_fn(&mut self, def: &mut FnDef) -> CResult<()> {
         let name = def.name.clone().unwrap_or_default();
+        if def.intrinsic {
+            // Implemented in Rust: nothing to check but its signature.
+            def.frame_size = def.params.len() as u32;
+            return Ok(());
+        }
         let Some(Ty::Fn(params, ret)) = self.fn_sigs.get(&def.global).cloned() else {
             unreachable!("every function's signature is computed before its body")
         };
@@ -4146,6 +4180,27 @@ impl Checker {
                 }
                 let _ = self.tt.unify(&ta, &tb);
                 Ok(ta)
+            }
+            "assert" => {
+                arity(1)?;
+                self.check_against(&mut args[0], &Ty::Bool)?;
+                Ok(Ty::Unit)
+            }
+            "assert_eq" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let u = self.check_expr(&mut args[1], None)?;
+                if !self.eq_compatible(&t, &u) {
+                    return err(
+                        format!(
+                            "`assert_eq` compares {} with {}: they can never be equal",
+                            self.an(&t),
+                            self.an(&u)
+                        ),
+                        args[1].span,
+                    );
+                }
+                Ok(Ty::Unit)
             }
             "set" => {
                 arity(1)?;
