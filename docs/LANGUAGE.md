@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets, and string interpolation)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -101,10 +101,10 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.`. No `1e9` notation yet. Shown with a decimal: `3.0`. |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal: `3.0`. |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
-| string | `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Immutable. |
+| string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
@@ -1134,6 +1134,22 @@ xs[0]            // 10
 - Out-of-range indexes are a runtime error (`index 3 is out of bounds (length is 3)`).
 - Indexing is instant for arrays, ranges and ASCII strings. A string with non-ASCII characters is walked from the start, so looping over a long non-ASCII string by index is slow; `for ch in s` is fast for any string.
 
+### String interpolation
+
+`{...}` inside a string puts a value there, printed the way `show` prints it:
+
+```
+let name = "Ada"
+let score = 42
+show("{name} scored {score}")          // Ada scored 42
+show("next: {score + 1}, {[1, 2]}")    // next: 43, [1, 2]
+show("a set: {{1, 2}}")                // a set: {1, 2}
+```
+
+- Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
+- `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
+- A future must be awaited first: `"{await f}"`.
+
 ### Changing arrays
 
 Only arrays held in a `var` can be changed, element by element:
@@ -1241,7 +1257,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Modules / imports, string interpolation, `1e9` notation | Phase 7 |
+| Modules / imports | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |

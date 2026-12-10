@@ -1,0 +1,2 @@
+// The code inside `{...}` is checked like any expression, at its real place.
+show("a {1 +} b")

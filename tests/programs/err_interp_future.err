@@ -1,0 +1,5 @@
+error[check]: this is a future, not its value: `await` it to put the value in the string
+ --> tests/programs/err_interp_future.flk:3:12
+  |
+3 | show("got {f}")
+  |            ^

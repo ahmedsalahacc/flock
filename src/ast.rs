@@ -174,6 +174,8 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     /// `(1, "one")`: two or more values.
     Tuple(Vec<Expr>),
+    /// `"score: {score}"`: the pieces, joined as `show` prints them.
+    Interp(Vec<Expr>),
     /// `{"a": 1, "b": 2}`; `{:}` is an empty map.
     MapLit(Vec<(Expr, Expr)>),
     Unary(UnOp, Box<Expr>),
@@ -425,7 +427,7 @@ impl Defs {
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::Var { .. } => {}
-            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Interp(items) => {
                 items.iter().for_each(|x| self.visit_expr(x))
             }
             ExprKind::MapLit(entries) => entries.iter().for_each(|(k, v)| {

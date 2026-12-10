@@ -84,11 +84,25 @@ impl Keyword {
     }
 }
 
+/// A piece of an interpolated string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrPart {
+    Text(String),
+    /// The code between `{` and `}`, and where it starts.
+    Code {
+        source: String,
+        line: usize,
+        col: usize,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Int(i64),
     Float(f64),
     Str(Arc<str>),
+    /// A string with `{...}` parts: `"score: {score}"`.
+    InterpStr(Vec<StrPart>),
     Ident(String),
     Kw(Keyword),
     Plus,
@@ -129,7 +143,7 @@ impl TokenKind {
         match self {
             TokenKind::Int(n) => format!("number `{n}`"),
             TokenKind::Float(n) => format!("number `{n}`"),
-            TokenKind::Str(_) => "a string".into(),
+            TokenKind::Str(_) | TokenKind::InterpStr(_) => "a string".into(),
             TokenKind::Ident(s) => format!("name `{s}`"),
             TokenKind::Kw(k) => format!("keyword `{}`", k.as_str()),
             TokenKind::Newline => "end of line".into(),
@@ -237,6 +251,20 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                     i += 1;
                 }
             }
+            // An exponent: `1e9`, `2.5e-3`, `6E+23`. Always a float.
+            if !after_dot && matches!(chars.get(i), Some('e' | 'E')) {
+                let digits_at = match chars.get(i + 1) {
+                    Some('+' | '-') => i + 2,
+                    _ => i + 1,
+                };
+                if chars.get(digits_at).is_some_and(|c| c.is_ascii_digit()) {
+                    is_float = true;
+                    i = digits_at;
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                        i += 1;
+                    }
+                }
+            }
             let text: String = chars[start..i].iter().filter(|&&ch| ch != '_').collect();
             let len = i - start;
             col += len;
@@ -258,10 +286,70 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
         if c == '"' {
             let start_line = line;
             let mut text = String::new();
+            let mut parts = Vec::new();
             i += 1;
             col += 1;
             loop {
                 match chars.get(i) {
+                    // `{{` and `}}` are a literal brace.
+                    Some('{') if chars.get(i + 1) == Some(&'{') => {
+                        text.push('{');
+                        i += 2;
+                        col += 2;
+                    }
+                    Some('}') if chars.get(i + 1) == Some(&'}') => {
+                        text.push('}');
+                        i += 2;
+                        col += 2;
+                    }
+                    Some('}') => {
+                        return Err(FlockError::syntax(
+                            "a `}` on its own in a string: write `}}` for a brace (`{...}` puts a value in the string)",
+                            Span::new(line, col, 1),
+                        ))
+                    }
+                    Some('{') => {
+                        // `{expr}`: find the matching `}`, skipping strings
+                        // and nested braces inside the expression.
+                        let open_col = col;
+                        let mut depth = 0;
+                        let mut j = i + 1;
+                        let mut in_str = false;
+                        loop {
+                            match chars.get(j) {
+                                None | Some('\n') => {
+                                    return Err(FlockError::syntax(
+                                        "this `{` in a string has no closing `}` (write `{{` for a brace)",
+                                        Span::new(line, open_col, 1),
+                                    ))
+                                }
+                                Some('\\') if in_str => j += 1,
+                                Some('"') => in_str = !in_str,
+                                Some('{') if !in_str => depth += 1,
+                                Some('}') if !in_str && depth == 0 => break,
+                                Some('}') if !in_str => depth -= 1,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        let source: String = chars[i + 1..j].iter().collect();
+                        if source.trim().is_empty() {
+                            return Err(FlockError::syntax(
+                                "`{}` in a string needs a value inside, like `{score}` (write `{{` for a brace)",
+                                Span::new(line, open_col, j - i + 1),
+                            ));
+                        }
+                        if !text.is_empty() {
+                            parts.push(StrPart::Text(std::mem::take(&mut text)));
+                        }
+                        parts.push(StrPart::Code {
+                            source,
+                            line,
+                            col: open_col + 1,
+                        });
+                        col += j - i + 1;
+                        i = j + 1;
+                    }
                     None | Some('\n') => {
                         return Err(FlockError::syntax(
                             "unterminated string (missing closing `\"`)",
@@ -298,8 +386,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                     }
                 }
             }
+            let kind = if parts.is_empty() {
+                TokenKind::Str(text.into())
+            } else {
+                if !text.is_empty() {
+                    parts.push(StrPart::Text(text));
+                }
+                TokenKind::InterpStr(parts)
+            };
             tokens.push(Token {
-                kind: TokenKind::Str(text.into()),
+                kind,
                 span: Span::new(start_line, start_col, col - start_col),
             });
             continue;
@@ -438,6 +534,32 @@ mod tests {
             ]
         );
         assert_eq!(kinds("x = 0.5")[2], TokenKind::Float(0.5));
+    }
+
+    #[test]
+    fn exponents_are_floats() {
+        assert_eq!(kinds("1e9")[0], TokenKind::Float(1e9));
+        assert_eq!(kinds("2.5e-3")[0], TokenKind::Float(2.5e-3));
+        assert_eq!(kinds("6E+2")[0], TokenKind::Float(600.0));
+        // No digits after `e`: the number ends there.
+        assert_eq!(kinds("1e")[0], TokenKind::Int(1));
+    }
+
+    #[test]
+    fn interpolated_strings() {
+        assert_eq!(
+            kinds("\"a {x + 1} b {{c}}\"")[0],
+            TokenKind::InterpStr(vec![
+                StrPart::Text("a ".into()),
+                StrPart::Code {
+                    source: "x + 1".into(),
+                    line: 1,
+                    col: 5
+                },
+                StrPart::Text(" b {c}".into()),
+            ])
+        );
+        assert_eq!(kinds("\"{{plain}}\"")[0], TokenKind::Str("{plain}".into()));
     }
 
     #[test]

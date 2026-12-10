@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::lexer::{Keyword, Token, TokenKind};
+use crate::lexer::{Keyword, StrPart, Token, TokenKind};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
     let mut p = Parser {
@@ -21,6 +21,42 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         no_lambda: false,
     };
     p.program()
+}
+
+/// Parses the code inside `{...}` in a string, which starts at `line`,
+/// `col` of the file, as one expression.
+fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError> {
+    let shift = |mut span: Span| {
+        if span.line == 1 {
+            span.col += col - 1;
+        }
+        span.line += line - 1;
+        span
+    };
+    let mut tokens = crate::lexer::lex(source).map_err(|mut e| {
+        e.span = shift(e.span);
+        e
+    })?;
+    for t in &mut tokens {
+        t.span = shift(t.span);
+    }
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        no_struct: false,
+        no_lambda: false,
+    };
+    let e = p.expr(0).map_err(|mut e| {
+        // The end of this code is the `}` that closes it.
+        e.message = e
+            .message
+            .replace("found end of file", "found the closing `}`");
+        e
+    })?;
+    if !p.at(&TokenKind::Eof) {
+        return Err(p.error_here("`}` (the end of the value in the string)"));
+    }
+    Ok(e)
 }
 
 struct Parser {
@@ -897,6 +933,20 @@ impl Parser {
                 self.advance();
                 ExprKind::Str(crate::value::FStr::new(s))
             }
+            TokenKind::InterpStr(parts) => {
+                self.advance();
+                let mut pieces = Vec::new();
+                for part in parts {
+                    pieces.push(match part {
+                        StrPart::Text(t) => Expr {
+                            kind: ExprKind::Str(crate::value::FStr::new(t.into())),
+                            span,
+                        },
+                        StrPart::Code { source, line, col } => interp_expr(&source, line, col)?,
+                    });
+                }
+                ExprKind::Interp(pieces)
+            }
             TokenKind::Kw(Keyword::True) => {
                 self.advance();
                 ExprKind::Bool(true)
@@ -1559,6 +1609,10 @@ mod tests {
             ExprKind::Tuple(items) => {
                 let a: Vec<String> = items.iter().map(sexpr).collect();
                 format!("(tuple {})", a.join(" "))
+            }
+            ExprKind::Interp(items) => {
+                let a: Vec<String> = items.iter().map(sexpr).collect();
+                format!("(interp {})", a.join(" "))
             }
             ExprKind::MapLit(entries) => {
                 let a: Vec<String> = entries

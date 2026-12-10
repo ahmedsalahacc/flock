@@ -961,6 +961,13 @@ impl Interpreter {
                 let i = self.eval(index)?;
                 index_value(&t, &i).map_err(|m| rt(m, span))
             }
+            ExprKind::Interp(pieces) => {
+                let mut out = String::new();
+                for p in pieces {
+                    out.push_str(&self.eval(p)?.to_string());
+                }
+                Ok(Value::str(&out))
+            }
             ExprKind::MapLit(entries) => {
                 let mut m = imbl::OrdMap::new();
                 for (k, v) in entries {

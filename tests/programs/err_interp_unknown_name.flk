@@ -1,0 +1,2 @@
+// Names inside `{...}` are checked, and the error points inside the string.
+show("value: {missing}")

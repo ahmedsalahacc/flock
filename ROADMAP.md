@@ -222,7 +222,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
 - ✅ **Maps and sets**: `{str: int}` with literals `{"a": 1}`, `set(xs)`; persistent sorted trees (the `imbl` crate), so copies stay cheap and pod-safe, and iteration is in key order. `for (k, v) in m` unpacks.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
-- **String interpolation** `"score: {score}"` and `1e9` float notation.
+- ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)

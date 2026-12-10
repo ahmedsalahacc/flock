@@ -1987,6 +1987,19 @@ impl Checker {
                 }
                 Ok(t)
             }
+            ExprKind::Interp(pieces) => {
+                // Any value can go in a string, printed as `show` prints it.
+                for p in pieces.iter_mut() {
+                    let t = self.check_expr(p, None)?;
+                    if let Ty::Future(_) = self.tt.resolve(&t) {
+                        return err(
+                            "this is a future, not its value: `await` it to put the value in the string",
+                            p.span,
+                        );
+                    }
+                }
+                Ok(Ty::Str)
+            }
             ExprKind::MapLit(entries) => {
                 let (k, v) = match expected.map(|t| self.tt.resolve(t)) {
                     Some(Ty::Coll(Coll::Map, args)) => (args[0].clone(), args[1].clone()),
