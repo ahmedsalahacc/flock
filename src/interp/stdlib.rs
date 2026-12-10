@@ -77,10 +77,86 @@ const NAMES: &[&str] = &[
     // std.random
     "random.mix",
     "random.random_seed",
+    // std.io
+    "io.print",
+    "io.eprint",
+    "io.read_line",
+    // std.fs
+    "fs.read_file",
+    "fs.write_file",
+    "fs.append_file",
+    "fs.exists",
+    "fs.list_dir",
+    "fs.remove",
+    // std.env
+    "env.args",
+    "env.env",
+    // std.time
+    "time.now",
+    "time.clock",
+    "time.sleep",
+    // std.pod
+    "pods.await_any",
+    "pods.await_timeout",
+    "pods.cores",
 ];
 
 pub fn exists(name: &str) -> bool {
     NAMES.contains(&name)
+}
+
+/// What a built-in can do besides computing a value (see `Effect`).
+pub fn effect(name: &str) -> Effect {
+    match name {
+        // Reading the clock, the OS's randomness, the program's arguments
+        // or which thread runs: a different answer on different runs.
+        "time.now" | "time.clock" | "random.random_seed" | "env.args" | "env.env"
+        | "pods.cores" | "clock" | "thread_id" | "pod_id" => Effect::Nondet,
+        _ if name.starts_with("io.") || name.starts_with("fs.") => Effect::Io,
+        "time.sleep" | "show" | "exit" => Effect::Io,
+        _ => Effect::Pure,
+    }
+}
+
+/// What a function may do besides computing its result. The checker works
+/// out each function's effect from what it calls (design rule 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effect {
+    /// Only computes: the same arguments always give the same result.
+    Pure,
+    /// Reads something that changes between runs (the time, OS randomness).
+    Nondet,
+    /// Talks to the outside world (the console, files, sleeping).
+    Io,
+}
+
+impl Effect {
+    pub fn word(self) -> &'static str {
+        match self {
+            Effect::Pure => "pure",
+            Effect::Nondet => "nondet",
+            Effect::Io => "io",
+        }
+    }
+}
+
+/// `flock run main.flk a b`: the words after the file, for `env.args()`.
+static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_args(args: Vec<String>) {
+    *ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
+}
+
+/// A Result for a file operation: `Ok(v)`, or `Err` with a message that
+/// doesn't depend on the OS's wording.
+fn io_error(e: std::io::Error, path: &str) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => format!("{path}: there is no such file or folder"),
+        PermissionDenied => format!("{path}: permission denied"),
+        AlreadyExists => format!("{path}: it already exists"),
+        _ => format!("{path}: {e}"),
+    }
 }
 
 fn int(v: &Value) -> i64 {
@@ -465,6 +541,144 @@ impl Interpreter {
                 std::hash::Hash::hash(&(nanos, std::process::id(), self.thread_id), &mut h);
                 Value::Int((std::hash::Hasher::finish(&h) >> 1) as i64)
             }
+            // ---------- std.io ----------
+            "io.print" => {
+                self.rt
+                    .write_text(text(&a[0]))
+                    .map_err(|e| rt(e.to_string(), span))?;
+                Value::Unit
+            }
+            "io.eprint" => {
+                self.rt.flush();
+                eprintln!("{}", text(&a[0]));
+                Value::Unit
+            }
+            "io.read_line" => {
+                self.rt.flush();
+                let mut line = String::new();
+                match std::io::stdin().read_line(&mut line) {
+                    Ok(0) | Err(_) => self.none(),
+                    Ok(_) => {
+                        let line = line.strip_suffix('\n').unwrap_or(&line);
+                        let line = line.strip_suffix('\r').unwrap_or(line);
+                        self.some(Value::str(line))
+                    }
+                }
+            }
+
+            // ---------- std.fs ----------
+            "fs.read_file" => match std::fs::read_to_string(text(&a[0])) {
+                Ok(t) => self.ok(Value::str(&t)),
+                Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
+            },
+            "fs.write_file" | "fs.append_file" => {
+                use std::io::Write;
+                let path = text(&a[0]);
+                let r = if name == "fs.write_file" {
+                    std::fs::write(path, text(&a[1]))
+                } else {
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| f.write_all(text(&a[1]).as_bytes()))
+                };
+                match r {
+                    Ok(()) => self.ok(Value::Unit),
+                    Err(e) => self.err(Value::str(&io_error(e, path))),
+                }
+            }
+            "fs.exists" => Value::Bool(std::path::Path::new(text(&a[0])).exists()),
+            "fs.list_dir" => match std::fs::read_dir(text(&a[0])) {
+                Ok(entries) => {
+                    let mut names: Vec<String> = entries
+                        .filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect();
+                    names.sort();
+                    self.ok(strs(names.iter().map(String::as_str)))
+                }
+                Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
+            },
+            "fs.remove" => {
+                let path = std::path::Path::new(text(&a[0]));
+                let r = if path.is_dir() {
+                    std::fs::remove_dir(path)
+                } else {
+                    std::fs::remove_file(path)
+                };
+                match r {
+                    Ok(()) => self.ok(Value::Unit),
+                    Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
+                }
+            }
+
+            // ---------- std.env ----------
+            "env.args" => {
+                let args = ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                strs(args.iter().map(String::as_str))
+            }
+            "env.env" => match std::env::var(text(&a[0])) {
+                Ok(v) => self.some(Value::str(&v)),
+                Err(_) => self.none(),
+            },
+
+            // ---------- std.time ----------
+            "time.now" => Value::Float(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0),
+            ),
+            "time.clock" => Value::Float(self.rt.start.elapsed().as_secs_f64()),
+            "time.sleep" => {
+                let s = float(&a[0]);
+                if !(0.0..=1e9).contains(&s) {
+                    return Err(rt(format!("can't sleep for {s} seconds"), span));
+                }
+                std::thread::sleep(std::time::Duration::from_secs_f64(s));
+                Value::Unit
+            }
+
+            // ---------- std.pod ----------
+            "pods.await_any" => {
+                let cells: Vec<_> = items(&a[0], span)?
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Future(c) => Some(c.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if cells.is_empty() {
+                    return Err(rt("`await_any` needs at least one future", span));
+                }
+                // Check them all, then wait a little; most pods take far
+                // longer than this loop.
+                loop {
+                    if let Some(i) = cells.iter().position(|c| c.is_done()) {
+                        let v = self.await_future(&cells[i], span)?;
+                        return Ok(pair(Value::Int(i as i64), v));
+                    }
+                    cells[0].wait_done_for(std::time::Duration::from_millis(1));
+                }
+            }
+            "pods.await_timeout" => {
+                let Value::Future(cell) = &a[0] else {
+                    return Err(rt("`await_timeout` needs a future", span));
+                };
+                let s = float(&a[1]).max(0.0);
+                if cell.wait_done_for(std::time::Duration::from_secs_f64(s.min(1e9))) {
+                    let v = self.await_future(cell, span)?;
+                    self.some(v)
+                } else {
+                    self.none()
+                }
+            }
+            "pods.cores" => Value::Int(
+                std::thread::available_parallelism()
+                    .map(|n| n.get() as i64)
+                    .unwrap_or(1),
+            ),
             other => return Err(rt(format!("no built-in `{other}`"), span)),
         })
     }

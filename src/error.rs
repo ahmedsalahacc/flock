@@ -71,6 +71,12 @@ impl FlockError {
     /// 3 | show(1 / 0)
     ///   |        ^
     /// ```
+    /// The same error with a note added.
+    pub fn noted(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
     pub fn render(&self, file: &str, source: &str) -> String {
         // An error in an imported module: show that module's file and line.
         if let Some((file, text, span)) = crate::modules::locate(self.span) {

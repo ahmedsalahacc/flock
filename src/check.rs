@@ -1186,17 +1186,76 @@ impl Checker {
             let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
                 unreachable!("functions have function types")
             };
-            let gf = crate::gpu::compile(&def, &params, &ret).map_err(|mut e| {
-                e.notes.push(format!(
-                    "`{}` runs on the GPU because of `pod[gpu]` at line {}",
-                    def.name.as_deref().unwrap_or("?"),
-                    span.line
-                ));
-                e
-            })?;
+            let gf = match crate::gpu::compile(&def, &params, &ret) {
+                Ok(gf) => gf,
+                Err(mut e) => {
+                    // Effects (design rule 9): GPU code can only compute. When
+                    // what the GPU can't run is a call with an effect, say so.
+                    if let Some((what, effect, at)) = self.effect_of(slot, &mut HashSet::new()) {
+                        // The GPU compiler's error is about that call (it
+                        // points at the call or just after the callee).
+                        if at.line == e.span.line && e.span.col >= at.col {
+                            e.message = format!(
+                                "{what} is not allowed in pod[gpu]: it's {} ({}), and GPU code can only compute",
+                                effect.word(),
+                                match effect {
+                                    crate::interp::stdlib::Effect::Io => "it reaches the outside world",
+                                    _ => "it can give a different answer on each run",
+                                }
+                            );
+                        }
+                    }
+                    e.notes.push(format!(
+                        "`{}` runs on the GPU because of `pod[gpu]` at line {}",
+                        def.name.as_deref().unwrap_or("?"),
+                        span.line
+                    ));
+                    return Err(e);
+                }
+            };
             self.gpu_fns.insert(slot, Arc::new(gf));
         }
         Ok(())
+    }
+
+    /// The first call that makes function `slot` not pure, with the effect:
+    /// a built-in that does I/O or reads something that changes, or a
+    /// function that calls one. `None` if the function only computes.
+    fn effect_of(
+        &self,
+        slot: u32,
+        seen: &mut HashSet<u32>,
+    ) -> Option<(String, crate::interp::stdlib::Effect, Span)> {
+        use crate::interp::stdlib::{effect, Effect};
+        if !seen.insert(slot) {
+            return None;
+        }
+        let def = self.fn_defs.get(&slot)?;
+        let mut d = Defs::default();
+        d.add_body(&def.body);
+        for (res, name, span) in d.calls {
+            let found = match res {
+                Res::Builtin(b) => Some((format!("`{b}`"), effect(b))),
+                Res::Global(g) => match self.fn_defs.get(&g) {
+                    Some(f) if f.intrinsic => {
+                        let n = f.name.clone().unwrap_or_default();
+                        let e = effect(&n);
+                        Some((format!("`{n}`"), e))
+                    }
+                    Some(_) => self
+                        .effect_of(g, seen)
+                        .map(|(inner, e, _)| (format!("`{name}` (which calls {inner})"), e)),
+                    None => None,
+                },
+                _ => None,
+            };
+            if let Some((what, e)) = found {
+                if e != Effect::Pure {
+                    return Some((what, e, span));
+                }
+            }
+        }
+        None
     }
 
     /// Functions compiled for the GPU, by global slot.

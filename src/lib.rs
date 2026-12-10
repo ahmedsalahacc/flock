@@ -37,6 +37,10 @@ pub struct Session {
     defs: ast::Defs,
     /// `flock bench`: how to run pod calls.
     bench: Option<interp::BenchMode>,
+    /// `flock test`: don't call `main`; collect the `test_*` functions.
+    test_mode: bool,
+    /// The `test_*` functions found: name, global slot, where.
+    tests: Vec<(String, u32, error::Span)>,
 }
 
 impl Session {
@@ -49,6 +53,8 @@ impl Session {
             repl,
             defs: ast::Defs::default(),
             bench: None,
+            test_mode: false,
+            tests: Vec::new(),
         }
     }
 
@@ -82,7 +88,26 @@ impl Session {
                 return Err(e);
             }
         };
-        let main = if self.repl { None } else { out.main };
+        let main = if self.repl || self.test_mode {
+            None
+        } else {
+            out.main
+        };
+        if self.test_mode {
+            self.tests = program
+                .stmts
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    ast::StmtKind::Fn(def)
+                        if def.params.is_empty()
+                            && def.name.as_deref().is_some_and(|n| n.starts_with("test_")) =>
+                    {
+                        Some((def.name.clone().unwrap_or_default(), def.global, def.span))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
         match self.bench {
             Some(mode) => {
                 // Any function a pod runs may be sent to the GPU.
@@ -131,6 +156,34 @@ impl Session {
             self.interp.runtime().wait_for_pods();
         }
         result
+    }
+}
+
+/// One `test_*` function's outcome.
+pub struct TestResult {
+    pub name: String,
+    pub span: error::Span,
+    pub error: Option<FlockError>,
+}
+
+impl Session {
+    /// `flock test`: check and run `source` (its top-level code, not
+    /// `main`), then call each `test_*` function that takes no parameters.
+    /// A test fails when it stops with an error (like a failed `assert`).
+    pub fn run_tests(&mut self, source: &str) -> Result<Vec<TestResult>, FlockError> {
+        self.test_mode = true;
+        self.run(source)?;
+        let mut results = Vec::new();
+        for (name, slot, span) in std::mem::take(&mut self.tests) {
+            let r = self.interp.call_global(slot, span);
+            self.interp.runtime().wait_for_pods();
+            results.push(TestResult {
+                name,
+                span,
+                error: r.err(),
+            });
+        }
+        Ok(results)
     }
 }
 

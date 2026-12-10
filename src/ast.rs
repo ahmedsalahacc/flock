@@ -379,9 +379,16 @@ pub struct Defs {
     pub layouts: std::collections::HashMap<u32, Arc<StructLayout>>,
     /// Enum variants by (enum id, variant index).
     pub variants: std::collections::HashMap<(u32, u32), Arc<VariantLayout>>,
+    /// Every call of a named function or built-in seen: the callee and where.
+    pub calls: Vec<(Res, String, Span)>,
 }
 
 impl Defs {
+    /// The functions, lambdas and calls in one function body.
+    pub fn add_body(&mut self, body: &Block) {
+        self.visit_block(body);
+    }
+
     /// Add the functions and lambdas of a checked program.
     pub fn add_program(&mut self, program: &Program) {
         for stmt in &program.stmts {
@@ -464,6 +471,9 @@ impl Defs {
                 self.visit_expr(b);
             }
             ExprKind::Call { callee, args } | ExprKind::Pod { callee, args, .. } => {
+                if let ExprKind::Var { name, res } = &callee.kind {
+                    self.calls.push((*res, name.clone(), callee.span));
+                }
                 self.visit_expr(callee);
                 args.iter().for_each(|x| self.visit_expr(x));
             }

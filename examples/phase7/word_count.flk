@@ -1,0 +1,41 @@
+// The 10 most common words in a text file:
+//   flock run examples/phase7/word_count.flk examples/phase7/book.txt
+import std.env
+import std.fs
+import std.string
+import std.list
+import std.map
+
+fn words(text: str) -> [str] {
+  // Letters and digits make words; everything else separates them.
+  var cleaned: [str] = []
+  for c in string.lower(text) {
+    let code = string.char_code(c)
+    let keep = (code >= 97 and code <= 122) or string.is_digit(c) or code > 127
+    cleaned = push(cleaned, if keep { c } else { " " })
+  }
+  return filter(string.split(string.join(cleaned, ""), " "), (w) => w != "")
+}
+
+fn main() {
+  let args = env.args()
+  if len(args) == 0 {
+    show("usage: flock run word_count.flk <file>")
+    return
+  }
+  match fs.read_file(args[0]) {
+    Err(e) => show("can't read it: {e}"),
+    Ok(text) => {
+      var counts: {str: int} = {:}
+      for w in words(text) {
+        counts[w] = map.get_or(counts, w, 0) + 1
+      }
+      // Most frequent first; equal counts stay in alphabetical order.
+      let top = list.take(list.sort_by(map.entries(counts), (p) => -p.1), 10)
+      for (word, n) in top {
+        show("{n}\t{word}")
+      }
+      show("{len(counts)} different words")
+    }
+  }
+}

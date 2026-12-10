@@ -13,7 +13,7 @@ show(string.join(list.reverse(words), "-"))  // sat-cat-the
 
 `import std.list.{sort, sum}` lets you write `sort(...)` and `sum(...)` alone.
 
-Every function here is **pure**: it only computes a new value from its arguments, so it works the same in every kind of pod (but not in `pod[gpu]`, which runs only `f32` code). Things that can fail return an `Option` or a `Result` instead of stopping the program.
+Most functions here are **pure**: they only compute a new value from their arguments, so they work the same in every kind of pod. The ones that reach the outside world (`std.io`, `std.fs`, `time.sleep`) or read something that changes between runs (`time.now`, `env.args`, `random_seed`) have an **effect**; see [Effects](#effects). Things that can fail return an `Option` or a `Result` instead of stopping the program.
 
 Built in, with no import: everything in the [Built-in functions](LANGUAGE.md#built-in-functions) table, the map and set functions (`get`, `insert`, `remove`, `contains`, `keys`, `values`, `union`, `intersect`, `difference`, see [Maps and sets](LANGUAGE.md#maps-and-sets)), `Option`, `Result`, and:
 
@@ -160,6 +160,108 @@ enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj({str: Json}
 
 Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)`.
 
+## `std.io`
+
+| Function | |
+|---|---|
+| `print(text)` | prints without a newline (`show` adds one) |
+| `eprint(text)` | prints a line to standard error |
+| `read_line()` | `Option[str]`: the next line of input without its line ending, or `None` at the end of the input |
+
+## `std.fs`
+
+Paths are relative to the folder `flock` runs in. Errors are messages like `"notes.txt: there is no such file or folder"`.
+
+| Function | Result |
+|---|---|
+| `read_file(path)` | `Result[str, str]` |
+| `read_lines(path)` | `Result[[str], str]`: the lines without their endings |
+| `write_file(path, text)` | `Result[(), str]`: creates the file or replaces what it had |
+| `append_file(path, text)` | `Result[(), str]`: adds to the end (creating the file if needed) |
+| `exists(path)` | `bool` |
+| `list_dir(path)` | `Result[[str], str]`: the names in a folder, sorted |
+| `remove(path)` | `Result[(), str]`: deletes a file or an empty folder |
+
+```
+import std.fs
+
+match fs.read_lines("todo.txt") {
+  Ok(lines) => show("{len(lines)} things to do"),
+  Err(e) => show("no list: {e}"),
+}
+```
+
+## `std.env`
+
+| Function | |
+|---|---|
+| `args()` | `[str]`: the words after the file name, `flock run main.flk a b` gives `["a", "b"]` (empty inside an isolated pod) |
+| `env(name)` | `Option[str]`: an environment variable |
+
+## `std.time`
+
+| Function | |
+|---|---|
+| `now()` | seconds since 1970-01-01 UTC, as a float |
+| `clock()` | seconds since the program started (same as the built-in `clock()`) |
+| `sleep(seconds)` | waits |
+
+## `std.pods`
+
+(`pod` is a keyword, so this module is `pods`.)
+
+| Function | |
+|---|---|
+| `await_all(fs)` | `[T]`: waits for every future, values in the same order |
+| `await_any(fs)` | `(int, T)`: waits for the first future to finish; its position and value |
+| `await_timeout(f, seconds)` | `Option[T]`: the value, or `None` if the pod isn't done in time (it keeps running; await it again later) |
+| `pmap(xs, f)` | like `map`, with the work split into one `pod[thread]` per core; results in order |
+| `cores()` | how many threads the computer runs at once |
+
+```
+import std.pods
+
+fn slow_square(x: int) -> int { return x * x }
+show(pods.pmap([1, 2, 3, 4], slow_square))       // [1, 4, 9, 16]
+```
+
+---
+
+## Effects
+
+Every function has an **effect**, worked out by the checker from what it calls:
+
+| Effect | Means | Built-ins with it |
+|---|---|---|
+| pure | only computes: the same arguments always give the same result | everything not listed below |
+| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `thread_id`, `pod_id` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep` |
+
+A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
+
+```
+error[check]: `fs.read_file` is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
+```
+
+You don't write effects anywhere: they are inferred.
+
+---
+
+## Testing: `flock test`
+
+`flock test <file or folder>` runs every function whose name starts with `test_` (and takes no parameters) in each `.flk` file, and reports each one:
+
+```
+tests/std/list_test.flk
+  ok    test_sort
+  FAIL  test_sum (line 12)
+        error[runtime]: assertion failed: 6 is not equal to 7
+        ...
+13 passed, 1 failed
+```
+
+A test fails when it stops with an error, usually a failed `assert` or `assert_eq`. The file's top-level code runs first; `main` is not called. The exit code is non-zero when anything fails. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
+
 ---
 
 ## Generic bounds
@@ -175,4 +277,4 @@ Calling them with something else is a check error (`list.sum(["a"])`: "expected 
 
 ## How the library is built
 
-The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec` and most of `random`, is plain Flock.
+The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec`, `pods.pmap` and most of `random`, is plain Flock.

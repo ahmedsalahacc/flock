@@ -195,6 +195,12 @@ impl Runtime {
     }
 
     /// Write one line of program output.
+    /// `io.print`: program output without a newline.
+    fn write_text(&self, text: &str) -> std::io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        write!(out, "{text}")
+    }
+
     fn show_line(&self, line: &str) -> std::io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(out, "{line}")
@@ -358,7 +364,7 @@ impl Drop for CompleteOnDrop {
 /// Maximum nested function calls before reporting a stack overflow.
 pub const MAX_DEPTH: usize = 10_000;
 
-pub(crate) mod stdlib;
+pub mod stdlib;
 
 /// Non-error ways to leave a block.
 enum Ctrl {
@@ -512,6 +518,14 @@ impl Interpreter {
             last = None;
         }
         Ok(last)
+    }
+
+    /// `flock test`: call the function in global `slot` with no arguments.
+    pub fn call_global(&mut self, slot: u32, span: Span) -> Result<(), FlockError> {
+        let f = self.globals[slot as usize].clone();
+        self.call_value(f, vec![], span)
+            .map(|_| ())
+            .map_err(|c| self.top_level(c))
     }
 
     /// Size the globals and frames for checked `programs` and create their

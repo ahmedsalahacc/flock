@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets, string interpolation and modules)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phases 1–7)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -37,9 +37,10 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 ## Running Flock
 
 ```
-flock run <file.flk>      Check, then run a program
+flock run <file.flk> [args]  Check, then run a program (args: see std.env)
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
+flock test <file|folder>  Run every test_* function (see STDLIB.md)
 flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)
@@ -107,7 +108,7 @@ fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can ca
 - Imports go at the top level of a file.
 - Isolated pods get the same modules, without reading the files again.
 
-The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`) is described in [STDLIB.md](STDLIB.md).
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
 
 ---
 
