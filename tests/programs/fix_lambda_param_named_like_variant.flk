@@ -1,0 +1,4 @@
+// QA (#17): a lambda parameter named like a variant hid the variant.
+enum Shape { Circle(int), Sq }
+let g = (Sq) => Sq + 1
+show(g(1))

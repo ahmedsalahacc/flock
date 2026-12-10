@@ -1,0 +1,5 @@
+error[check]: `Sq` is a variant of `Shape`, so a parameter can't use that name: pick another one
+ --> tests/programs/fix_lambda_param_named_like_variant.flk:3:10
+  |
+3 | let g = (Sq) => Sq + 1
+  |          ^^

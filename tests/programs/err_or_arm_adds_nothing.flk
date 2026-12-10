@@ -1,0 +1,4 @@
+// An arm whose alternatives are all handled already is never reached.
+enum L { Red, Green, Blue }
+let l = Green
+show(match l { Red => 1, Green => 2, Green | Red => 3, Blue => 4 })

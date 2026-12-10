@@ -1,0 +1,35 @@
+// Review of PR #13 follow-up: a very long enum chain sent to and back from
+// an isolated pod used to overflow the native stack while being encoded or
+// decoded. Both now use a work list.
+enum List { Nil, Cons(int, List) }
+
+fn build(n: int) -> List {
+  var l = Nil
+  for i in 0..n { l = Cons(i, l) }
+  return l
+}
+
+fn count(l: List) -> int {
+  var n = 0
+  var cur = l
+  var going = true
+  while going {
+    match cur {
+      Cons(_, rest) => {
+        n = n + 1
+        cur = rest
+      }
+      Nil => { going = false }
+    }
+  }
+  return n
+}
+
+fn same(l: List) -> List { return l }
+
+fn main() {
+  let l = build(1_000_000)
+  show(await pod[isolated] count(l))
+  let back = await pod[isolated] same(l)
+  show(count(back), back == l)
+}

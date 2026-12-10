@@ -1,0 +1,5 @@
+error[check]: the standard library has no module `nope` (it has: math)
+ --> tests/programs/err_module_no_std.flk:2:1
+  |
+2 | import std.nope
+  | ^^^^^^

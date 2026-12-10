@@ -1,0 +1,5 @@
+error[check]: module `geometry` has no public `sq` (only names marked `pub` can be imported)
+ --> tests/programs/err_module_import_private.flk:2:34
+  |
+2 | import "./modules/geometry.flk".{sq}
+  |                                  ^^

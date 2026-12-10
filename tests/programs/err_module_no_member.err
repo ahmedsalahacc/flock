@@ -1,0 +1,5 @@
+error[check]: module `math` has no `tau`
+ --> tests/programs/err_module_no_member.flk:3:10
+  |
+3 | show(math.tau)
+  |          ^

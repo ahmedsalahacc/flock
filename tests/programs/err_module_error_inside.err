@@ -1,0 +1,5 @@
+error[check]: cannot apply `+` to int and str (use str(x) to turn a value into a string)
+ --> tests/programs/modules/broken.flk:3:12
+  |
+3 |   return n + "x"
+  |            ^

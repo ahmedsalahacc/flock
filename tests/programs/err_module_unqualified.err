@@ -1,0 +1,5 @@
+error[check]: unknown name `dist`
+ --> tests/programs/err_module_unqualified.flk:3:6
+  |
+3 | show(dist)
+  |      ^^^^

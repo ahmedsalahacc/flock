@@ -11,6 +11,7 @@ pub mod error;
 pub mod gpu;
 pub mod interp;
 pub mod lexer;
+pub mod modules;
 pub mod parser;
 pub mod types;
 pub mod value;
@@ -71,7 +72,8 @@ impl Session {
 
     /// Check and run `source`. Nothing runs if the checker finds an error.
     pub fn run(&mut self, source: &str) -> Result<Option<Value>, FlockError> {
-        let mut program = parser::parse(lexer::lex(source)?)?;
+        let (mut program, source) = modules::load(source)?;
+        let source = source.as_str();
         let saved = self.checker.clone();
         let out = match self.checker.check_program(&mut program) {
             Ok(out) => out,
@@ -202,8 +204,8 @@ pub fn run_worker() -> std::process::ExitCode {
     let mut programs = Vec::new();
     let mut defs = ast::Defs::default();
     for src in &req.sources {
-        let checked = lexer::lex(src)
-            .and_then(parser::parse)
+        let checked = modules::load(src)
+            .map(|(p, _)| p)
             .and_then(|mut p| checker.check_program(&mut p).map(|_| p));
         match checked {
             Ok(p) => {
@@ -260,7 +262,7 @@ pub fn run_worker() -> std::process::ExitCode {
 /// `flock gpu-plan`: check a program and describe how each `pod[gpu]`
 /// function is split into GPU kernels (with their WGSL code if `wgsl`).
 pub fn gpu_plan(source: &str, wgsl: bool) -> Result<String, FlockError> {
-    let mut program = parser::parse(lexer::lex(source)?)?;
+    let (mut program, _) = modules::load(source)?;
     let mut checker = Checker::new(false);
     checker.check_program(&mut program)?;
     let mut fns: Vec<_> = checker.gpu_fns().into_values().collect();
@@ -285,6 +287,6 @@ pub fn gpu_plan(source: &str, wgsl: bool) -> Result<String, FlockError> {
 
 /// Lex, parse and check a program without running it.
 pub fn check_source(source: &str) -> Result<(), FlockError> {
-    let mut program = parser::parse(lexer::lex(source)?)?;
+    let (mut program, _) = modules::load(source)?;
     Checker::new(false).check_program(&mut program).map(|_| ())
 }
