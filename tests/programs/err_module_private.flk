@@ -1,0 +1,3 @@
+// Only names marked `pub` can be used from another module.
+import "modules/geometry"
+show(geometry.sq(2.0))

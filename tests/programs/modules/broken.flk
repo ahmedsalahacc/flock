@@ -1,0 +1,4 @@
+// A module with a type error on line 3.
+pub fn half(n: int) -> int {
+  return n + "x"
+}

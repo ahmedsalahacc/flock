@@ -1,0 +1,4 @@
+// `m[k]` with a key that is not in the map stops the program; `get`
+// returns an Option instead.
+let m = {"a": 1}
+show(m["zed"])

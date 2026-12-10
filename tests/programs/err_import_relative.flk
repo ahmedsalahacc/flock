@@ -1,0 +1,2 @@
+// Imports are paths from the project root, like Go: no `./` and no `.flk`.
+import "./modules/geometry.flk"

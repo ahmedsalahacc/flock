@@ -1,0 +1,5 @@
+error[syntax]: an import names a module, not a file: write `import "modules/geometry"` (paths start at the project root, without `.flk`)
+ --> tests/programs/err_import_relative.flk:2:1
+  |
+2 | import "./modules/geometry.flk"
+  | ^^^^^^

@@ -1,0 +1,4 @@
+// A bound on your own generic function: callers must pass a number.
+fn twice[T: num](x: T) -> [T] { return [x, x] }
+show(twice(2), twice(1.5))
+show(twice("a"))

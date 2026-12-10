@@ -1,0 +1,5 @@
+// Matching on a tuple checks every combination.
+let m = match (true, false) {
+  (true, true) => 1,
+  (false, _) => 2,
+}

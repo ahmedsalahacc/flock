@@ -702,7 +702,13 @@ fn pipeline_demo_loses_only_crashed_frames() {
 #[test]
 fn examples_check() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let on_purpose = ["bad.flk", "type_err.flk", "unused.flk", "bad_gpu.flk"];
+    let on_purpose = [
+        "bad.flk",
+        "type_err.flk",
+        "unused.flk",
+        "bad_gpu.flk",
+        "bad_effect.flk",
+    ];
     for dir in fs::read_dir(&root).unwrap() {
         for f in fs::read_dir(dir.unwrap().path()).unwrap() {
             let path = f.unwrap().path();
@@ -812,4 +818,102 @@ fn gpu_plan_command() {
     let (ok, stdout, _) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/softmax.flk"], &[]);
     assert!(ok);
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");
+}
+
+// `flock test`: the standard library's own tests pass.
+#[test]
+fn std_library_tests_pass() {
+    let (ok, out, err) = flock_with_input(&["test", "tests/std/"], "");
+    assert!(ok, "flock test tests/std/ failed:\n{out}{err}");
+    assert!(out.contains(" passed, 0 failed"), "{out}");
+}
+
+// `flock test`: a failing test is reported with its name and the error,
+// and the exit code says so.
+#[test]
+fn flock_test_reports_failures() {
+    let dir = std::env::temp_dir().join(format!("flock-tests-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.flk");
+    fs::write(
+        &file,
+        "fn test_good() { assert_eq(1 + 1, 2) }\n\
+         fn test_bad() { assert_eq([1, 2], [1, 3]) }\n\
+         fn helper() { assert(false) }\n\
+         fn main() { assert(false) }\n",
+    )
+    .unwrap();
+    let (ok, out, _) = flock_with_input(&["test", file.to_str().unwrap()], "");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!ok, "a failing test must fail the run:\n{out}");
+    assert!(out.contains("  ok    test_good"), "{out}");
+    assert!(out.contains("  FAIL  test_bad (line 2)"), "{out}");
+    assert!(
+        out.contains("assertion failed: [1, 2] is not equal to [1, 3]"),
+        "{out}"
+    );
+    // `main` and functions not named `test_*` aren't run.
+    assert!(out.contains("1 passed, 1 failed"), "{out}");
+}
+
+// `flock run file.flk a b`: the words after the file are `env.args()`.
+#[test]
+fn program_arguments() {
+    let (ok, out, err) = run_temp("args", "import std.env\nshow(env.args())\n", &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[]\n");
+    let dir = std::env::temp_dir().join(format!("flock-args2-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.flk");
+    fs::write(&file, "import std.env\nshow(env.args())\n").unwrap();
+    let (ok, out, err) = flock_with_input(&["run", file.to_str().unwrap(), "x", "y z"], "");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[\"x\", \"y z\"]\n");
+}
+
+// `io.read_line` reads standard input line by line, and gives None at the end.
+#[test]
+fn read_line_from_stdin() {
+    let dir = std::env::temp_dir().join(format!("flock-stdin-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("r.flk");
+    fs::write(
+        &file,
+        "import std.io\nio.print(\"name? \")\nshow(io.read_line(), io.read_line(), io.read_line())\n",
+    )
+    .unwrap();
+    let (ok, out, err) = flock_with_input(&["run", file.to_str().unwrap()], "Ada\r\nBob\n");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "name? Some(\"Ada\") Some(\"Bob\") None\n");
+}
+
+// Imports are paths from the project root (the folder with `flock.mod`), like
+// Go: the same program gives the same result from the root or a subfolder,
+// and from any working directory.
+#[test]
+fn imports_start_at_the_project_root() {
+    let want = "5.0\n10.0\n";
+    for file in [
+        "tests/projects/game/main.flk",
+        "tests/projects/game/app/main.flk",
+    ] {
+        let (ok, out, err) = flock_with_input(&["run", file], "");
+        assert!(ok, "{file}: {err}");
+        assert_eq!(out, want, "{file}");
+    }
+    // Run from inside the project, with a path relative to there.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", "main.flk"])
+        .current_dir(root.join("tests/projects/game/app"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), want);
 }

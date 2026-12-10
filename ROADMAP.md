@@ -38,7 +38,7 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 | REPL | `rustyline` |
 | Pod serialization | `serde` + `postcard` (or `bincode`) |
 | GPU | `wgpu`, `pollster`, `bytemuck` |
-| Maps and sets (Phase 7) | `im` (persistent collections) |
+| Maps and sets (Phase 7) | `imbl` (persistent sorted collections) |
 | Games (Phase 9) | `winit` (window, input), `wgpu` (2D drawing), `image`, `ab_glyph` (text), `rodio` (audio) |
 | Tests | `cargo test` + golden-file runner (`tests/programs/*.flk` + `*.out`) |
 
@@ -197,7 +197,7 @@ flock run   examples/phase6/train.flk        # chained GPU steps vs awaiting eve
 flock gpu-plan tests/gpu/fusion.flk          # which kernels were fused
 ```
 
-### Phase 7 — Standard library  *(~4–6 weekends, in four steps)*
+### Phase 7 — Standard library  *(~4–6 weekends, in four steps)*  ✅ done
 Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for real programs. This phase makes it a usable general-purpose language. It comes before the remaining GPU and compiler work because every later phase (games, demos, the native compiler's test suite) needs it.
 
 **Step 0: speed prep (~2–3 evenings, before anything else in this phase)**  ✅ done (PR #12)
@@ -219,13 +219,13 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **Generics** on functions, structs and enums: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
 - ✅ **Enums with data + `match`** (checked for exhaustiveness, including nested patterns): `enum Shape { Circle(float), Rect { width: float, length: float } }`. Variants hold unnamed values (matched by position) or named fields (matched by name, `..` skips the rest); patterns also cover ints, strings, bools, ranges, `|` and `if` guards; arms are expressions, so any arm can start a pod.
 - ✅ **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
-- **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
-- **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
-- **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
-- **String interpolation** `"score: {score}"` and `1e9` float notation.
-- **Deep recursive values** (follow-up from the PR #13 review): freeing a long `enum List { Nil, Cons(int, List) }` chain is done in a loop, but `==` and `str`/`show` on chains of millions of links still recurse and can overflow the native stack. Make them loop, or stop with a Flock error.
+- ✅ **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
+- ✅ **Maps and sets**: `{str: int}` with literals `{"a": 1}`, `set(xs)`; persistent sorted trees (the `imbl` crate), so copies stay cheap and pod-safe, and iteration is in key order. `for (k, v) in m` unpacks.
+- ✅ **Modules**: `import std.string`, `import "game/player"` (Go-style: paths from the project root, which `flock.mod` marks; a folder is one module), `as`, `.{names}`; `pub` marks what a module exports.
+- ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
+- ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 
-**Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
+**Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)  ✅ done: see [docs/STDLIB.md](docs/STDLIB.md)
 
 | Module | Contents |
 |---|---|
@@ -238,7 +238,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 | `std.random` | **Seeded generator as a value**: `let (n, rng) = next_int(rng, 1, 6)`. Deterministic, so it's `pure` and the same seed gives the same result in any pod. `random_seed()` (OS randomness) is the only `nondet` part. |
 | `std.json` | `parse` → `Result`, `stringify` (config files, save games) |
 
-**Step C: effects** (tagged `io`/`nondet`)
+**Step C: effects** (tagged `io`/`nondet`)  ✅ done: inferred effects, `pod[gpu]` rejects io/nondet; `std.io`, `fs`, `env`, `time`, `pods` (`pod` is a keyword); `flock test`
 
 | Module | Contents |
 |---|---|
@@ -252,11 +252,11 @@ Plus `flock test <dir>` that runs every `test_*` function and reports failures w
 
 **Done when / try it yourself**
 ```
-flock run  examples/phase7/word_count.flk book.txt   # fs + string + map: top 10 words
+flock run  examples/phase7/word_count.flk examples/phase7/book.txt   # fs + string + map: top 10 words
 flock run  examples/phase7/dice.flk                   # seeded random: same output every run
-flock run  examples/phase7/config.flk                 # json + Result + match on a bad file
+flock run  examples/phase7/config.flk examples/phase7/broken.json   # json + Result + ? on a bad file
 flock check examples/phase7/bad_effect.flk           # "read_file is not allowed in pod[gpu]"
-flock test std/                                       # the library's own tests
+flock test tests/std/                                 # the library's own tests
 ```
 
 ### Phase 8 — Performance  *(~3–4 weekends, after Phase 7)*

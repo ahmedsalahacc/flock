@@ -1,0 +1,9 @@
+// QA: an arm `Red | Green` after a `Red` arm still handles `Green`, so it
+// is reached. It was reported as "never reached".
+enum L { Red, Green, Blue }
+
+fn name(l: L) -> int {
+  return match l { Red => 1, Red | Green => 2, Blue => 3 }
+}
+
+show(name(Red), name(Green), name(Blue))

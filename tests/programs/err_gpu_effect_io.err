@@ -1,0 +1,6 @@
+error[check]: `fs.read_file` is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
+ --> tests/programs/err_gpu_effect_io.flk:6:28
+  |
+6 |   let config = fs.read_file("scale.txt")
+  |                            ^
+  = note: `scale` runs on the GPU because of `pod[gpu]` at line 10

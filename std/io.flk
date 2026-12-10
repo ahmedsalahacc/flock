@@ -1,0 +1,8 @@
+// std.io: the console. (`show` prints values with a newline; it's built in.)
+
+// Prints the text without a newline after it.
+pub extern fn print(text: str)
+// Prints the text and a newline to standard error.
+pub extern fn eprint(text: str)
+// The next line typed (or piped) in, without its newline; None at the end of the input.
+pub extern fn read_line() -> Option[str]

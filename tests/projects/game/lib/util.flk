@@ -1,0 +1,4 @@
+// Imports are from the project root here too, not from lib/.
+import "geometry"
+
+pub fn origin() -> geometry.Point { return geometry.Point { x: 0.0, y: 0.0 } }

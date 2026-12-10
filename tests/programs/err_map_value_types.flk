@@ -1,0 +1,2 @@
+// Every value in a map has the same type.
+let m = {"a": 1, "b": "x"}

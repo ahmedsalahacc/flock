@@ -1,0 +1,5 @@
+error[check]: an int isn't a tuple, so it has no `.0`
+ --> tests/programs/err_tuple_index_on_int.flk:3:7
+  |
+3 | show(x.0)
+  |       ^

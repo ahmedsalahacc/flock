@@ -1,0 +1,5 @@
+error[check]: `get` needs a map, found a [int]
+ --> tests/programs/err_get_needs_map.flk:2:10
+  |
+2 | show(get([1], 0))
+  |          ^

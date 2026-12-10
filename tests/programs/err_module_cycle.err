@@ -1,0 +1,5 @@
+error[check]: modules can't import each other in a circle: "modules/cycle_a" is already being imported
+ --> tests/programs/modules/cycle_b.flk:1:1
+  |
+1 | import "modules/cycle_a"
+  | ^^^^^^

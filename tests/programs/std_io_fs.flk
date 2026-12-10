@@ -1,0 +1,25 @@
+// std.io, std.fs, std.env, std.time and std.pods.
+import std.io
+import std.fs
+import std.env
+import std.time
+import std.pods
+
+fn slow(n: int) -> int {
+  time.sleep(0.05 * float(n))
+  return n
+}
+
+fn main() {
+  io.print("no newline, ")
+  io.print("then one\n")
+  show(env.args(), env.env("NOPE_NOT_SET"))
+  let path = "target_std_io_fs_test.txt"
+  show(fs.write_file(path, "a\nb\n"), fs.append_file(path, "c\n"), fs.read_lines(path), fs.exists(path))
+  show(fs.remove(path), fs.exists(path), fs.read_file(path))
+  show(time.now() > 1.0e9, time.clock() >= 0.0)
+  show(pods.await_all([pod[thread] slow(1), pod[thread] slow(0)]))
+  show(pods.await_any([pod[thread] slow(4), pod[thread] slow(0)]))
+  show(pods.await_timeout(pod[thread] slow(10), 0.01), pods.await_timeout(pod[thread] slow(0), 2.0))
+  show(pods.pmap([1, 2, 3, 4, 5], (x) => x * x), pods.cores() > 0)
+}

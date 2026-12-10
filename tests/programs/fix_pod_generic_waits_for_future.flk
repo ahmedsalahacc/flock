@@ -1,0 +1,11 @@
+// QA: a pod calling a generic function didn't wait for a future argument:
+// `T` became `Future[int]`, and the isolated pod failed at run time.
+fn i[T](x: T) -> T { return x }
+fn g() -> int { return 1 }
+fn pair[A, B](a: A, b: B) -> (A, B) { return (a, b) }
+
+fn main() {
+  show(await pod[isolated] i(pod[thread] g()))
+  show(await pod[thread] i(pod[thread] g()) + 1)
+  show(await pod[isolated] pair(pod[thread] g(), "x"))
+}

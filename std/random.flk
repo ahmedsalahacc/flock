@@ -1,0 +1,57 @@
+// std.random: random numbers from a seeded generator. The generator is a
+// value: each call returns a number and the next generator, so the same
+// seed always gives the same numbers, in any pod.
+//
+//   var rng = random.new(42)
+//   let (die, rng2) = random.next_int(rng, 1, 6)
+
+pub struct Rng { state: int }
+
+// SplitMix64, in Rust (it needs wrapping arithmetic): a number and the next state.
+extern fn mix(state: int) -> (int, int)
+
+// A seed from the operating system: different on every run.
+pub extern fn random_seed() -> int
+
+pub fn new(seed: int) -> Rng { return Rng { state: seed } }
+
+// A number from 0 up to 2^63 - 1.
+pub fn next(rng: Rng) -> (int, Rng) {
+  let (n, state) = mix(rng.state)
+  return (n, Rng { state: state })
+}
+
+// A whole number from `lo` to `hi`, both included.
+pub fn next_int(rng: Rng, lo: int, hi: int) -> (int, Rng) {
+  if hi < lo { return (lo, rng) }
+  let (n, next_rng) = next(rng)
+  return (lo + n % (hi - lo + 1), next_rng)
+}
+
+// A number from 0.0 up to (not including) 1.0.
+pub fn next_float(rng: Rng) -> (float, Rng) {
+  let (n, next_rng) = next(rng)
+  return (float(n % 9007199254740992) / 9007199254740992.0, next_rng)
+}
+
+// The elements in a random order.
+pub fn shuffle[T](rng: Rng, xs: [T]) -> ([T], Rng) {
+  var out = xs
+  var r = rng
+  var i = len(out) - 1
+  while i > 0 {
+    let (j, r2) = next_int(r, 0, i)
+    r = r2
+    let tmp = out[i]
+    out[i] = out[j]
+    out[j] = tmp
+    i = i - 1
+  }
+  return (out, r)
+}
+
+// One element, picked at random (the array must not be empty).
+pub fn choice[T](rng: Rng, xs: [T]) -> (T, Rng) {
+  let (i, r) = next_int(rng, 0, len(xs) - 1)
+  return (xs[i], r)
+}

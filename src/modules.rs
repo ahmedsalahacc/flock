@@ -1,0 +1,495 @@
+//! `import`: finds the modules a program uses, parses them, and puts them
+//! in front of the program as one combined program.
+//!
+//! - `import std.math` is a module of the standard library (`std/*.flk`,
+//!   built into the `flock` binary).
+//! - `import "geometry"` / `import "game/enemies"` is a module of the
+//!   project, like a Go package: the path starts at the project root (the
+//!   folder with `flock.mod`, or the main file's folder), and names either
+//!   `geometry.flk` or a folder `geometry/` whose `.flk` files together make
+//!   one module.
+//!
+//! Each module's top-level names are renamed to `module.name` (`math.sqrt`),
+//! so modules can't clash with each other or with the program; the checker
+//! resolves a module's own names, and `alias.name` from other modules (see
+//! `Checker::global_name`). A `Module` marker statement before each part
+//! says which module the statements after it belong to.
+//!
+//! Module code keeps its own line numbers: module `i` (1, 2, ...) has its
+//! lines moved up by `i * MODULE_LINE`, so an error in it can be shown with
+//! the module's file and source (see [`locate`]).
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::ast::{ImportPath, LetPattern, Program, Stmt, StmtKind};
+use crate::error::{FlockError, Span};
+
+/// Line numbers of module `i` start at `i * MODULE_LINE`.
+pub const MODULE_LINE: usize = 1 << 20;
+
+/// The standard library modules: name and source.
+const STD: &[(&str, &str)] = &[
+    ("string", include_str!("../std/string.flk")),
+    ("list", include_str!("../std/list.flk")),
+    ("map", include_str!("../std/map.flk")),
+    ("math", include_str!("../std/math.flk")),
+    ("vec", include_str!("../std/vec.flk")),
+    ("random", include_str!("../std/random.flk")),
+    ("json", include_str!("../std/json.flk")),
+    ("io", include_str!("../std/io.flk")),
+    ("fs", include_str!("../std/fs.flk")),
+    ("env", include_str!("../std/env.flk")),
+    ("time", include_str!("../std/time.flk")),
+    ("pods", include_str!("../std/pods.flk")),
+];
+
+/// The folder the main program's file is in (where the search for
+/// `flock.mod` starts).
+static BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Each loaded file's name and source, for error messages; file `i` is at
+/// index `i - 1`.
+static SOURCES: Mutex<Vec<(String, Arc<str>)>> = Mutex::new(Vec::new());
+
+/// Reads a program file and remembers its folder, where the search for the
+/// project root starts.
+pub fn read_program_file(path: &str) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    let dir = Path::new(path)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    *BASE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    Ok(text)
+}
+
+/// The project root for a program in `dir`: the nearest folder at or
+/// above it with a `flock.mod` file, or `dir` itself.
+pub fn project_root(dir: &Path) -> PathBuf {
+    let start = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let mut d = Some(start);
+    while let Some(p) = d {
+        if p.join("flock.mod").is_file() {
+            return p.to_path_buf();
+        }
+        // `..` and `.` have no parent to look in; go by the absolute path.
+        d = p.parent().filter(|q| !q.as_os_str().is_empty());
+    }
+    if let Ok(abs) = start.canonicalize() {
+        if let Some(found) = abs.ancestors().find(|a| a.join("flock.mod").is_file()) {
+            return found.to_path_buf();
+        }
+    }
+    dir.to_path_buf()
+}
+
+/// For an error at `span`: the module file it's in, that file's source and
+/// the span with the file's real line number. `None` for the main program.
+pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
+    let i = span.line / MODULE_LINE;
+    if i == 0 {
+        return None;
+    }
+    let sources = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let (name, text) = sources.get(i - 1)?.clone();
+    let mut real = span;
+    real.line -= i * MODULE_LINE;
+    Some((name, text, real))
+}
+
+/// What a program needs from outside: its project root and its modules'
+/// files, so an isolated pod (another process) builds the same combined
+/// program without reading any files.
+const BUNDLE: &str = "\u{0}flock-bundle\u{0}";
+
+/// Parses `source` and every module it imports, and combines them into one
+/// program. Returns it with the text to give isolated pods instead of
+/// `source` (the same text when nothing is imported).
+pub fn load(source: &str) -> Result<(Program, String), FlockError> {
+    let (main_text, files) = match source.strip_prefix(BUNDLE) {
+        Some(rest) => {
+            let (root, given, main) = decode_bundle(rest);
+            (main, Files::Given(PathBuf::from(root), given))
+        }
+        None => {
+            let base = BASE_DIR
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_default();
+            (source.to_string(), Files::Disk(project_root(&base)))
+        }
+    };
+    let mut main = crate::parser::parse(crate::lexer::lex(&main_text)?)?;
+    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let mut loader = Loader {
+        files,
+        modules: Vec::new(),
+        keys: HashMap::new(),
+        loading: Vec::new(),
+    };
+    loader.visit(&mut main)?;
+    if loader.modules.is_empty() {
+        return Ok((main, main_text));
+    }
+    let bundle = encode_bundle(loader.files.root(), &loader.modules, &main_text);
+    let mut stmts = Vec::new();
+    for m in loader.modules {
+        stmts.push(marker(Some(m.key), m.program.pubs));
+        stmts.extend(m.program.stmts);
+    }
+    stmts.push(marker(None, main.pubs.clone()));
+    stmts.extend(main.stmts);
+    Ok((
+        Program {
+            stmts,
+            pubs: main.pubs,
+        },
+        bundle,
+    ))
+}
+
+fn marker(key: Option<String>, pubs: Vec<String>) -> Stmt {
+    Stmt {
+        kind: StmtKind::Module { key, pubs },
+        span: Span::new(1, 1, 1),
+    }
+}
+
+/// Where module files come from.
+enum Files {
+    /// The disk, under this project root.
+    Disk(PathBuf),
+    /// An isolated pod: the files its parent sent (path from the root →
+    /// text), and the root, for error messages.
+    Given(PathBuf, HashMap<String, String>),
+}
+
+impl Files {
+    fn root(&self) -> &Path {
+        match self {
+            Files::Disk(r) | Files::Given(r, _) => r,
+        }
+    }
+
+    /// The files of project module `path` (`game/enemies`): `path.flk`, or
+    /// every `.flk` file directly in the folder `path/`, sorted. Each is
+    /// (path from the root, text). `Ok(None)`: no such module.
+    fn module(&self, path: &str) -> Result<Option<Vec<(String, String)>>, String> {
+        let file = format!("{path}.flk");
+        match self {
+            Files::Given(_, given) => {
+                if let Some(t) = given.get(&file) {
+                    return Ok(Some(vec![(file, t.clone())]));
+                }
+                let prefix = format!("{path}/");
+                let mut found: Vec<(String, String)> = given
+                    .iter()
+                    .filter(|(k, _)| {
+                        k.strip_prefix(&prefix)
+                            .is_some_and(|rest| !rest.contains('/'))
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                found.sort();
+                Ok((!found.is_empty()).then_some(found))
+            }
+            Files::Disk(root) => {
+                let as_file = root.join(&file);
+                let as_dir = root.join(path);
+                let shown = |p: &Path| p.to_string_lossy().replace('\\', "/");
+                match (as_file.is_file(), as_dir.is_dir()) {
+                    (true, true) => Err(format!(
+                        "`{path}` is both a file ({}) and a folder ({}/): rename or move one of them",
+                        shown(&as_file),
+                        shown(&as_dir)
+                    )),
+                    (true, false) => {
+                        let text = std::fs::read_to_string(&as_file)
+                            .map_err(|e| format!("can't read {}: {e}", shown(&as_file)))?;
+                        Ok(Some(vec![(file, text)]))
+                    }
+                    (false, true) => {
+                        let mut names: Vec<String> = std::fs::read_dir(&as_dir)
+                            .map_err(|e| format!("can't read the folder {}: {e}", shown(&as_dir)))?
+                            .filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().to_string())
+                            .filter(|n| n.ends_with(".flk"))
+                            .collect();
+                        names.sort();
+                        if names.is_empty() {
+                            return Err(format!("the folder {}/ has no .flk files", shown(&as_dir)));
+                        }
+                        let mut out = Vec::new();
+                        for n in names {
+                            let p = as_dir.join(&n);
+                            let text = std::fs::read_to_string(&p)
+                                .map_err(|e| format!("can't read {}: {e}", shown(&p)))?;
+                            out.push((format!("{path}/{n}"), text));
+                        }
+                        Ok(Some(out))
+                    }
+                    (false, false) => Ok(None),
+                }
+            }
+        }
+    }
+}
+
+struct Module {
+    /// Its prefix: `math`, `geometry`, `game.enemies`.
+    key: String,
+    /// The files it was made from (path from the root, text); empty for
+    /// the standard library, which every `flock` has built in.
+    files: Vec<(String, String)>,
+    program: Program,
+}
+
+struct Loader {
+    files: Files,
+    /// Loaded modules, in the order they must come (a module after the
+    /// modules it imports).
+    modules: Vec<Module>,
+    /// Module prefix → where it came from, to load each module once.
+    keys: HashMap<String, String>,
+    /// Modules being loaded, to catch import cycles.
+    loading: Vec<String>,
+}
+
+impl Loader {
+    /// Loads the modules `program` imports (and theirs), and fills in each
+    /// import's module prefix.
+    fn visit(&mut self, program: &mut Program) -> Result<(), FlockError> {
+        for stmt in &mut program.stmts {
+            let StmtKind::Import(imp) = &mut stmt.kind else {
+                continue;
+            };
+            // The prefix is the whole path, so two `util` folders in
+            // different places are different modules.
+            let (key, shown) = match &imp.path {
+                ImportPath::Std(name) => (name.clone(), format!("std.{name}")),
+                ImportPath::Project(path) => (path.replace('/', "."), format!("\"{path}\"")),
+            };
+            if self.loading.contains(&key) {
+                return Err(FlockError::check(
+                    format!("modules can't import each other in a circle: {shown} is already being imported"),
+                    imp.span,
+                ));
+            }
+            if self.keys.contains_key(&key) {
+                imp.key = key;
+                continue;
+            }
+            let files = match &imp.path {
+                ImportPath::Std(name) => match STD.iter().find(|(n, _)| n == name) {
+                    Some((_, text)) => vec![(format!("std/{name}.flk"), text.to_string())],
+                    None => {
+                        let names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
+                        return Err(FlockError::check(
+                            format!(
+                                "the standard library has no module `{name}` (it has: {})",
+                                names.join(", ")
+                            ),
+                            imp.span,
+                        ));
+                    }
+                },
+                ImportPath::Project(path) => match self.files.module(path) {
+                    Ok(Some(files)) => files,
+                    Ok(None) => {
+                        let root = self.files.root().to_string_lossy().replace('\\', "/");
+                        let root = if root.is_empty() {
+                            ".".to_string()
+                        } else {
+                            root
+                        };
+                        return Err(FlockError::check(
+                            format!(
+                                "there's no module {shown}: no file {path}.flk or folder {path}/ in the project root ({root})"
+                            ),
+                            imp.span,
+                        ));
+                    }
+                    Err(msg) => return Err(FlockError::check(msg, imp.span)),
+                },
+            };
+            // Parse each file, then put them together as one module.
+            let mut module = Program {
+                stmts: Vec::new(),
+                pubs: Vec::new(),
+            };
+            for (rel, text) in &files {
+                let shown_file = match &imp.path {
+                    ImportPath::Std(_) => rel.clone(),
+                    ImportPath::Project(_) => {
+                        let full = self.files.root().join(rel);
+                        normalize(&full).to_string_lossy().replace('\\', "/")
+                    }
+                };
+                let index = {
+                    let mut sources = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+                    sources.push((shown_file, text.as_str().into()));
+                    sources.len()
+                };
+                let part = parse_module(text, index)?;
+                module.stmts.extend(part.stmts);
+                module.pubs.extend(part.pubs);
+            }
+            self.loading.push(key.clone());
+            self.visit(&mut module)?;
+            self.loading.pop();
+            rename(&mut module, &key);
+            self.keys.insert(key.clone(), shown);
+            imp.key = key.clone();
+            self.modules.push(Module {
+                key,
+                files: match imp.path {
+                    ImportPath::Std(_) => Vec::new(),
+                    ImportPath::Project(_) => files,
+                },
+                program: module,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Lexes and parses module number `index`, with its line numbers moved up.
+fn parse_module(text: &str, index: usize) -> Result<Program, FlockError> {
+    let shift = |mut span: Span| {
+        span.line += index * MODULE_LINE;
+        span
+    };
+    let mut tokens = crate::lexer::lex(text).map_err(|mut e| {
+        e.span = shift(e.span);
+        e
+    })?;
+    for t in &mut tokens {
+        t.span = shift(t.span);
+    }
+    crate::parser::parse(tokens)
+}
+
+/// Renames a module's top-level definitions to `key.name`.
+fn rename(program: &mut Program, key: &str) {
+    let q = |name: &str| format!("{key}.{name}");
+    for stmt in &mut program.stmts {
+        match &mut stmt.kind {
+            StmtKind::Fn(def) => {
+                let def = Arc::get_mut(def).expect("unshared AST");
+                def.name = def.name.as_deref().map(q);
+            }
+            StmtKind::Struct(def) => def.name = q(&def.name),
+            StmtKind::Enum(def) => def.name = q(&def.name),
+            StmtKind::Let { name, .. } if name != "_" => *name = q(name),
+            StmtKind::LetTuple { pattern, .. } => rename_pattern(pattern, &q),
+            _ => {}
+        }
+    }
+}
+
+fn rename_pattern(p: &mut LetPattern, q: &dyn Fn(&str) -> String) {
+    match p {
+        LetPattern::Name { name, .. } => *name = q(name),
+        LetPattern::Skip => {}
+        LetPattern::Tuple(parts, _) => parts.iter_mut().for_each(|p| rename_pattern(p, q)),
+    }
+}
+
+/// `a/./b/../c.flk` → `a/c.flk`, without touching the file system (so an
+/// isolated pod gets the same ids).
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn encode_bundle(root: &Path, modules: &[Module], main: &str) -> String {
+    let mut out = String::from(BUNDLE);
+    out.push_str(&root.to_string_lossy());
+    out.push('\u{0}');
+    for m in modules {
+        for (path, text) in &m.files {
+            out.push_str(&format!("{path}\u{0}{}\u{0}{text}", text.len()));
+        }
+    }
+    out.push('\u{0}');
+    out.push_str(main);
+    out
+}
+
+/// The project root, the module files by path, and the main program.
+fn decode_bundle(rest: &str) -> (String, HashMap<String, String>, String) {
+    let (root, mut rest) = rest.split_once('\u{0}').unwrap_or(("", rest));
+    let mut files = HashMap::new();
+    while let Some((path, after)) = rest.split_once('\u{0}') {
+        if path.is_empty() {
+            return (root.to_string(), files, after.to_string());
+        }
+        let Some((len, after)) = after.split_once('\u{0}') else {
+            break;
+        };
+        let n: usize = len.parse().unwrap_or(0);
+        files.insert(path.to_string(), after[..n].to_string());
+        rest = &after[n..];
+    }
+    (root.to_string(), files, String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_is_lexical() {
+        assert_eq!(
+            normalize(Path::new("a/./b/../c.flk")),
+            PathBuf::from("a/c.flk")
+        );
+        assert_eq!(normalize(Path::new("../x.flk")), PathBuf::from("../x.flk"));
+    }
+
+    // What an isolated pod gets must give back the same root, module files
+    // and main program.
+    #[test]
+    fn bundle_round_trip() {
+        let modules = vec![Module {
+            key: "geo".into(),
+            files: vec![
+                ("geo/a.flk".into(), "pub let x = 1".into()),
+                ("geo/b.flk".into(), "let y = \"quoted\"".into()),
+            ],
+            program: Program {
+                stmts: Vec::new(),
+                pubs: Vec::new(),
+            },
+        }];
+        let b = encode_bundle(Path::new("proj"), &modules, "import \"geo\"");
+        let (root, files, main) = decode_bundle(b.strip_prefix(BUNDLE).unwrap());
+        assert_eq!(root, "proj");
+        assert_eq!(files["geo/b.flk"], "let y = \"quoted\"");
+        assert_eq!(main, "import \"geo\"");
+        // The pod finds the folder module from the files it was given.
+        let given = Files::Given(PathBuf::from(root), files);
+        let found = given.module("geo").unwrap().unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].0, "geo/a.flk");
+        assert!(given.module("nope").unwrap().is_none());
+    }
+}
