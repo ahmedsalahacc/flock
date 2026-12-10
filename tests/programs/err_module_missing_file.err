@@ -1,4 +1,4 @@
-error[check]: can't read the module `tests/programs/modules/nope.flk`: No such file or directory (os error 2)
+error[check]: can't read the module `tests/programs/modules/nope.flk`: there is no such file
  --> tests/programs/err_module_missing_file.flk:2:1
   |
 2 | import "./modules/nope.flk"
