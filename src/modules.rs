@@ -248,7 +248,12 @@ impl Loader {
                 }
             },
             ImportPath::File(_) => std::fs::read_to_string(id).map_err(|e| {
-                FlockError::check(format!("can't read the module `{file}`: {e}"), span)
+                // The OS's own wording differs between systems, so say it ourselves.
+                let why = match e.kind() {
+                    std::io::ErrorKind::NotFound => "there is no such file".to_string(),
+                    _ => e.to_string(),
+                };
+                FlockError::check(format!("can't read the module `{file}`: {why}"), span)
             }),
         }
     }
