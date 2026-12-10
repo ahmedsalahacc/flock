@@ -1,9 +1,10 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets, and string interpolation)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets, string interpolation and modules)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
+- [Modules: `import` and `pub`](#modules-import-and-pub)
 - [Comments and lines](#comments-and-lines)
 - [Types](#types)
 - [Variables: `let` and `var`](#variables-let-and-var)
@@ -70,6 +71,43 @@ fn main() {
 ```
 
 Both styles work: a script with only top-level statements, or a program built around `main`.
+
+---
+
+## Modules: `import` and `pub`
+
+A program can use code from other files, and from the standard library:
+
+```
+import std.math                       // the standard library's `math` module
+import "./geometry.flk"               // a file, relative to this file
+import "./geometry.flk" as geo        // the same, called `geo` here
+import "./geometry.flk".{Point, dist} // also use these two without `geometry.`
+
+let p = geometry.Point { x: 3.0, y: 4.0 }
+show(geometry.dist(p, geometry.origin), math.pi)
+show(dist(p, Point { x: 0.0, y: 0.0 }))
+```
+
+In `geometry.flk`, **`pub`** marks what other files may use; everything else stays private to the file:
+
+```
+pub struct Point { x: float, y: float }
+pub let origin = Point { x: 0.0, y: 0.0 }
+pub fn dist(a: Point, b: Point) -> float { return sqrt(sq(a.x - b.x) + sq(a.y - b.y)) }
+fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can call it
+```
+
+- **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` (or `geometry.Shape.Ring`). `.{a, b}` after the import lets you write `a` and `b` alone.
+- **The module's name** is the file name without `.flk` (`geometry`), or `std.<name>`'s `<name>` (`math`); `as` picks another one.
+- **No clashes:** each file has its own top-level names, so two files can both have a `sq` function, and so can your program.
+- **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.
+- **Top-level code in a module** (its `let`s) runs once, before the program's own code. A module's `main` is not called.
+- Errors inside a module point at the module's file and line.
+- Imports go at the top level of a file.
+- Isolated pods get the same modules, without reading the files again.
+
+The standard library so far: `std.math` (`pi`, `e`, `clamp`). The rest of it comes with the next steps of Phase 7.
 
 ---
 
@@ -1249,7 +1287,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 ## Keywords
 
-`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
+`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await` `import` `pub` `as`
 
 ---
 
@@ -1257,7 +1295,6 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Modules / imports | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |

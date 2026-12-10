@@ -148,9 +148,25 @@ pub struct CheckOutput {
 }
 
 /// Checker state. Kept between REPL entries so earlier definitions stay visible.
+/// What an imported name in a module stands for.
+#[derive(Clone, Debug)]
+enum Imported {
+    /// `import std.math`: `math.x` means the module's `x`.
+    Module(String),
+    /// `import std.math.{pi}`: `pi` means `math.pi`.
+    Item(String),
+}
+
 #[derive(Clone)]
 pub struct Checker {
     pub tt: TypeTable,
+    /// The module whose statements are being checked (`None`: the main
+    /// program). Its top-level names are stored as `module.name`.
+    module: Option<String>,
+    /// What each module exports (`pub` names, as written).
+    module_pubs: HashMap<String, Vec<String>>,
+    /// Each module's imports, by the name used for them.
+    imports: HashMap<Option<String>, HashMap<String, Imported>>,
     globals: HashMap<String, Global>,
     pub global_count: u32,
     top_vars: HashSet<String>,
@@ -218,6 +234,9 @@ impl Checker {
             type_of_types: Vec::new(),
             type_of_spans: Vec::new(),
             key_checks: Vec::new(),
+            module: None,
+            module_pubs: HashMap::new(),
+            imports: HashMap::new(),
             pod_arg_types: Vec::new(),
             fn_sigs: HashMap::new(),
             next_lambda: 0,
@@ -390,9 +409,127 @@ impl Checker {
         }
     }
 
+    /// Is `q` a top-level name (function, global, struct or enum)?
+    fn defined(&self, q: &str) -> bool {
+        self.globals.contains_key(q)
+            || self.struct_ids.contains_key(q)
+            || self.enum_ids.contains_key(q)
+    }
+
+    /// The stored name of top-level `name` as seen from the current module:
+    /// the module's own `module.name`, an imported `.{name}`, or `name`.
+    fn global_name(&self, name: &str) -> String {
+        if let Some(m) = &self.module {
+            let q = format!("{m}.{name}");
+            if self.defined(&q) {
+                return q;
+            }
+        }
+        if let Some(Imported::Item(q)) = self.imports.get(&self.module).and_then(|i| i.get(name)) {
+            return q.clone();
+        }
+        name.to_string()
+    }
+
+    /// `alias.name` where `alias` is an imported module: the stored name,
+    /// after checking that the module exports it. `None` if `alias` isn't a
+    /// module here.
+    fn module_member(&self, alias: &str, name: &str, span: Span) -> CResult<Option<String>> {
+        let Some(Imported::Module(key)) = self.imports.get(&self.module).and_then(|i| i.get(alias))
+        else {
+            return Ok(None);
+        };
+        let q = format!("{key}.{name}");
+        if !self
+            .module_pubs
+            .get(key)
+            .is_some_and(|p| p.iter().any(|n| n == name))
+        {
+            return if self.defined(&q) {
+                err(
+                    format!("`{name}` in module `{key}` isn't public: mark it `pub` there to use it here"),
+                    span,
+                )
+            } else {
+                err(format!("module `{key}` has no `{name}`"), span)
+            };
+        }
+        Ok(Some(q))
+    }
+
+    /// `alias.Variant` where `alias` is an imported module with a public
+    /// enum that has that variant.
+    fn module_variant(&self, alias: &str, name: &str) -> Option<(u32, u32)> {
+        let Some(Imported::Module(key)) = self.imports.get(&self.module).and_then(|i| i.get(alias))
+        else {
+            return None;
+        };
+        let pubs = self.module_pubs.get(key)?;
+        self.variant_names
+            .get(name)?
+            .iter()
+            .copied()
+            .find(|(e, _)| {
+                let enum_name = &self.tt.enums[*e as usize].name;
+                enum_name
+                    .strip_prefix(key.as_str())
+                    .and_then(|n| n.strip_prefix('.'))
+                    .is_some_and(|n| pubs.iter().any(|p| p == n))
+            })
+    }
+
+    /// A type or struct name as written: `Point`, or `geo.Point` from an
+    /// imported module. Returns the stored name.
+    fn type_name(&self, name: &str, span: Span) -> CResult<String> {
+        if let Some((alias, rest)) = name.split_once('.') {
+            if let Some(q) = self.module_member(alias, rest, span)? {
+                return Ok(q);
+            }
+        }
+        Ok(self.global_name(name))
+    }
+
+    /// Track module markers and imports at statement `stmt` of a pass.
+    fn enter(&mut self, stmt: &Stmt) -> CResult<()> {
+        match &stmt.kind {
+            StmtKind::Module { key, pubs } => {
+                self.module = key.clone();
+                if let Some(k) = key {
+                    self.module_pubs.insert(k.clone(), pubs.clone());
+                }
+            }
+            StmtKind::Import(imp) => {
+                let mut names = vec![(imp.alias.clone(), Imported::Module(imp.key.clone()))];
+                for (n, span) in &imp.names {
+                    if !self
+                        .module_pubs
+                        .get(&imp.key)
+                        .is_some_and(|p| p.contains(n))
+                    {
+                        return err(
+                            format!("module `{}` has no public `{n}` (only names marked `pub` can be imported)", imp.key),
+                            *span,
+                        );
+                    }
+                    names.push((n.clone(), Imported::Item(format!("{}.{n}", imp.key))));
+                }
+                self.imports
+                    .entry(self.module.clone())
+                    .or_default()
+                    .extend(names);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// `Shape.Circle`: the variant `Circle` of enum `Shape`.
     fn qualified_variant(&self, enum_name: &str, name: &str, span: Span) -> CResult<(u32, u32)> {
-        let Some(&e) = self.enum_ids.get(enum_name) else {
+        // `geo.Ring`: `geo` is a module, not an enum.
+        if let Some(v) = self.module_variant(enum_name, name) {
+            return Ok(v);
+        }
+        let Some(&e) = self.enum_ids.get(&self.type_name(enum_name, span)?) else {
             return err(format!("unknown enum `{enum_name}`"), span);
         };
         let info = &self.tt.enums[e as usize];
@@ -437,9 +574,27 @@ impl Checker {
         let ExprKind::Var { name: qual, .. } = &target.kind else {
             return Ok(());
         };
-        if !self.enum_ids.contains_key(qual.as_str())
+        // `math.sqrt`: a name from an imported module.
+        if !self.is_local(qual) {
+            // `geo.Ring`: a variant of a public enum of the module.
+            if let Some(v) = self.module_variant(qual, name) {
+                e.kind = ExprKind::Var {
+                    name: name.clone(),
+                    res: Res::Variant(v.0, v.1),
+                };
+                return Ok(());
+            }
+            if let Some(q) = self.module_member(qual, name, e.span)? {
+                e.kind = ExprKind::Var {
+                    name: q,
+                    res: Res::Unresolved,
+                };
+                return Ok(());
+            }
+        }
+        if !self.enum_ids.contains_key(&self.global_name(qual))
             || self.is_local(qual)
-            || self.globals.contains_key(qual.as_str())
+            || self.globals.contains_key(&self.global_name(qual))
         {
             return Ok(());
         }
@@ -749,9 +904,18 @@ impl Checker {
     }
 
     pub fn check_program(&mut self, program: &mut Program) -> CResult<CheckOutput> {
+        // 0. Modules: what each exports and imports (see `modules.rs`). Every
+        //    pass below follows the module markers, so names are looked up
+        //    in the right module.
+        self.module = None;
+        for stmt in &program.stmts {
+            self.enter(stmt)?;
+        }
         // 1. Structs: register names first so fields can refer to any struct.
         let mut new_structs = Vec::new();
+        self.module = None;
         for stmt in &program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Struct(def) = &stmt.kind {
                 if self.struct_ids.contains_key(&def.name) && !self.repl {
                     return err(format!("struct `{}` is declared twice", def.name), def.span);
@@ -796,12 +960,14 @@ impl Checker {
                     }),
                 });
                 self.struct_ids.insert(def.name.clone(), id);
-                new_structs.push((id, def));
+                new_structs.push((id, def, self.module.clone()));
             }
         }
         // Enums: names first too (a struct can hold an enum and the other way round).
         let mut new_enums = Vec::new();
+        self.module = None;
         for stmt in &program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Enum(def) = &stmt.kind {
                 if (self.enum_ids.contains_key(&def.name) && !self.repl)
                     || matches!(def.name.as_str(), "Option" | "Result")
@@ -830,10 +996,11 @@ impl Checker {
                 }
                 check_type_params(&def.params, def.span)?;
                 let id = self.declare_enum_name(def);
-                new_enums.push((id, def));
+                new_enums.push((id, def, self.module.clone()));
             }
         }
-        for (id, def) in new_structs {
+        for (id, def, module) in new_structs {
+            self.module = module;
             let scope: Vec<(String, u32)> = def
                 .params
                 .iter()
@@ -858,7 +1025,8 @@ impl Checker {
             }
             self.tt.structs[id as usize].fields = fields;
         }
-        for (id, def) in new_enums {
+        for (id, def, module) in new_enums {
+            self.module = module;
             self.define_enum(def, id)?;
         }
 
@@ -866,7 +1034,9 @@ impl Checker {
         //    before definitions.
         let mut main = None;
         let mut seen = HashSet::new();
+        self.module = None;
         for stmt in &mut program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Fn(def) = &mut stmt.kind {
                 let def = Arc::get_mut(def).expect("unshared AST");
                 let name = def.name.clone().unwrap_or_default();
@@ -939,9 +1109,12 @@ impl Checker {
         }
 
         // 3. Everything else, in order.
+        self.module = None;
         for stmt in &mut program.stmts {
+            self.enter(stmt)?;
             self.check_stmt(stmt, true)?;
         }
+        self.module = None;
 
         // 4. Values discarded before their type was known.
         for d in std::mem::take(&mut self.deferred_unused) {
@@ -1127,9 +1300,10 @@ impl Checker {
             Struct(u32),
             Enum(u32),
         }
-        let (params, kind) = if let Some(&id) = self.struct_ids.get(name) {
+        let stored = self.type_name(name, span)?;
+        let (params, kind) = if let Some(&id) = self.struct_ids.get(&stored) {
             (self.tt.structs[id as usize].params.len(), Kind::Struct(id))
-        } else if let Some(&id) = self.enum_ids.get(name) {
+        } else if let Some(&id) = self.enum_ids.get(&stored) {
             (self.tt.enums[id as usize].params.len(), Kind::Enum(id))
         } else {
             return Ok(None);
@@ -1306,7 +1480,7 @@ impl Checker {
         if let Some(l) = self.lookup_local(ci, name) {
             return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
         }
-        if let Some(g) = self.globals.get(name) {
+        if let Some(g) = self.globals.get(&self.global_name(name)) {
             let (slot, ty) = (g.slot, g.ty.clone());
             // A generic function: fresh type variables for each use.
             let ty = match self.fn_type_params.get(&slot) {
@@ -1398,6 +1572,8 @@ impl Checker {
                 self.check_fn(def)
             }
             StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(()),
+            // Handled when the program's passes walk the statements.
+            StmtKind::Import(_) | StmtKind::Module { .. } => Ok(()),
             StmtKind::Return(value) => {
                 if self.ctx().kind == CtxKind::Top {
                     return err("`return` outside a function", span);
@@ -2147,9 +2323,9 @@ impl Checker {
                 layout,
                 variant,
             } => {
-                let Some(&id) = self.struct_ids.get(name.as_str()) else {
+                let Some(&id) = self.struct_ids.get(&self.type_name(name, span)?) else {
                     // An enum variant with named fields: `Rect { width: 4.0, ... }`.
-                    let found = match name.split_once('.') {
+                    let found = match name.rsplit_once('.') {
                         Some((q, v)) => Some(self.qualified_variant(q, v, span)?),
                         None => self.variant_by_name(name, span)?,
                     };

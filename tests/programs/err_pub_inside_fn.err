@@ -1,0 +1,5 @@
+error[syntax]: `pub` only goes on top-level definitions (it makes them usable from other modules)
+ --> tests/programs/err_pub_inside_fn.flk:3:3
+  |
+3 |   pub let x = 1
+  |   ^^^

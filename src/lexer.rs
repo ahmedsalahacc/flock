@@ -27,12 +27,18 @@ pub enum Keyword {
     Await,
     Enum,
     Match,
+    Import,
+    Pub,
+    As,
 }
 
 impl Keyword {
     fn from_str(s: &str) -> Option<Keyword> {
         Some(match s {
             "let" => Keyword::Let,
+            "import" => Keyword::Import,
+            "pub" => Keyword::Pub,
+            "as" => Keyword::As,
             "var" => Keyword::Var,
             "fn" => Keyword::Fn,
             "return" => Keyword::Return,
@@ -80,6 +86,9 @@ impl Keyword {
             Keyword::Await => "await",
             Keyword::Enum => "enum",
             Keyword::Match => "match",
+            Keyword::Import => "import",
+            Keyword::Pub => "pub",
+            Keyword::As => "as",
         }
     }
 }

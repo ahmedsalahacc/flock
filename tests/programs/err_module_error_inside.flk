@@ -1,0 +1,3 @@
+// An error inside a module points at the module file and line.
+import "./modules/broken.flk"
+show(broken.half(2))

@@ -576,7 +576,11 @@ impl Interpreter {
                 self.assign(target, v)?;
                 Ok(Value::Unit)
             }
-            StmtKind::Fn(_) | StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(Value::Unit),
+            StmtKind::Fn(_)
+            | StmtKind::Struct(_)
+            | StmtKind::Enum(_)
+            | StmtKind::Import(_)
+            | StmtKind::Module { .. } => Ok(Value::Unit),
             StmtKind::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e)?,

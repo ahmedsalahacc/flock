@@ -1,0 +1,2 @@
+// The standard library has no such module.
+import std.nope
