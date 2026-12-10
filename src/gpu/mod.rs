@@ -401,6 +401,12 @@ pub fn compile(def: &FnDef, params: &[Ty], ret: &Ty) -> CResult<GpuFn> {
                 c.expr(e, &env, false)?;
                 return err("this line has no effect on the GPU; pod[gpu] functions are a list of `let`s and a `return`", stmt.span);
             }
+            StmtKind::LetTuple { .. } => {
+                return err(
+                    "tuples aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values",
+                    stmt.span,
+                )
+            }
             _ => return err("this can't run on the GPU", stmt.span),
         }
     }
@@ -628,6 +634,14 @@ impl Compiler {
             ExprKind::Pod { .. } | ExprKind::Await { .. } => {
                 err("a pod[gpu] function can't start or await pods", span)
             }
+            ExprKind::MapLit(_) => err(
+                "maps aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values",
+                span,
+            ),
+            ExprKind::Tuple(_) => err(
+                "tuples aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values",
+                span,
+            ),
             _ => err("this can't run on the GPU", span),
         }
     }

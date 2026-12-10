@@ -60,6 +60,12 @@ pub enum TypeExprKind {
     Generic(String, Vec<TypeExpr>),
     Array(Box<TypeExpr>),
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>),
+    /// `(int, str)`; `()` is the unit type.
+    Tuple(Vec<TypeExpr>),
+    /// `{str: int}`
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    /// `{int}`
+    Set(Box<TypeExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +172,10 @@ pub enum ExprKind {
         res: Res,
     },
     Array(Vec<Expr>),
+    /// `(1, "one")`: two or more values.
+    Tuple(Vec<Expr>),
+    /// `{"a": 1, "b": 2}`; `{:}` is an empty map.
+    MapLit(Vec<(Expr, Expr)>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `and` / `or`, which short-circuit.
@@ -180,7 +190,8 @@ pub enum ExprKind {
         target: Box<Expr>,
         index: Box<Expr>,
     },
-    /// `p.x`. `index` is the field's position, set by the checker.
+    /// `p.x`, or `t.0` on a tuple. `index` is the field's position, set by
+    /// the checker.
     Field {
         target: Box<Expr>,
         name: String,
@@ -285,6 +296,8 @@ pub enum PatternKind {
     },
     /// `a | b | c`: any of them (can't bind names).
     Or(Vec<Pattern>),
+    /// `(a, _, 0)`: a tuple, element by element.
+    Tuple(Vec<Pattern>),
 }
 
 #[derive(Debug, Clone)]
@@ -370,7 +383,9 @@ impl Defs {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Let { value, .. } => self.visit_expr(value),
+            StmtKind::Let { value, .. } | StmtKind::LetTuple { value, .. } => {
+                self.visit_expr(value)
+            }
             StmtKind::Assign { target, value } => {
                 self.visit_expr(target);
                 self.visit_expr(value);
@@ -410,7 +425,13 @@ impl Defs {
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::Var { .. } => {}
-            ExprKind::Array(items) => items.iter().for_each(|x| self.visit_expr(x)),
+            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+                items.iter().for_each(|x| self.visit_expr(x))
+            }
+            ExprKind::MapLit(entries) => entries.iter().for_each(|(k, v)| {
+                self.visit_expr(k);
+                self.visit_expr(v);
+            }),
             ExprKind::Unary(_, x)
             | ExprKind::ToFloat(x)
             | ExprKind::ToF32(x)
@@ -486,6 +507,21 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// The left side of `let (a, (b, _)) = ...`.
+#[derive(Debug, Clone)]
+pub enum LetPattern {
+    /// A new variable; `target` is set by the checker as for `let`.
+    Name {
+        name: String,
+        span: Span,
+        target: Res,
+    },
+    /// `_`: the value is dropped.
+    Skip,
+    /// `(a, b, ...)`: a tuple with this many elements.
+    Tuple(Vec<LetPattern>, Span),
+}
+
 #[derive(Debug, Clone)]
 pub enum StmtKind {
     /// `let x = ...` (mutable = false) or `var x = ...` (mutable = true).
@@ -497,6 +533,13 @@ pub enum StmtKind {
         ty: Option<TypeExpr>,
         value: Expr,
         target: Res,
+    },
+    /// `let (a, b) = ...` / `var (x, y) = ...`: unpacks a tuple.
+    LetTuple {
+        mutable: bool,
+        ty: Option<TypeExpr>,
+        pattern: LetPattern,
+        value: Expr,
     },
     /// `x = ...`, `xs[i] = ...`, `p.x = ...`. `target` is a `Var`,
     /// `Index` or `Field` chain ending in a `Var`.

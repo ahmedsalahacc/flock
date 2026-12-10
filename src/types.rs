@@ -25,6 +25,10 @@ pub enum Ty {
     Struct(u32, Vec<Ty>),
     /// An enum, with its type arguments (`Option[int]`).
     Enum(u32, Vec<Ty>),
+    /// A tuple, `(int, str)`: two or more values of fixed types.
+    Tuple(Vec<Ty>),
+    /// A map `{K: V}` (args `[K, V]`) or a set `{T}` (args `[T]`).
+    Coll(Coll, Vec<Ty>),
     /// A type parameter (`T` in `fn first[T](...)`), inside the generic
     /// declaration: it stands for any type, so only operations that work on
     /// every type are allowed on it.
@@ -36,6 +40,13 @@ pub enum Ty {
 }
 
 // Kind bits, used to constrain type variables.
+/// The built-in collections besides arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coll {
+    Map,
+    Set,
+}
+
 pub const K_INT: u8 = 1;
 pub const K_FLOAT: u8 = 2;
 pub const K_STR: u8 = 4;
@@ -164,6 +175,8 @@ impl TypeTable {
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(go).collect(), Box::new(go(&r))),
             Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(go).collect()),
             Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(go).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(go).collect()),
+            Ty::Coll(c, ts) => Ty::Coll(c, ts.iter().map(go).collect()),
             other => other,
         }
     }
@@ -197,6 +210,8 @@ impl TypeTable {
             ),
             Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(|a| self.zonk(a)).collect()),
             Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(|a| self.zonk(a)).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|a| self.zonk(a)).collect()),
+            Ty::Coll(c, ts) => Ty::Coll(c, ts.iter().map(|a| self.zonk(a)).collect()),
             other => other,
         }
     }
@@ -207,7 +222,9 @@ impl TypeTable {
             Ty::Var(_) => true,
             Ty::Array(e) | Ty::Future(e) => self.has_vars(&e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_vars(p)) || self.has_vars(&r),
-            Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().any(|a| self.has_vars(a)),
+            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
+                args.iter().any(|a| self.has_vars(a))
+            }
             _ => false,
         }
     }
@@ -217,7 +234,9 @@ impl TypeTable {
             Ty::Var(w) => v == w,
             Ty::Array(e) | Ty::Future(e) => self.occurs(v, &e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
-            Ty::Struct(_, args) | Ty::Enum(_, args) => args.iter().any(|a| self.occurs(v, a)),
+            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
+                args.iter().any(|a| self.occurs(v, a))
+            }
             _ => false,
         }
     }
@@ -281,6 +300,21 @@ impl TypeTable {
                 }
                 Ok(())
             }
+            (Ty::Coll(a, xs), Ty::Coll(b, ys)) if a == b => {
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+                if xs.len() != ys.len() {
+                    return Err(Mismatch);
+                }
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
             (Ty::Fn(ps, r), Ty::Fn(qs, s)) => {
                 if ps.len() != qs.len() {
                     return Err(Mismatch);
@@ -337,6 +371,12 @@ impl TypeTable {
             }
             Ty::Struct(id, args) => self.with_args(&self.structs[id as usize].name, &args),
             Ty::Enum(id, args) => self.with_args(&self.enums[id as usize].name, &args),
+            Ty::Coll(Coll::Map, ts) => format!("{{{}: {}}}", self.show(&ts[0]), self.show(&ts[1])),
+            Ty::Coll(Coll::Set, ts) => format!("{{{}}}", self.show(&ts[0])),
+            Ty::Tuple(ts) => {
+                let ts: Vec<String> = ts.iter().map(|t| self.show(t)).collect();
+                format!("({})", ts.join(", "))
+            }
             Ty::Param(p) => self.params[p as usize].clone(),
             Ty::Var(_) => "_".into(),
         }

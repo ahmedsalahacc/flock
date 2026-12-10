@@ -1,0 +1,14 @@
+// limit: 10s
+// Review of PR #15: `==` checks lengths first and stops at the first
+// different element, instead of queuing every pair of elements first.
+// 2000 comparisons of 1M-element arrays: instant when it stops early,
+// many seconds when it walks (or queues) the whole array each time.
+let xs = map(0..1_000_000, (i) => i)
+let longer = push(xs, 0)
+let first_differs = map(0..1_000_000, (i) => if i == 0 { -1 } else { i })
+var same = 0
+for k in 0..1000 {
+  if xs == longer { same = same + 1 }
+  if xs == first_differs { same = same + 1 }
+}
+show(same, xs == map(0..1_000_000, (i) => i))

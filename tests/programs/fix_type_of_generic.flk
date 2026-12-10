@@ -1,0 +1,4 @@
+// QA: `type_of` inside a generic function said `T` for every argument.
+// The name is fixed when the program is checked, so it is an error there.
+fn n[T](x: T) -> str { return type_of(x) }
+show(n(1), n("a"))

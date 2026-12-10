@@ -1,0 +1,5 @@
+error[check]: this unpacks 2 values, but the value is a tuple of 3: `(int, int, int)`
+ --> tests/programs/err_tuple_unpack_count.flk:2:5
+  |
+2 | let (a, b) = (1, 2, 3)
+  |     ^

@@ -1,0 +1,4 @@
+// QA (#17): `None | Some(1)` after `None` still handles `Some(1)`, so the
+// arm is reached.
+show(match Some(2) { None => 0, None | Some(1) => 1, Some(_) => 2 })
+show(match Some(1) { None => 0, None | Some(1) => 1, Some(_) => 2 })
