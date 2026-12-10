@@ -530,12 +530,12 @@ pub struct Expr {
     pub span: Span,
 }
 
-/// `import std.math`, `import "./player.flk" as p`, `import std.math.{pi}`.
+/// `import std.math`, `import "game/player" as p`, `import std.math.{pi}`.
 #[derive(Debug, Clone)]
 pub struct Import {
     pub path: ImportPath,
-    /// The name the module is used by: `as p`, or its last part / file
-    /// name (`math`, `player`).
+    /// The name the module is used by: `as p`, or its path's last part
+    /// (`math`, `player`).
     pub alias: String,
     /// `.{a, b}`: names used without the module's name.
     pub names: Vec<(String, Span)>,
@@ -549,8 +549,9 @@ pub struct Import {
 pub enum ImportPath {
     /// `std.math`: a module of the standard library.
     Std(String),
-    /// `"./player.flk"`: a file, relative to the importing file.
-    File(String),
+    /// `"game/enemies"`: a module of the project, from the project root:
+    /// `game/enemies.flk`, or the folder `game/enemies/`.
+    Project(String),
 }
 
 /// The left side of `let (a, (b, _)) = ...`.

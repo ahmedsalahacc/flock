@@ -1,5 +1,5 @@
-error[check]: can't read the module `tests/programs/modules/nope.flk`: there is no such file
+error[check]: there's no module "modules/nope": no file modules/nope.flk or folder modules/nope/ in the project root (tests/programs)
  --> tests/programs/err_module_missing_file.flk:2:1
   |
-2 | import "./modules/nope.flk"
+2 | import "modules/nope"
   | ^^^^^^

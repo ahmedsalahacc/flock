@@ -77,35 +77,53 @@ Both styles work: a script with only top-level statements, or a program built ar
 
 ## Modules: `import` and `pub`
 
-A program can use code from other files, and from the standard library:
+A program can use code from other files, and from the standard library. Imports work like Go's packages:
 
 ```
-import std.math                       // the standard library's `math` module
-import "./geometry.flk"               // a file, relative to this file
-import "./geometry.flk" as geo        // the same, called `geo` here
-import "./geometry.flk".{Point, dist} // also use these two without `geometry.`
+import std.math                    // the standard library's `math` module
+import "geometry"                  // geometry.flk, or the folder geometry/, in the project root
+import "game/enemies"              // game/enemies.flk or game/enemies/: used as `enemies`
+import "geometry" as geo           // the same module, called `geo` here
+import "geometry".{Point, dist}    // also use these two without `geometry.`
 
 let p = geometry.Point { x: 3.0, y: 4.0 }
 show(geometry.dist(p, geometry.origin), math.pi)
 show(dist(p, Point { x: 0.0, y: 0.0 }))
 ```
 
-In `geometry.flk`, **`pub`** marks what other files may use; everything else stays private to the file:
+**Paths start at the project root**, not at the importing file, and have no `.flk`. So `import "geometry"` means the same module from `main.flk`, from `game/level.flk`, or from any other file in the project, and moving a file doesn't change what its imports mean. (Moving a *module* still means changing the imports that name it, as in Go.)
+
+**The project root** is the nearest folder at or above the main file that has a `flock.mod` file (one line, `project <name>`, which for now only marks the root). Without one, the main file's folder is the root, so a small script next to its modules needs no setup.
+
+```
+mygame/
+  flock.mod             // project mygame
+  main.flk              // import "geometry", import "game/enemies"
+  geometry/
+    point.flk           // pub struct Point ...
+    dist.flk            // uses Point and point.flk's private helpers directly
+  game/
+    enemies.flk         // import "geometry" here means mygame/geometry/ too
+```
+
+**A module is a file or a folder.** `import "geometry"` loads `geometry.flk`, or, if there's a folder `geometry/`, every `.flk` file directly in it, together as one module: they share their names (private ones too) without importing each other, so a big module can be split into files. Having both `geometry.flk` and `geometry/` is an error.
+
+In a module, **`pub`** marks what other modules may use; everything else stays private to the module:
 
 ```
 pub struct Point { x: float, y: float }
 pub let origin = Point { x: 0.0, y: 0.0 }
 pub fn dist(a: Point, b: Point) -> float { return sqrt(sq(a.x - b.x) + sq(a.y - b.y)) }
-fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can call it
+fn sq(x: float) -> float { return x * x }   // private to the module
 ```
 
 - **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` (or `geometry.Shape.Ring`). `.{a, b}` after the import lets you write `a` and `b` alone.
-- **The module's name** is the file name without `.flk` (`geometry`), or `std.<name>`'s `<name>` (`math`); `as` picks another one.
-- **No clashes:** each file has its own top-level names, so two files can both have a `sq` function, and so can your program.
+- **The module's name** is the last part of its path (`enemies` for `"game/enemies"`), or `std.<name>`'s `<name>` (`math`); `as` picks another one. Two modules with the same last part (`"game/util"`, `"ui/util"`) are different modules: import one of them `as` another name.
+- **No clashes:** each module has its own top-level names, so two modules can both have a `sq` function, and so can your program.
 - **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.
 - **Top-level code in a module** (its `let`s) runs once, before the program's own code. A module's `main` is not called.
 - Errors inside a module point at the module's file and line.
-- Imports go at the top level of a file.
+- Imports go at the top level of a file. `./`, `../` and `.flk` in an import are errors that say what to write instead.
 - Isolated pods get the same modules, without reading the files again.
 
 The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).

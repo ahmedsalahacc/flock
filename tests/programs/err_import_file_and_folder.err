@@ -1,0 +1,5 @@
+error[check]: `modules/both` is both a file (tests/programs/modules/both.flk) and a folder (tests/programs/modules/both/): rename or move one of them
+ --> tests/programs/err_import_file_and_folder.flk:2:1
+  |
+2 | import "modules/both"
+  | ^^^^^^

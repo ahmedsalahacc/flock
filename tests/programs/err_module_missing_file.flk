@@ -1,2 +1,2 @@
 // The file must exist.
-import "./modules/nope.flk"
+import "modules/nope"

@@ -888,3 +888,32 @@ fn read_line_from_stdin() {
     assert!(ok, "{err}");
     assert_eq!(out, "name? Some(\"Ada\") Some(\"Bob\") None\n");
 }
+
+// Imports are paths from the project root (the folder with `flock.mod`), like
+// Go: the same program gives the same result from the root or a subfolder,
+// and from any working directory.
+#[test]
+fn imports_start_at_the_project_root() {
+    let want = "5.0\n10.0\n";
+    for file in [
+        "tests/projects/game/main.flk",
+        "tests/projects/game/app/main.flk",
+    ] {
+        let (ok, out, err) = flock_with_input(&["run", file], "");
+        assert!(ok, "{file}: {err}");
+        assert_eq!(out, want, "{file}");
+    }
+    // Run from inside the project, with a path relative to there.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", "main.flk"])
+        .current_dir(root.join("tests/projects/game/app"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), want);
+}

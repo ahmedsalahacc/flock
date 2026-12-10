@@ -1,0 +1,5 @@
+import std.math
+
+pub fn dist(a: Point, b: Point) -> float {
+  return math.hypot(a.x - b.x, a.y - b.y)
+}

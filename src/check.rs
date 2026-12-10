@@ -453,11 +453,17 @@ impl Checker {
         {
             return if self.defined(&q) {
                 err(
-                    format!("`{name}` in module `{key}` isn't public: mark it `pub` there to use it here"),
+                    format!(
+                        "`{name}` in module `{}` isn't public: mark it `pub` there to use it here",
+                        key.replace('.', "/")
+                    ),
                     span,
                 )
             } else {
-                err(format!("module `{key}` has no `{name}`"), span)
+                err(
+                    format!("module `{}` has no `{name}`", key.replace('.', "/")),
+                    span,
+                )
             };
         }
         Ok(Some(q))
@@ -513,7 +519,10 @@ impl Checker {
                         .is_some_and(|p| p.contains(n))
                     {
                         return err(
-                            format!("module `{}` has no public `{n}` (only names marked `pub` can be imported)", imp.key),
+                            format!(
+                                "module `{}` has no public `{n}` (only names marked `pub` can be imported)",
+                                imp.key.replace('.', "/")
+                            ),
                             *span,
                         );
                     }

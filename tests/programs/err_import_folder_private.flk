@@ -1,0 +1,3 @@
+// A folder module's private names stay inside the folder.
+import "modules/shapes_pkg"
+show(shapes_pkg.square(2.0))

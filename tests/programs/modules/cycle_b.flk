@@ -1,2 +1,2 @@
-import "./cycle_a.flk"
+import "modules/cycle_a"
 pub fn b() -> int { return 2 }
