@@ -12,3 +12,5 @@ path = "src/main.rs"
 # pod[gpu]: runs WGSL compute shaders on Vulkan, Metal, DX12 or OpenGL.
 wgpu = "27"
 pollster = "0.4"
+# Maps and sets: persistent sorted trees, so copies are cheap and pod-safe.
+imbl = "5"

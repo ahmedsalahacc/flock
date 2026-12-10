@@ -1,0 +1,5 @@
+error[check]: can't tell what type this map's keys (or this set's values) are: add a type, e.g. `let m: {str: int} = {:}`
+ --> tests/programs/err_map_unknown_key_type.flk:2:9
+  |
+2 | var m = {:}
+  |         ^

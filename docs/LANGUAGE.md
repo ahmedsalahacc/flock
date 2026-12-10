@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics and tuples)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets)**. Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -14,6 +14,7 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 - [Lambdas](#lambdas)
 - [Structs](#structs)
 - [Tuples](#tuples)
+- [Maps and sets](#maps-and-sets)
 - [Enums](#enums)
 - [`match`](#match)
 - [Option and Result](#option-and-result)
@@ -110,6 +111,8 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
 | struct | its name | `Point` | See [Structs](#structs). |
 | tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
+| map | `{K: V}` | `{"a": 1}` is `{str: int}` | Values looked up by key. See [Maps and sets](#maps-and-sets). |
+| set | `{T}` | `set([1, 2])` is `{int}` | Values without duplicates. See [Maps and sets](#maps-and-sets). |
 | unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
@@ -254,6 +257,7 @@ while count < 10 {
 for i in 0..5 { show(i) }            // 0 1 2 3 4
 for x in [10, 20, 30] { show(x) }    // each element
 for ch in "héllo" { show(ch) }       // each character
+for (k, v) in {"a": 1} { show(k, v) } // a map's keys and values, unpacked
 ```
 
 - `for` works over ranges, arrays and strings.
@@ -410,9 +414,59 @@ show(t)                          // (1, "one", 2.5)
 - **Comparing:** `==` compares value by value. `<` doesn't work on tuples.
 - **In `match`:** a tuple pattern matches each value: `match (x, y) { (0, _) => ..., (_, true) => ..., _ => ... }`. The checker makes sure every combination is handled.
 - Tuples work with generics (`fn flip[A, B](t: (A, B)) -> (B, A)`), go in arrays and enums (`Option[(int, str)]`), and can be sent to `pod[thread]` and `pod[isolated]`. Not to `pod[gpu]`.
-- A `for` loop takes one name: to unpack, write `let (a, b) = pair` inside the loop.
+- A `for` loop can unpack too: `for (name, age) in pairs { ... }`.
 
 When the values have meanings worth naming, prefer a [struct](#structs): `p.x` reads better than `p.0`.
+
+---
+
+## Maps and sets
+
+A **map** looks values up by key. A **set** holds values without duplicates.
+
+```
+var ages = {"bob": 31, "al": 40}     // a {str: int}
+show(ages["bob"])                    // 31
+ages["cy"] = 7                       // add a key, or replace its value (needs `var`)
+show(get(ages, "zed"))               // None: `get` gives an Option
+show(ages["zed"])                    // runtime error: the key "zed" isn't in this map
+
+let seen = set(["a", "b", "a"])      // {"a", "b"}, a {str}
+show(contains(seen, "a"))            // true
+```
+
+- **Writing a map:** `{key: value, ...}`, over several lines if you like. `{:}` is an empty map; it needs its type written somewhere, e.g. `let m: {str: int} = {:}`.
+- **Making a set:** `set(xs)` from an array, range or string. There is no set literal, because `{x}` is already a block.
+- **The types** are `{K: V}` and `{T}`.
+- **Keys** (and set values) must be ints, strings, bools, or tuples of those, so a map can keep its keys in **sorted order**. Printing and looping go in that order, so the output is the same on every run and in every pod.
+- **Reading:** `m[k]` is the value, and stops the program if `k` isn't there. `get(m, k)` gives `Some(value)` or `None` instead.
+- **Changing:** `m[k] = v` on a `var` adds or replaces a key. The functions below make a new map or set and leave the original alone. Maps and sets are persistent trees: a copy shares almost everything with the original, so it is cheap, and the copy is safe to hand to any pod.
+- **Looping:** `for (k, v) in m` visits each key with its value; `for x in s` visits each value. `map`, `filter`, `fold` and `len` work on them too (a map's elements are `(key, value)` tuples).
+- **Comparing:** `==` is true when both have the same keys with equal values.
+- Maps and sets go to `pod[thread]` and `pod[isolated]`, but not to `pod[gpu]`.
+
+| Function | What it does |
+|---|---|
+| `get(m, k)` | `Some(value)` or `None` |
+| `insert(m, k, v)` / `insert(s, x)` | a new map / set with that entry added (or replaced) |
+| `remove(m, k)` / `remove(s, x)` | a new map / set without it |
+| `contains(m, k)` / `contains(s, x)` | is the key / value there? (also works on arrays and strings) |
+| `keys(m)`, `values(m)` | arrays, in key order |
+| `len(m)`, `len(s)` | the number of entries |
+| `union(a, b)`, `intersect(a, b)`, `difference(a, b)` | set operations |
+
+Counting words, for example:
+
+```
+fn count(words: [str]) -> {str: int} {
+  var m: {str: int} = {:}
+  for w in words {
+    m[w] = match get(m, w) { Some(n) => n + 1, None => 1 }
+  }
+  return m
+}
+show(count(["a", "b", "a"]))         // {"a": 2, "b": 1}
+```
 
 ---
 
@@ -1187,7 +1241,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Maps and sets, modules / imports, string interpolation, `1e9` notation, `for (a, b) in ...` | Phase 7 |
+| Modules / imports, string interpolation, `1e9` notation | Phase 7 |
 | A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
 | Games: window, input, 2D drawing, sound | Phase 9 |

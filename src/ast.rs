@@ -62,6 +62,10 @@ pub enum TypeExprKind {
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>),
     /// `(int, str)`; `()` is the unit type.
     Tuple(Vec<TypeExpr>),
+    /// `{str: int}`
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    /// `{int}`
+    Set(Box<TypeExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +174,8 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     /// `(1, "one")`: two or more values.
     Tuple(Vec<Expr>),
+    /// `{"a": 1, "b": 2}`; `{:}` is an empty map.
+    MapLit(Vec<(Expr, Expr)>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `and` / `or`, which short-circuit.
@@ -422,6 +428,10 @@ impl Defs {
             ExprKind::Array(items) | ExprKind::Tuple(items) => {
                 items.iter().for_each(|x| self.visit_expr(x))
             }
+            ExprKind::MapLit(entries) => entries.iter().for_each(|(k, v)| {
+                self.visit_expr(k);
+                self.visit_expr(v);
+            }),
             ExprKind::Unary(_, x)
             | ExprKind::ToFloat(x)
             | ExprKind::ToF32(x)

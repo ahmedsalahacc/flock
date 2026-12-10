@@ -90,6 +90,10 @@ pub enum Value {
     Array(Arc<Vec<Value>>),
     /// `(1, "one")`.
     Tuple(Arc<Vec<Value>>),
+    /// `{"a": 1}`: keys in sorted order.
+    Map(imbl::OrdMap<Key, Value>),
+    /// `set([1, 2])`: values in sorted order.
+    Set(imbl::OrdSet<Key>),
     /// `start..end`, end excluded. Lazy, so `0..1_000_000_000` costs nothing.
     Range(i64, i64),
     Struct(Arc<StructValue>),
@@ -244,6 +248,61 @@ pub struct StructValue {
     pub fields: Vec<Value>,
 }
 
+/// A map key or set element: an int, string, bool, or a tuple of those
+/// (the checker allows nothing else). Ordered so maps and sets iterate the
+/// same way on every run and in every pod.
+#[derive(Clone)]
+pub struct Key(pub Value);
+
+impl Key {
+    /// Where each kind of key sorts: ints, then strings, then bools, then
+    /// tuples.
+    fn rank(&self) -> u8 {
+        match &self.0 {
+            Value::Int(_) => 0,
+            Value::Str(_) => 1,
+            Value::Bool(_) => 2,
+            Value::Tuple(_) => 3,
+            _ => 4,
+        }
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (&self.0, &other.0) {
+            (Value::Int(a), Value::Int(b)) => a.cmp(b),
+            (Value::Str(a), Value::Str(b)) => a.text.cmp(&b.text),
+            (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+            (Value::Tuple(a), Value::Tuple(b)) => {
+                for (x, y) in a.iter().zip(b.iter()) {
+                    match Key(x.clone()).cmp(&Key(y.clone())) {
+                        Ordering::Equal => {}
+                        o => return o,
+                    }
+                }
+                a.len().cmp(&b.len())
+            }
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for Key {}
+
 // Recursive values (`enum List { Nil, Cons(int, List) }`) can be millions of
 // links deep. Rust's default drop would free them recursively and run out of
 // native stack, so enum and struct values free their children in a loop.
@@ -331,6 +390,8 @@ impl Value {
             Value::Struct(_) => "struct",
             Value::Enum(_) => "enum",
             Value::Tuple(_) => "tuple",
+            Value::Map(_) => "map",
+            Value::Set(_) => "set",
             Value::F32(_) => "f32",
             Value::Future(_) => "future",
             Value::Int(_) => "int",
@@ -400,6 +461,13 @@ impl Value {
                             .enumerate()
                             .all(|(i, v)| v.equals(&Int(s + i as i64)))
                 }
+                (Map(a), Map(b)) => {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b.iter())
+                            .all(|((ka, va), (kb, vb))| ka == kb && va.equals(vb))
+                }
+                (Set(a), Set(b)) => a == b,
                 (Struct(a), Struct(b)) => {
                     return if Arc::ptr_eq(&a.layout, &b.layout) {
                         Head::Parts(a.fields.iter(), b.fields.iter())
@@ -527,6 +595,27 @@ impl Value {
                     "(",
                     items.iter().map(|v| (None, v)).collect(),
                     ")",
+                ),
+                Value::Map(m) if m.is_empty() => out.push_str("{:}"),
+                Value::Map(m) => {
+                    // `{k: v, ...}`, pushed in reverse.
+                    work.push(Part::Text("}"));
+                    let n = m.len();
+                    for (i, (k, v)) in m.iter().rev().enumerate() {
+                        work.push(Part::Value(v));
+                        work.push(Part::Text(": "));
+                        work.push(Part::Value(&k.0));
+                        if i + 1 < n {
+                            work.push(Part::Text(", "));
+                        }
+                    }
+                    work.push(Part::Text("{"));
+                }
+                Value::Set(s) => seq(
+                    &mut work,
+                    "{",
+                    s.iter().map(|k| (None, &k.0)).collect(),
+                    "}",
                 ),
                 Value::Range(a, b) => {
                     let _ = write!(out, "{a}..{b}");

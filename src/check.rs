@@ -44,12 +44,48 @@ pub const BUILTINS: &[&str] = &[
     "exit",
     "f32",
     "zip_with",
+    "set",
+    "get",
+    "insert",
+    "remove",
+    "contains",
+    "keys",
+    "values",
+    "union",
+    "intersect",
+    "difference",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
 const PURE_BUILTINS: &[&str] = &[
-    "len", "map", "filter", "reduce", "fold", "push", "str", "int", "float", "abs", "sqrt", "exp",
-    "pow", "min", "max", "type_of", "f32", "zip_with",
+    "len",
+    "map",
+    "filter",
+    "reduce",
+    "fold",
+    "push",
+    "str",
+    "int",
+    "float",
+    "abs",
+    "sqrt",
+    "exp",
+    "pow",
+    "min",
+    "max",
+    "type_of",
+    "f32",
+    "zip_with",
+    "set",
+    "get",
+    "insert",
+    "remove",
+    "contains",
+    "keys",
+    "values",
+    "union",
+    "intersect",
+    "difference",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +169,8 @@ pub struct Checker {
     type_of_types: Vec<Ty>,
     /// Where each `type_of` call is, for its error.
     type_of_spans: Vec<Span>,
+    /// Map key types not known yet when they were met.
+    key_checks: Vec<(Ty, Span)>,
     /// The types of the values a pod call sends, filled in by
     /// `call_type_in` (after waiting for futures), for the isolated check.
     pod_arg_types: Vec<Ty>,
@@ -179,6 +217,7 @@ impl Checker {
             repl,
             type_of_types: Vec::new(),
             type_of_spans: Vec::new(),
+            key_checks: Vec::new(),
             pod_arg_types: Vec::new(),
             fn_sigs: HashMap::new(),
             next_lambda: 0,
@@ -447,7 +486,7 @@ impl Checker {
             match c.tt.resolve(t) {
                 Ty::Future(_) => true,
                 Ty::Array(e) => go(c, &e, seen),
-                Ty::Tuple(ts) => ts.iter().any(|t| go(c, t, seen)),
+                Ty::Tuple(ts) | Ty::Coll(_, ts) => ts.iter().any(|t| go(c, t, seen)),
                 Ty::Struct(id, args) | Ty::Enum(id, args) => {
                     let is_enum = matches!(c.tt.resolve(t), Ty::Enum(..));
                     if args.iter().any(|a| go(c, a, seen)) {
@@ -495,6 +534,7 @@ impl Checker {
             (x, y) if int_or_float(&x) && int_or_float(&y) => true,
             (Ty::Array(x), Ty::Array(y)) => self.eq_compatible(&x, &y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => pairwise(self, &xs, &ys),
+            (Ty::Coll(a, xs), Ty::Coll(b, ys)) if a == b => pairwise(self, &xs, &ys),
             (Ty::Struct(i, xs), Ty::Struct(j, ys)) | (Ty::Enum(i, xs), Ty::Enum(j, ys))
                 if i == j =>
             {
@@ -522,6 +562,40 @@ impl Checker {
         }
     }
 
+    /// Map keys and set values must be ints, strings, bools or tuples of
+    /// those: they're kept in sorted order. Checked now when the type is
+    /// known, otherwise at the end of checking.
+    fn key_type(&mut self, t: &Ty, span: Span) -> CResult<()> {
+        fn ok(c: &Checker, t: &Ty) -> Option<bool> {
+            match c.tt.resolve(t) {
+                Ty::Int | Ty::Str | Ty::Bool => Some(true),
+                Ty::Tuple(ts) => {
+                    let mut all = true;
+                    for t in &ts {
+                        all &= ok(c, t)?;
+                    }
+                    Some(all)
+                }
+                Ty::Var(_) => None,
+                _ => Some(false),
+            }
+        }
+        match ok(self, t) {
+            Some(true) => Ok(()),
+            Some(false) => err(
+                format!(
+                    "{} can't be a map key or set value: use an int, str, bool, or a tuple of those",
+                    self.an(t)
+                ),
+                span,
+            ),
+            None => {
+                self.key_checks.push((t.clone(), span));
+                Ok(())
+            }
+        }
+    }
+
     /// The first type parameter (`T`) inside `t`, if any.
     fn first_param(&self, t: &Ty) -> Option<u32> {
         match self.tt.resolve(t) {
@@ -531,7 +605,7 @@ impl Checker {
                 .iter()
                 .chain(std::iter::once(&*r))
                 .find_map(|t| self.first_param(t)),
-            Ty::Struct(_, ts) | Ty::Enum(_, ts) | Ty::Tuple(ts) => {
+            Ty::Struct(_, ts) | Ty::Enum(_, ts) | Ty::Tuple(ts) | Ty::Coll(_, ts) => {
                 ts.iter().find_map(|t| self.first_param(t))
             }
             _ => None,
@@ -887,6 +961,15 @@ impl Checker {
         for (t, span) in self.type_of_types.iter().zip(self.type_of_spans.iter()) {
             self.type_of_check(t, *span)?;
         }
+        for (t, span) in std::mem::take(&mut self.key_checks) {
+            if let Ty::Var(_) = self.tt.resolve(&t) {
+                return err(
+                    "can't tell what type this map's keys (or this set's values) are: add a type, e.g. `let m: {str: int} = {:}`",
+                    span,
+                );
+            }
+            self.key_type(&t, span)?;
+        }
         // 5. Functions run with pod[gpu]: compile them for the GPU now that
         //    every type is known.
         for stmt in &program.stmts {
@@ -996,6 +1079,16 @@ impl Checker {
                 }
             },
             TypeExprKind::Array(inner) => Ty::Array(Box::new(self.resolve_type(inner)?)),
+            TypeExprKind::Map(k, v) => {
+                let k = self.resolve_type(k)?;
+                self.key_type(&k, t.span)?;
+                Ty::Coll(Coll::Map, vec![k, self.resolve_type(v)?])
+            }
+            TypeExprKind::Set(e) => {
+                let e = self.resolve_type(e)?;
+                self.key_type(&e, t.span)?;
+                Ty::Coll(Coll::Set, vec![e])
+            }
             TypeExprKind::Tuple(items) if items.is_empty() => Ty::Unit,
             TypeExprKind::Tuple(items) => {
                 let mut ts = Vec::new();
@@ -1523,6 +1616,11 @@ impl Checker {
             }
             ExprKind::Index { target, index } => {
                 let t = self.check_assign_target(target)?;
+                if let Ty::Coll(Coll::Map, args) = self.tt.resolve(&t) {
+                    // `m[k] = v` adds the key or replaces its value.
+                    self.check_against(index, &args[0])?;
+                    return Ok(args[1].clone());
+                }
                 self.check_against(index, &Ty::Int)?;
                 match self.tt.resolve(&t) {
                     Ty::Array(e) => Ok(*e),
@@ -1613,6 +1711,9 @@ impl Checker {
             Ty::Array(e) => Ok(*e),
             Ty::Str => Ok(Ty::Str),
             Ty::Range => Ok(Ty::Int),
+            // A map gives its `(key, value)` pairs, a set its values.
+            Ty::Coll(Coll::Map, args) => Ok(Ty::Tuple(args)),
+            Ty::Coll(Coll::Set, mut args) => Ok(args.remove(0)),
             Ty::Var(_) => {
                 let e = self.tt.fresh();
                 let arr = Ty::Array(Box::new(e.clone()));
@@ -1623,7 +1724,7 @@ impl Checker {
             }
             other => err(
                 format!(
-                    "cannot {what} {} (use an array, range or string)",
+                    "cannot {what} {} (use an array, range, string, map or set)",
                     self.an(&other)
                 ),
                 span,
@@ -1886,6 +1987,18 @@ impl Checker {
                 }
                 Ok(t)
             }
+            ExprKind::MapLit(entries) => {
+                let (k, v) = match expected.map(|t| self.tt.resolve(t)) {
+                    Some(Ty::Coll(Coll::Map, args)) => (args[0].clone(), args[1].clone()),
+                    _ => (self.tt.fresh(), self.tt.fresh()),
+                };
+                for (key, value) in entries.iter_mut() {
+                    self.check_against(key, &k)?;
+                    self.check_against(value, &v)?;
+                }
+                self.key_type(&k, span)?;
+                Ok(Ty::Coll(Coll::Map, vec![k, v]))
+            }
             ExprKind::Tuple(items) => {
                 // Where a tuple type is expected, each value is checked
                 // against its part (so ints become floats where needed).
@@ -1983,6 +2096,18 @@ impl Checker {
             }
             ExprKind::Index { target, index } => {
                 let t = self.check_expr(target, None)?;
+                if let Ty::Coll(c, args) = self.tt.resolve(&t) {
+                    return match c {
+                        Coll::Map => {
+                            self.check_against(index, &args[0])?;
+                            Ok(args[1].clone())
+                        }
+                        Coll::Set => err(
+                            "sets have no order to index by: use `contains(s, x)`, or loop over the set",
+                            span,
+                        ),
+                    };
+                }
                 self.check_against(index, &Ty::Int)?;
                 match self.tt.resolve(&t) {
                     Ty::Array(el) => Ok(*el),
@@ -3833,7 +3958,108 @@ impl Checker {
                 let _ = self.tt.unify(&ta, &tb);
                 Ok(ta)
             }
+            "set" => {
+                arity(1)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let e = self.elem_of(&t, args[0].span, "make a set from")?;
+                self.key_type(&e, args[0].span)?;
+                Ok(Ty::Coll(Coll::Set, vec![e]))
+            }
+            "get" => {
+                arity(2)?;
+                let (_, ts) = self.coll_arg(&mut args[0], name, Some(Coll::Map))?;
+                self.check_against(&mut args[1], &ts[0])?;
+                let option = self.option_id();
+                Ok(Ty::Enum(option, vec![ts[1].clone()]))
+            }
+            "insert" => {
+                // `insert(m, k, v)` for a map, `insert(s, x)` for a set.
+                let want = if args.len() == 3 {
+                    Coll::Map
+                } else {
+                    Coll::Set
+                };
+                arity(if want == Coll::Map { 3 } else { 2 })?;
+                let (_, ts) = self.coll_arg(&mut args[0], name, Some(want))?;
+                self.check_against(&mut args[1], &ts[0])?;
+                if want == Coll::Map {
+                    self.check_against(&mut args[2], &ts[1])?;
+                }
+                Ok(Ty::Coll(want, ts))
+            }
+            "remove" => {
+                arity(2)?;
+                let (c, ts) = self.coll_arg(&mut args[0], name, None)?;
+                self.check_against(&mut args[1], &ts[0])?;
+                Ok(Ty::Coll(c, ts))
+            }
+            "contains" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let item = match self.tt.resolve(&t) {
+                    // A map's keys, a set's values.
+                    Ty::Coll(_, ts) => ts[0].clone(),
+                    // A piece of a string.
+                    Ty::Str => Ty::Str,
+                    Ty::Array(e) => *e,
+                    Ty::Var(_) => {
+                        return err(
+                            "`contains`: can't tell what type this is yet (a map, set, array or string); add a type",
+                            args[0].span,
+                        )
+                    }
+                    other => {
+                        return err(
+                            format!("`contains` needs a map, set, array or string, found {}", self.an(&other)),
+                            args[0].span,
+                        )
+                    }
+                };
+                self.check_against(&mut args[1], &item)?;
+                Ok(Ty::Bool)
+            }
+            "keys" | "values" => {
+                arity(1)?;
+                let (_, ts) = self.coll_arg(&mut args[0], name, Some(Coll::Map))?;
+                let i = if name == "keys" { 0 } else { 1 };
+                Ok(Ty::Array(Box::new(ts[i].clone())))
+            }
+            "union" | "intersect" | "difference" => {
+                arity(2)?;
+                let (_, ts) = self.coll_arg(&mut args[0], name, Some(Coll::Set))?;
+                let t = Ty::Coll(Coll::Set, ts);
+                self.check_against(&mut args[1], &t)?;
+                Ok(t)
+            }
             other => err(format!("unknown function `{other}`"), span),
+        }
+    }
+
+    /// The map or set argument of `get`, `insert`, ...: its kind and type
+    /// arguments (`[K, V]` or `[T]`). `want` is the kind it must be, if only
+    /// one works.
+    fn coll_arg(
+        &mut self,
+        arg: &mut Expr,
+        name: &str,
+        want: Option<Coll>,
+    ) -> CResult<(Coll, Vec<Ty>)> {
+        let t = self.check_expr(arg, None)?;
+        let what = match want {
+            Some(Coll::Map) => "a map",
+            Some(Coll::Set) => "a set",
+            None => "a map or a set",
+        };
+        match self.tt.resolve(&t) {
+            Ty::Coll(c, ts) if want.is_none_or(|w| w == c) => Ok((c, ts)),
+            Ty::Var(_) => err(
+                format!("`{name}` needs {what}, but this value's type isn't known yet: add a type, e.g. `let m: {{str: int}} = {{:}}`"),
+                arg.span,
+            ),
+            other => err(
+                format!("`{name}` needs {what}, found {}", self.an(&other)),
+                arg.span,
+            ),
         }
     }
 }

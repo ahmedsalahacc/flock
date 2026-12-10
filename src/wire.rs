@@ -127,6 +127,8 @@ const T_UNSENT: u8 = 12;
 const T_F32: u8 = 13;
 const T_ENUM: u8 = 14;
 const T_TUPLE: u8 = 15;
+const T_MAP: u8 = 16;
+const T_SET: u8 = 17;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod. Nested values go through a work list, not
@@ -172,6 +174,19 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
                 e.u8(T_ARRAY);
                 e.u32(items.len() as u32);
                 work.extend(items.iter().rev().map(Item::Value));
+            }
+            Value::Map(m) => {
+                e.u8(T_MAP);
+                e.u32(m.len() as u32);
+                for (k, v) in m.iter().rev() {
+                    work.push(Item::Value(v));
+                    work.push(Item::Value(&k.0));
+                }
+            }
+            Value::Set(set) => {
+                e.u8(T_SET);
+                e.u32(set.len() as u32);
+                work.extend(set.iter().rev().map(|k| Item::Value(&k.0)));
             }
             Value::Tuple(items) => {
                 e.u8(T_TUPLE);
@@ -233,6 +248,8 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
     enum Kind {
         Array,
         Tuple,
+        Map,
+        Set,
         Struct(Arc<crate::ast::StructLayout>),
         Enum(Arc<crate::ast::VariantLayout>),
         Lambda(Arc<crate::ast::FnDef>, Vec<u32>),
@@ -251,6 +268,15 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
         match o.kind {
             Kind::Array => Value::array(o.parts),
             Kind::Tuple => Value::Tuple(Arc::new(o.parts)),
+            Kind::Map => {
+                let mut parts = o.parts.into_iter();
+                let mut m = imbl::OrdMap::new();
+                while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+                    m.insert(crate::value::Key(k), v);
+                }
+                Value::Map(m)
+            }
+            Kind::Set => Value::Set(o.parts.into_iter().map(crate::value::Key).collect()),
             Kind::Struct(layout) => Value::Struct(Arc::new(StructValue {
                 layout,
                 fields: o.parts,
@@ -289,6 +315,8 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             T_STR => Next::Done(Value::str(&d.str()?)),
             T_ARRAY => Next::Open(open(Kind::Array, d.u32()? as usize)),
             T_TUPLE => Next::Open(open(Kind::Tuple, d.u32()? as usize)),
+            T_MAP => Next::Open(open(Kind::Map, 2 * d.u32()? as usize)),
+            T_SET => Next::Open(open(Kind::Set, d.u32()? as usize)),
             T_RANGE => Next::Done(Value::Range(d.i64()?, d.i64()?)),
             T_STRUCT => {
                 let id = d.u32()?;
