@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::lexer::{Keyword, Token, TokenKind};
+use crate::lexer::{Keyword, StrPart, Token, TokenKind};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
     let mut p = Parser {
@@ -21,6 +21,42 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         no_lambda: false,
     };
     p.program()
+}
+
+/// Parses the code inside `{...}` in a string, which starts at `line`,
+/// `col` of the file, as one expression.
+fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError> {
+    let shift = |mut span: Span| {
+        if span.line == 1 {
+            span.col += col - 1;
+        }
+        span.line += line - 1;
+        span
+    };
+    let mut tokens = crate::lexer::lex(source).map_err(|mut e| {
+        e.span = shift(e.span);
+        e
+    })?;
+    for t in &mut tokens {
+        t.span = shift(t.span);
+    }
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        no_struct: false,
+        no_lambda: false,
+    };
+    let e = p.expr(0).map_err(|mut e| {
+        // The end of this code is the `}` that closes it.
+        e.message = e
+            .message
+            .replace("found end of file", "found the closing `}`");
+        e
+    })?;
+    if !p.at(&TokenKind::Eof) {
+        return Err(p.error_here("`}` (the end of the value in the string)"));
+    }
+    Ok(e)
 }
 
 struct Parser {
@@ -111,8 +147,15 @@ impl Parser {
 
     fn error_here(&self, expected: &str) -> FlockError {
         let t = self.peek();
+        // `|` only separates `match` alternatives: `a | b` elsewhere is
+        // most likely meant as "or".
+        let hint = if t.kind == TokenKind::Pipe {
+            " (Flock uses `and` / `or`; `|` only separates alternatives in a `match` arm)"
+        } else {
+            ""
+        };
         FlockError::syntax(
-            format!("expected {expected}, found {}", t.kind.describe()),
+            format!("expected {expected}, found {}{hint}", t.kind.describe()),
             t.span,
         )
     }
@@ -194,6 +237,27 @@ impl Parser {
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
                 let mutable = self.at_kw(Keyword::Var);
                 self.advance();
+                if self.at(&TokenKind::LParen) {
+                    let pattern = self.let_pattern()?;
+                    let ty = if self.at(&TokenKind::Colon) {
+                        self.advance();
+                        Some(self.type_ann()?)
+                    } else {
+                        None
+                    };
+                    self.expect(TokenKind::Eq, "`=`")?;
+                    self.skip_newlines();
+                    let value = self.expr(0)?;
+                    return Ok(Stmt {
+                        kind: StmtKind::LetTuple {
+                            mutable,
+                            ty,
+                            pattern,
+                            value,
+                        },
+                        span: start,
+                    });
+                }
                 let (name, _) = self.expect_ident("a variable name")?;
                 let ty = if self.at(&TokenKind::Colon) {
                     self.advance();
@@ -274,13 +338,41 @@ impl Parser {
             }
             TokenKind::Kw(Keyword::For) => {
                 self.advance();
-                let (var, _) = self.expect_ident("a loop variable name")?;
+                // `for (k, v) in m { ... }` is `for $item in m { let (k, v)
+                // = $item; ... }` (`$item` can't clash with a real name).
+                let (var, pattern) = if self.at(&TokenKind::LParen) {
+                    ("$item".to_string(), Some(self.let_pattern()?))
+                } else {
+                    (
+                        self.expect_ident("a loop variable name or `(` to unpack")?
+                            .0,
+                        None,
+                    )
+                };
                 if !self.at_kw(Keyword::In) {
                     return Err(self.error_here("`in`"));
                 }
                 self.advance();
                 let iter = self.header_expr()?;
-                let body = self.block()?;
+                let mut body = self.block()?;
+                if let Some(pattern) = pattern {
+                    let unpack = Stmt {
+                        kind: StmtKind::LetTuple {
+                            mutable: false,
+                            ty: None,
+                            pattern,
+                            value: Expr {
+                                kind: ExprKind::Var {
+                                    name: var.clone(),
+                                    res: Res::Unresolved,
+                                },
+                                span: start,
+                            },
+                        },
+                        span: start,
+                    };
+                    body.stmts.insert(0, unpack);
+                }
                 StmtKind::For {
                     var,
                     iter,
@@ -538,6 +630,44 @@ impl Parser {
                 self.expect(TokenKind::RBracket, "`]`")?;
                 TypeExprKind::Array(Box::new(inner))
             }
+            TokenKind::LBrace => {
+                // `{str: int}` is a map, `{int}` a set.
+                self.advance();
+                let key = self.type_ann()?;
+                if self.at(&TokenKind::Colon) {
+                    self.advance();
+                    let value = self.type_ann()?;
+                    self.expect(TokenKind::RBrace, "`}`")?;
+                    TypeExprKind::Map(Box::new(key), Box::new(value))
+                } else {
+                    self.expect(
+                        TokenKind::RBrace,
+                        "`:` (for a map type) or `}` (for a set type)",
+                    )?;
+                    TypeExprKind::Set(Box::new(key))
+                }
+            }
+            TokenKind::LParen => {
+                // `()`, `(int, str)`, or `(int)` (just brackets).
+                self.advance();
+                let mut items = Vec::new();
+                self.skip_newlines();
+                while !self.at(&TokenKind::RParen) {
+                    items.push(self.type_ann()?);
+                    self.skip_newlines();
+                    if self.at(&TokenKind::Comma) {
+                        self.advance();
+                        self.skip_newlines();
+                    } else if !self.at(&TokenKind::RParen) {
+                        return Err(self.error_here("`,` or `)`"));
+                    }
+                }
+                self.advance();
+                if items.len() == 1 {
+                    return Ok(items.pop().expect("one"));
+                }
+                TypeExprKind::Tuple(items)
+            }
             TokenKind::Kw(Keyword::Fn) => {
                 self.advance();
                 self.expect(TokenKind::LParen, "`(`")?;
@@ -737,6 +867,19 @@ impl Parser {
                 }
                 TokenKind::Dot => {
                     let dot = self.advance();
+                    // `t.0`: a tuple element.
+                    if let TokenKind::Int(n) = *self.peek_kind() {
+                        self.advance();
+                        e = Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(e),
+                                name: n.to_string(),
+                                index: 0,
+                            },
+                            span: dot.span,
+                        };
+                        continue;
+                    }
                     let (name, _) = self.expect_ident("a field name after `.`")?;
                     // `Shape.Rect { width: 1.0, ... }`: a qualified variant.
                     if let ExprKind::Var { name: qual, .. } = &e.kind {
@@ -790,6 +933,20 @@ impl Parser {
                 self.advance();
                 ExprKind::Str(crate::value::FStr::new(s))
             }
+            TokenKind::InterpStr(parts) => {
+                self.advance();
+                let mut pieces = Vec::new();
+                for part in parts {
+                    pieces.push(match part {
+                        StrPart::Text(t) => Expr {
+                            kind: ExprKind::Str(crate::value::FStr::new(t.into())),
+                            span,
+                        },
+                        StrPart::Code { source, line, col } => interp_expr(&source, line, col)?,
+                    });
+                }
+                ExprKind::Interp(pieces)
+            }
             TokenKind::Kw(Keyword::True) => {
                 self.advance();
                 ExprKind::Bool(true)
@@ -820,11 +977,28 @@ impl Parser {
                 self.skip_newlines();
                 let inner = self.nested(|p| p.expr(0))?;
                 self.skip_newlines();
+                if self.at(&TokenKind::Comma) {
+                    // `(a, b, ...)`: a tuple.
+                    self.advance();
+                    let mut items = vec![inner];
+                    items.extend(self.list(TokenKind::RParen, "`)`")?);
+                    if items.len() < 2 {
+                        return Err(FlockError::syntax(
+                            "a tuple needs at least two values: `(a, b)`",
+                            span,
+                        ));
+                    }
+                    return Ok(Expr {
+                        kind: ExprKind::Tuple(items),
+                        span,
+                    });
+                }
                 self.expect(TokenKind::RParen, "`)`")?;
                 return Ok(inner);
             }
             TokenKind::Kw(Keyword::If) => return self.if_expr(),
             TokenKind::Kw(Keyword::Match) => return self.match_expr(),
+            TokenKind::LBrace if self.is_map_ahead() => return self.map_literal(),
             TokenKind::LBrace => {
                 let block = self.block()?;
                 ExprKind::Block(block)
@@ -943,6 +1117,74 @@ impl Parser {
         }
     }
 
+    /// At `{`: is this a map literal (`{:}`, or `{key: value, ...}`) rather
+    /// than a block? A block's first line has no `:` outside brackets (a
+    /// struct literal's `:` is inside its own braces), and doesn't start
+    /// with `let` / `var` (`let x: int = ...`).
+    fn is_map_ahead(&self) -> bool {
+        let mut i = 1;
+        while self.peek_at(i) == &TokenKind::Newline {
+            i += 1;
+        }
+        if matches!(self.peek_at(i), TokenKind::Kw(_))
+            && !matches!(self.peek_at(i), TokenKind::Kw(Keyword::If | Keyword::Match))
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        loop {
+            match self.peek_at(i) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::RBrace if depth == 0 => return false,
+                TokenKind::RBrace => depth -= 1,
+                TokenKind::Colon if depth == 0 => return true,
+                TokenKind::Newline | TokenKind::Comma if depth == 0 => return false,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    /// `{"a": 1, "b": 2}` or `{:}`.
+    fn map_literal(&mut self) -> Result<Expr, FlockError> {
+        let open = self.expect(TokenKind::LBrace, "`{`")?;
+        self.nested(|p| {
+            let mut entries = Vec::new();
+            p.skip_newlines();
+            if p.at(&TokenKind::Colon) {
+                p.advance();
+                p.skip_newlines();
+                p.expect(TokenKind::RBrace, "`}` (`{:}` is an empty map)")?;
+                return Ok(Expr {
+                    kind: ExprKind::MapLit(entries),
+                    span: open.span,
+                });
+            }
+            while !p.at(&TokenKind::RBrace) {
+                let key = p.expr(0)?;
+                p.skip_newlines();
+                p.expect(TokenKind::Colon, "`:` between a key and its value")?;
+                p.skip_newlines();
+                let value = p.expr(0)?;
+                entries.push((key, value));
+                p.skip_newlines();
+                if p.at(&TokenKind::Comma) {
+                    p.advance();
+                    p.skip_newlines();
+                } else if !p.at(&TokenKind::RBrace) {
+                    return Err(p.error_here("`,` or `}`"));
+                }
+            }
+            p.advance();
+            Ok(Expr {
+                kind: ExprKind::MapLit(entries),
+                span: open.span,
+            })
+        })
+    }
+
     /// `(a, b) => a + b` or `(x) => { ... }`
     fn lambda(&mut self) -> Result<Expr, FlockError> {
         let open = self.expect(TokenKind::LParen, "`(`")?;
@@ -1049,6 +1291,49 @@ impl Parser {
         Ok(arms)
     }
 
+    /// `(a, (b, _))` after `let` / `var`.
+    fn let_pattern(&mut self) -> Result<LetPattern, FlockError> {
+        let span = self.peek().span;
+        match self.peek_kind().clone() {
+            TokenKind::Ident(name) => {
+                self.advance();
+                Ok(if name == "_" {
+                    LetPattern::Skip
+                } else {
+                    LetPattern::Name {
+                        name,
+                        span,
+                        target: Res::Unresolved,
+                    }
+                })
+            }
+            TokenKind::LParen => {
+                self.advance();
+                let mut items = Vec::new();
+                self.skip_newlines();
+                while !self.at(&TokenKind::RParen) {
+                    items.push(self.let_pattern()?);
+                    self.skip_newlines();
+                    if self.at(&TokenKind::Comma) {
+                        self.advance();
+                        self.skip_newlines();
+                    } else if !self.at(&TokenKind::RParen) {
+                        return Err(self.error_here("`,` or `)`"));
+                    }
+                }
+                self.advance();
+                if items.len() < 2 {
+                    return Err(FlockError::syntax(
+                        "unpacking needs a tuple of at least two names: `let (a, b) = ...`",
+                        span,
+                    ));
+                }
+                Ok(LetPattern::Tuple(items, span))
+            }
+            _ => Err(self.error_here("a name, `_` or `(` to unpack a tuple")),
+        }
+    }
+
     /// A `match` pattern, with `|` alternatives.
     fn pattern(&mut self) -> Result<Pattern, FlockError> {
         let first = self.single_pattern()?;
@@ -1106,6 +1391,32 @@ impl Parser {
             TokenKind::Str(s) => {
                 self.advance();
                 PatternKind::Str(s)
+            }
+            TokenKind::LParen => {
+                self.advance();
+                let mut pats = Vec::new();
+                self.skip_newlines();
+                while !self.at(&TokenKind::RParen) {
+                    pats.push(self.pattern()?);
+                    self.skip_newlines();
+                    if self.at(&TokenKind::Comma) {
+                        self.advance();
+                        self.skip_newlines();
+                    } else if !self.at(&TokenKind::RParen) {
+                        return Err(self.error_here("`,` or `)`"));
+                    }
+                }
+                self.advance();
+                if pats.len() == 1 {
+                    return Ok(pats.pop().expect("one"));
+                }
+                if pats.is_empty() {
+                    return Err(FlockError::syntax(
+                        "a tuple pattern needs at least two parts: `(a, b)`",
+                        span,
+                    ));
+                }
+                PatternKind::Tuple(pats)
             }
             TokenKind::Kw(Keyword::True) => {
                 self.advance();
@@ -1295,6 +1606,21 @@ mod tests {
             ExprKind::Logical(LogicOp::And, a, b) => format!("(and {} {})", sexpr(a), sexpr(b)),
             ExprKind::Logical(LogicOp::Or, a, b) => format!("(or {} {})", sexpr(a), sexpr(b)),
             ExprKind::Range(a, b) => format!("(.. {} {})", sexpr(a), sexpr(b)),
+            ExprKind::Tuple(items) => {
+                let a: Vec<String> = items.iter().map(sexpr).collect();
+                format!("(tuple {})", a.join(" "))
+            }
+            ExprKind::Interp(items) => {
+                let a: Vec<String> = items.iter().map(sexpr).collect();
+                format!("(interp {})", a.join(" "))
+            }
+            ExprKind::MapLit(entries) => {
+                let a: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| format!("({} {})", sexpr(k), sexpr(v)))
+                    .collect();
+                format!("(map {})", a.join(" "))
+            }
             ExprKind::Call { callee, args } => {
                 let a: Vec<String> = args.iter().map(sexpr).collect();
                 format!("(call {} {})", sexpr(callee), a.join(" "))
@@ -1386,6 +1712,27 @@ mod tests {
             "(match 3)"
         );
         assert_eq!(e("f(x)?"), "((call f x)?)");
+    }
+
+    #[test]
+    fn tuples() {
+        assert_eq!(e("(1, x + 2)"), "(tuple 1 (+ x 2))");
+        assert_eq!(e("(1 + 2)"), "(+ 1 2)");
+        assert_eq!(e("t.0.1"), "(. (. t 0) 1)");
+        assert_eq!(e("(x) => x"), "(lambda 1)");
+        assert!(matches!(
+            first("let (a, (b, _)) = t").kind,
+            StmtKind::LetTuple { mutable: false, pattern: LetPattern::Tuple(ref ps, _), .. } if ps.len() == 2
+        ));
+    }
+
+    #[test]
+    fn map_literals_and_blocks() {
+        assert_eq!(e("{\"a\": 1, b: 2}"), "(map (\"a\" 1) (b 2))");
+        assert_eq!(e("{:}"), "(map )");
+        // A block: its first line has no `:` outside brackets.
+        assert!(matches!(e("{ Point { x: 1 } }").as_str(), s if s.starts_with("(block")));
+        assert!(e("{ f(x) }").starts_with("(block"));
     }
 
     #[test]

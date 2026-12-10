@@ -1,0 +1,3 @@
+// An empty map needs its type written somewhere.
+var m = {:}
+show(len(m))
