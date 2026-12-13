@@ -220,7 +220,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
                 i += 1;
             }
-            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+            // Right after a `.`, a number is a tuple index: `t.0.1` is
+            // `t`, `.`, `0`, `.`, `1`, not `t`, `.`, `0.1`.
+            let after_dot = matches!(
+                tokens.last(),
+                Some(Token {
+                    kind: TokenKind::Dot,
+                    ..
+                })
+            );
+            if !after_dot && i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit()
+            {
                 is_float = true;
                 i += 1;
                 while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
@@ -411,6 +421,23 @@ mod tests {
                 TokenKind::Eof
             ]
         );
+    }
+
+    // `t.0.1` reads two tuple indexes, not `t.` then the float `0.1`.
+    #[test]
+    fn tuple_index_after_dot_is_not_float() {
+        assert_eq!(
+            kinds("t.0.1"),
+            vec![
+                TokenKind::Ident("t".into()),
+                TokenKind::Dot,
+                TokenKind::Int(0),
+                TokenKind::Dot,
+                TokenKind::Int(1),
+                TokenKind::Eof
+            ]
+        );
+        assert_eq!(kinds("x = 0.5")[2], TokenKind::Float(0.5));
     }
 
     #[test]

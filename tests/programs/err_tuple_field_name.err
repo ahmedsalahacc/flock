@@ -1,0 +1,5 @@
+error[check]: `(int, int)` is a tuple: get its values with `.0`, `.1`, ... or `let (a, b) = ...`
+ --> tests/programs/err_tuple_field_name.flk:3:7
+  |
+3 | show(t.x)
+  |       ^

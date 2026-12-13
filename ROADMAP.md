@@ -219,7 +219,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **Generics** on functions, structs and enums: `fn first[T](xs: [T]) -> Option[T]`, `struct Pair[A, B] { a: A, b: B }`.
 - ✅ **Enums with data + `match`** (checked for exhaustiveness, including nested patterns): `enum Shape { Circle(float), Rect { width: float, length: float } }`. Variants hold unnamed values (matched by position) or named fields (matched by name, `..` skips the rest); patterns also cover ints, strings, bools, ranges, `|` and `if` guards; arms are expressions, so any arm can start a pod.
 - ✅ **`Option[T]` and `Result[T, E]`** in the prelude, and `?` to return an error early.
-- **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
+- ✅ **Tuples**: `(int, str)`, so functions can return two things (e.g. a random number and the next generator state).
 - **Maps and sets**: `{str: int}` with literals `{"a": 1}`; persistent (HAMT via the `im` crate), so copies stay cheap and pod-safe.
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
 - **String interpolation** `"score: {score}"` and `1e9` float notation.

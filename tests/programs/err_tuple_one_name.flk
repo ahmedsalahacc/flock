@@ -1,0 +1,2 @@
+// Unpacking needs at least two names.
+let (a) = 5

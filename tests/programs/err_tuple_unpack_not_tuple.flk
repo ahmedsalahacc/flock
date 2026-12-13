@@ -1,0 +1,2 @@
+// Only tuples can be unpacked.
+let (a, b) = 5

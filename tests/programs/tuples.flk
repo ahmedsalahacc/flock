@@ -1,0 +1,51 @@
+// Tuples: building, reading with .0 / .1, unpacking with let, matching,
+// generics, and sending them to pods.
+fn divmod(a: int, b: int) -> (int, int) { return (int(a / b), a % b) }
+
+let (q, r) = divmod(17, 5)
+show(q, r)
+
+fn main() {
+  let t = (1, "one", 2.5)
+  show(t, t.0, t.1, t.2, type_of(t))
+  let (a, (b, _)) = (10, (20, 30))
+  show(a, b)
+  var p = (0, 0)
+  p.0 = 5
+  show(p)
+  let nested = ((1, 2), 3)
+  show(nested.0.1)
+  let f: (float, str) = (1, "x")
+  show(f)
+  show((1, 2) == (1, 2), (1, 2) == (2, 1))
+  let pairs = [(1, "a"), (2, "b")]
+  show(map(pairs, (pr) => pr.1))
+  show(q + r)
+  for pr in pairs {
+    let (n, s) = pr
+    show(n, s)
+  }
+  let m = match (1, true) {
+    (0, _) => "zero",
+    (_, true) => "yes",
+    (_, false) => "no",
+  }
+  show(m)
+  show(await pod[isolated] swap((1, "z")))
+  show(await pod[thread] swap((2, "w")))
+}
+
+fn swap(t: (int, str)) -> (str, int) { return (t.1, t.0) }
+
+fn flip[A, B](t: (A, B)) -> (B, A) { return (t.1, t.0) }
+fn find(xs: [str], x: str) -> Option[(int, str)] {
+  for i in 0..len(xs) { if xs[i] == x { return Some((i, xs[i])) } }
+  return None
+}
+show(flip((1, "a")), flip(("b", 2.5)))
+show(find(["x", "y"], "y"))
+match find(["x", "y"], "y") {
+  Some((i, s)) => show(i, s),
+  None => show("none"),
+}
+let e: (int, str) = (1, "a")

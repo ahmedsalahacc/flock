@@ -1,0 +1,5 @@
+error[syntax]: unpacking needs a tuple of at least two names: `let (a, b) = ...`
+ --> tests/programs/err_tuple_one_name.flk:2:5
+  |
+2 | let (a) = 5
+  |     ^

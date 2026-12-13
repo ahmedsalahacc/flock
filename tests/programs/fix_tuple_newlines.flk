@@ -1,0 +1,14 @@
+// Review of PR #16: inside brackets, a line can break after a comma, in
+// tuple types as everywhere else. (`let (...)`: fix_unpack_newlines.)
+fn f(a: int) -> (int,
+  str) {
+  return (a, "x")
+}
+
+fn g(t: (
+  int,
+  (str, bool)
+)) -> bool { return t.1.1 }
+
+let t = f(1)
+show(t, g((1, ("y", true))))

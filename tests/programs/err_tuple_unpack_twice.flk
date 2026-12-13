@@ -1,0 +1,2 @@
+// Each unpacked value gets its own name.
+let (a, a) = (1, 2)

@@ -1,0 +1,2 @@
+// Unpacking needs as many names as the tuple has values.
+let (a, b) = (1, 2, 3)

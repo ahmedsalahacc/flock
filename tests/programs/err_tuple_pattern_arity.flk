@@ -1,0 +1,2 @@
+// A tuple pattern has as many parts as the tuple.
+let m = match (1, 2) { (a, b, c) => 1 }

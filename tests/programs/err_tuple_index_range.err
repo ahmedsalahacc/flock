@@ -1,0 +1,5 @@
+error[check]: `(int, int)` has 2 values, so `.5` doesn't exist (use `.0` to `.1`)
+ --> tests/programs/err_tuple_index_range.flk:3:7
+  |
+3 | show(t.5)
+  |       ^
