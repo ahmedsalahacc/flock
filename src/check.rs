@@ -390,6 +390,25 @@ impl Checker {
         }
     }
 
+    /// A type parameter named like a struct or enum would hide it inside
+    /// the definition. Checked once every type name is known.
+    fn type_params_hide_nothing(&self, names: &[String], span: Span) -> CResult<()> {
+        for n in names {
+            let what = if self.struct_ids.contains_key(n) {
+                "a struct"
+            } else if self.enum_ids.contains_key(n) {
+                "an enum"
+            } else {
+                continue;
+            };
+            return err(
+                format!("`{n}` is already {what}, so it can't be a type parameter's name: use a new name like `T`"),
+                span,
+            );
+        }
+        Ok(())
+    }
+
     /// `Shape.Circle`: the variant `Circle` of enum `Shape`.
     fn qualified_variant(&self, enum_name: &str, name: &str, span: Span) -> CResult<(u32, u32)> {
         let Some(&e) = self.enum_ids.get(enum_name) else {
@@ -834,6 +853,7 @@ impl Checker {
             }
         }
         for (id, def) in new_structs {
+            self.type_params_hide_nothing(&def.params, def.span)?;
             let scope: Vec<(String, u32)> = def
                 .params
                 .iter()
@@ -859,6 +879,7 @@ impl Checker {
             self.tt.structs[id as usize].fields = fields;
         }
         for (id, def) in new_enums {
+            self.type_params_hide_nothing(&def.params, def.span)?;
             self.define_enum(def, id)?;
         }
 
@@ -883,6 +904,7 @@ impl Checker {
                     );
                 }
                 check_type_params(&def.type_params, def.span)?;
+                self.type_params_hide_nothing(&def.type_params, def.span)?;
                 let tparams: Vec<(String, u32)> = def
                     .type_params
                     .iter()
@@ -2466,6 +2488,11 @@ impl Checker {
         let ExprKind::Var { name, .. } = &callee.kind else {
             return Ok(());
         };
+        // A local (a lambda) can hide a global of the same name; its types
+        // are checked after the call, from what is actually sent.
+        if self.is_local(name) {
+            return Ok(());
+        }
         let Some(g) = self.globals.get(name.as_str()) else {
             return Ok(());
         };
@@ -2928,6 +2955,22 @@ impl Checker {
                 let mut alts = Vec::new();
                 flatten_or(&arm.pattern, &mut alts);
                 let whole = alts.iter().all(|a| !self.covered_variants(a).is_empty());
+                // `Red | Red`: the second one is never used.
+                let mut in_arm: Vec<u32> = Vec::new();
+                for alt in &alts {
+                    for v in self.covered_variants(alt) {
+                        if in_arm.contains(&v) {
+                            return err(
+                                format!(
+                                    "`{}` is listed twice in this arm",
+                                    info.variants[v as usize].name
+                                ),
+                                alt.span,
+                            );
+                        }
+                        in_arm.push(v);
+                    }
+                }
                 if let Some(line) = covered
                     .iter()
                     .map(|v| done[*v as usize])
@@ -3529,28 +3572,43 @@ impl Checker {
                 span,
             );
         }
-        for (a, p) in args.iter_mut().zip(ps.iter()) {
-            if !pod {
+        if !pod {
+            for (a, p) in args.iter_mut().zip(ps.iter()) {
                 self.check_against(a, p)?;
+            }
+            return Ok(*r);
+        }
+        // A pod waits for a future argument, and its parameter gets the
+        // value. To tell what a generic `T` is, look at all the arguments
+        // first: the ones that aren't futures decide it, then each future
+        // either fits a parameter that really is a `Future` (passed as it
+        // is) or is waited for.
+        let mut types = Vec::with_capacity(args.len());
+        for (a, p) in args.iter_mut().zip(ps.iter()) {
+            types.push(self.check_expr(a, Some(p))?);
+        }
+        let is_future = |this: &Self, t: &Ty| matches!(this.tt.resolve(t), Ty::Future(_));
+        for ((a, p), t) in args.iter_mut().zip(ps.iter()).zip(types.iter()) {
+            if !is_future(self, t) {
+                self.fit(a, t, p)?;
+            }
+        }
+        for ((a, p), t) in args.iter_mut().zip(ps.iter()).zip(types.iter()) {
+            let Ty::Future(inner) = self.tt.resolve(t) else {
+                continue;
+            };
+            if is_future(self, p) {
+                self.fit(a, t, p)?;
                 continue;
             }
-            let t = self.check_expr(a, Some(p))?;
-            match (self.tt.resolve(&t), self.tt.resolve(p)) {
-                // A pod waits for a future argument, so the parameter gets
-                // the value: also when it's still unknown, like a generic
-                // `T` (which would otherwise become `Future[int]`).
-                (Ty::Future(inner), param) if !matches!(param, Ty::Future(_)) => {
-                    if self.tt.unify(&inner, p).is_err() {
-                        let (want, found) = (self.show(p), self.show(&Ty::Future(inner)));
-                        return err(
-                            format!("expected {want} (or a Future[{want}], which the pod waits for), found {found}"),
-                            a.span,
-                        );
-                    }
-                    wrap(a, ExprKind::PodWait);
-                }
-                _ => self.fit(a, &t, p)?,
+            if self.tt.unify(&inner, p).is_err() {
+                let (want, found) = (self.show(p), self.show(&Ty::Future(inner)));
+                return err(
+                    format!("expected {want} (or a Future[{want}], which the pod waits for), found {found}"),
+                    a.span,
+                );
             }
+            wrap(a, ExprKind::PodWait);
         }
         if pod {
             self.pod_arg_types = ps.clone();
@@ -4122,17 +4180,14 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// Type parameter names (`[T, U]`) must be new: not a built-in type, which
-/// they couldn't replace, and not repeated.
+/// they couldn't replace. (The parser rejects a repeated name.)
 fn check_type_params(names: &[String], span: Span) -> CResult<()> {
-    for (i, n) in names.iter().enumerate() {
+    for n in names {
         if is_builtin_type(n) || n == "f32" {
             return err(
                 format!("`{n}` is a built-in type, so it can't be a type parameter's name: use a new name like `T`"),
                 span,
             );
-        }
-        if names[..i].contains(n) {
-            return err(format!("the type parameter `{n}` is listed twice"), span);
         }
     }
     Ok(())

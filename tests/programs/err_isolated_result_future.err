@@ -1,0 +1,5 @@
+error[check]: this pod's result (Option[Future[int]]) holds a future, which can't come back from an isolated pod
+ --> tests/programs/err_isolated_result_future.flk:8:14
+  |
+8 |   show(await pod[isolated] mk())
+  |              ^^^

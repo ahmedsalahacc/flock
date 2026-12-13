@@ -1,0 +1,4 @@
+// QA (#17): a type parameter named like a struct hid the struct.
+struct Job { id: int }
+fn f[Job](x: Job) -> Job { return x }
+show(f(3))
