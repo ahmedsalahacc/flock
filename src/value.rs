@@ -330,63 +330,221 @@ impl Value {
         Value::Array(Arc::new(items))
     }
 
-    /// Deep equality. `1 == 1.0` is true.
+    /// Deep equality. `1 == 1.0` is true. Nested values are compared with
+    /// a work list, not recursion, so a list millions of links long can't
+    /// overflow the native stack.
     pub fn equals(&self, other: &Value) -> bool {
+        use std::slice::Iter;
         use Value::*;
-        match (self, other) {
-            (Int(a), Int(b)) => a == b,
-            (Float(a), Float(b)) => a == b,
-            (F32(a), F32(b)) => a == b,
-            (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
-            (Bool(a), Bool(b)) => a == b,
-            (Str(a), Str(b)) => a == b,
-            (Array(a), Array(b)) => {
-                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals(y))
-            }
-            (Range(a, b), Range(c, d)) => a == c && b == d,
-            (Range(..), Array(_)) | (Array(_), Range(..)) => {
-                let (r, a) = if let Range(..) = self {
-                    (self, other)
-                } else {
-                    (other, self)
-                };
-                let Range(s, e) = r else { unreachable!() };
-                let Array(items) = a else { unreachable!() };
-                let n = (e - s).max(0) as usize;
-                items.len() == n
-                    && items
-                        .iter()
-                        .enumerate()
-                        .all(|(i, v)| v.equals(&Int(s + i as i64)))
-            }
-            (Struct(a), Struct(b)) => {
-                Arc::ptr_eq(&a.layout, &b.layout)
-                    && a.fields
-                        .iter()
-                        .zip(b.fields.iter())
-                        .all(|(x, y)| x.equals(y))
-            }
-            (Enum(a), Enum(b)) => {
-                a.layout.enum_id == b.layout.enum_id
-                    && a.layout.index == b.layout.index
-                    && a.fields
-                        .iter()
-                        .zip(b.fields.iter())
-                        .all(|(x, y)| x.equals(y))
-            }
-            (Func(a), Func(b)) => Arc::ptr_eq(a, b),
-            (Future(a), Future(b)) => Arc::ptr_eq(a, b),
-            (Builtin(a), Builtin(b)) => a == b,
-            (Unit, Unit) => true,
-            _ => false,
+        /// What comparing two values' own parts found.
+        enum Head<'a> {
+            Differ,
+            Same,
+            /// Same shape: compare these elements next.
+            Parts(Iter<'a, Value>, Iter<'a, Value>),
         }
+        // Compares two values' own parts (lengths, variants, numbers...).
+        // For arrays, structs and enums whose shape matches, returns their
+        // elements to compare next.
+        fn head<'a>(x: &'a Value, y: &'a Value) -> Head<'a> {
+            let same = match (x, y) {
+                (Int(a), Int(b)) => a == b,
+                (Float(a), Float(b)) => a == b,
+                (F32(a), F32(b)) => a == b,
+                (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
+                (Bool(a), Bool(b)) => a == b,
+                (Str(a), Str(b)) => a == b,
+                (Array(a), Array(b)) => {
+                    return if a.len() == b.len() {
+                        Head::Parts(a.iter(), b.iter())
+                    } else {
+                        Head::Differ
+                    };
+                }
+                (Range(a, b), Range(c, d)) => a == c && b == d,
+                (Range(s, e), Array(items)) | (Array(items), Range(s, e)) => {
+                    // Elements that are numbers compare without nesting.
+                    e.checked_sub(*s)
+                        .is_some_and(|n| n.max(0) as usize == items.len())
+                        && items
+                            .iter()
+                            .enumerate()
+                            .all(|(i, v)| v.equals(&Int(s + i as i64)))
+                }
+                (Struct(a), Struct(b)) => {
+                    return if Arc::ptr_eq(&a.layout, &b.layout) {
+                        Head::Parts(a.fields.iter(), b.fields.iter())
+                    } else {
+                        Head::Differ
+                    };
+                }
+                (Enum(a), Enum(b)) => {
+                    return if a.layout.enum_id == b.layout.enum_id
+                        && a.layout.index == b.layout.index
+                    {
+                        Head::Parts(a.fields.iter(), b.fields.iter())
+                    } else {
+                        Head::Differ
+                    };
+                }
+                (Func(a), Func(b)) => Arc::ptr_eq(a, b),
+                (Future(a), Future(b)) => Arc::ptr_eq(a, b),
+                (Builtin(a), Builtin(b)) => a == b,
+                (Unit, Unit) => true,
+                _ => false,
+            };
+            if same {
+                Head::Same
+            } else {
+                Head::Differ
+            }
+        }
+        // A stack of element iterators, not recursion, so a list millions
+        // of links deep can't overflow the native stack. Elements are
+        // compared in order, and the first difference stops the comparison.
+        let mut stack = match head(self, other) {
+            Head::Differ => return false,
+            Head::Same => return true,
+            Head::Parts(xs, ys) => vec![(xs, ys)],
+        };
+        while let Some((xs, ys)) = stack.last_mut() {
+            let (Some(x), Some(y)) = (xs.next(), ys.next()) else {
+                stack.pop();
+                continue;
+            };
+            match head(x, y) {
+                Head::Differ => return false,
+                Head::Same => {}
+                Head::Parts(xs, ys) => stack.push((xs, ys)),
+            }
+        }
+        true
     }
 
     /// How the value looks inside an array or the REPL: strings quoted.
     pub fn repr(&self) -> String {
+        let mut out = String::new();
+        self.write_text(&mut out, true);
+        out
+    }
+
+    /// Appends the value's text to `out`; `quoted` puts quotes around a
+    /// string. Values inside arrays, structs and enums are always quoted.
+    /// Uses a work list, not recursion, so very deep values can be printed.
+    fn write_text(&self, out: &mut String, quoted: bool) {
+        use std::fmt::Write;
+        enum Part<'a> {
+            Value(&'a Value),
+            Text(&'a str),
+        }
+        let mut work = Vec::new();
+        // The top value: a string is quoted only if asked.
         match self {
-            Value::Str(s) => format!("{:?}", &**s),
-            other => other.to_string(),
+            Value::Str(s) if !quoted => {
+                out.push_str(s);
+                return;
+            }
+            v => work.push(Part::Value(v)),
+        }
+        // Pushes `open`, the items separated by ", ", then `close`, in
+        // reverse so they come off the work list in order.
+        fn seq<'a>(
+            work: &mut Vec<Part<'a>>,
+            open: &'a str,
+            items: Vec<(Option<&'a str>, &'a Value)>,
+            close: &'a str,
+        ) {
+            work.push(Part::Text(close));
+            for (i, (label, v)) in items.into_iter().enumerate().rev() {
+                work.push(Part::Value(v));
+                if let Some(l) = label {
+                    work.push(Part::Text(": "));
+                    work.push(Part::Text(l));
+                }
+                if i > 0 {
+                    work.push(Part::Text(", "));
+                }
+            }
+            work.push(Part::Text(open));
+        }
+        while let Some(part) = work.pop() {
+            let v = match part {
+                Part::Text(t) => {
+                    out.push_str(t);
+                    continue;
+                }
+                Part::Value(v) => v,
+            };
+            match v {
+                Value::Int(n) => {
+                    let _ = write!(out, "{n}");
+                }
+                Value::Float(x) => out.push_str(&fmt_float(*x)),
+                Value::F32(x) => out.push_str(&fmt_f32(*x)),
+                Value::Bool(b) => {
+                    let _ = write!(out, "{b}");
+                }
+                Value::Str(s) => {
+                    let _ = write!(out, "{:?}", &**s);
+                }
+                Value::Array(items) => seq(
+                    &mut work,
+                    "[",
+                    items.iter().map(|v| (None, v)).collect(),
+                    "]",
+                ),
+                Value::Range(a, b) => {
+                    let _ = write!(out, "{a}..{b}");
+                }
+                Value::Struct(s) => {
+                    out.push_str(&s.layout.name);
+                    if s.fields.is_empty() {
+                        out.push_str(" {}");
+                    } else {
+                        let items = s
+                            .layout
+                            .fields
+                            .iter()
+                            .zip(s.fields.iter())
+                            .map(|(n, v)| (Some(n.as_str()), v))
+                            .collect();
+                        seq(&mut work, " { ", items, " }");
+                    }
+                }
+                Value::Enum(e) => {
+                    out.push_str(&e.layout.name);
+                    match &e.layout.field_names {
+                        _ if e.fields.is_empty() => {}
+                        Some(names) => {
+                            let items = names
+                                .iter()
+                                .zip(e.fields.iter())
+                                .map(|(n, v)| (Some(n.as_str()), v))
+                                .collect();
+                            seq(&mut work, " { ", items, " }");
+                        }
+                        None => {
+                            let items = e.fields.iter().map(|v| (None, v)).collect();
+                            seq(&mut work, "(", items, ")");
+                        }
+                    }
+                }
+                Value::Func(c) => match &c.def.name {
+                    Some(n) => {
+                        let _ = write!(out, "<fn {n}>");
+                    }
+                    None => out.push_str("<lambda>"),
+                },
+                Value::Builtin(n) => {
+                    let _ = write!(out, "<builtin {n}>");
+                }
+                Value::Future(c) => {
+                    let _ = write!(out, "<future of pod #{}>", c.id);
+                }
+                Value::Unit => out.push_str("()"),
+                Value::Uninit => out.push_str("<uninitialized>"),
+                Value::Unsent => out.push_str("<not sent to this pod>"),
+            }
         }
     }
 }
@@ -410,59 +568,9 @@ pub fn fmt_float(x: f64) -> String {
 /// How `show` prints a value: strings without quotes.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Int(n) => write!(f, "{n}"),
-            Value::Float(x) => write!(f, "{}", fmt_float(*x)),
-            Value::F32(x) => write!(f, "{}", fmt_f32(*x)),
-            Value::Bool(b) => write!(f, "{b}"),
-            Value::Str(s) => write!(f, "{s}"),
-            Value::Array(items) => {
-                let parts: Vec<String> = items.iter().map(Value::repr).collect();
-                write!(f, "[{}]", parts.join(", "))
-            }
-            Value::Range(a, b) => write!(f, "{a}..{b}"),
-            Value::Struct(s) => {
-                let parts: Vec<String> = s
-                    .layout
-                    .fields
-                    .iter()
-                    .zip(s.fields.iter())
-                    .map(|(n, v)| format!("{n}: {}", v.repr()))
-                    .collect();
-                if parts.is_empty() {
-                    write!(f, "{} {{}}", s.layout.name)
-                } else {
-                    write!(f, "{} {{ {} }}", s.layout.name, parts.join(", "))
-                }
-            }
-            Value::Enum(e) => {
-                let name = &e.layout.name;
-                match &e.layout.field_names {
-                    _ if e.fields.is_empty() => write!(f, "{name}"),
-                    Some(names) => {
-                        let parts: Vec<String> = names
-                            .iter()
-                            .zip(e.fields.iter())
-                            .map(|(n, v)| format!("{n}: {}", v.repr()))
-                            .collect();
-                        write!(f, "{name} {{ {} }}", parts.join(", "))
-                    }
-                    None => {
-                        let parts: Vec<String> = e.fields.iter().map(Value::repr).collect();
-                        write!(f, "{name}({})", parts.join(", "))
-                    }
-                }
-            }
-            Value::Func(c) => match &c.def.name {
-                Some(n) => write!(f, "<fn {n}>"),
-                None => write!(f, "<lambda>"),
-            },
-            Value::Builtin(n) => write!(f, "<builtin {n}>"),
-            Value::Future(c) => write!(f, "<future of pod #{}>", c.id),
-            Value::Unit => write!(f, "()"),
-            Value::Uninit => write!(f, "<uninitialized>"),
-            Value::Unsent => write!(f, "<not sent to this pod>"),
-        }
+        let mut out = String::new();
+        self.write_text(&mut out, false);
+        f.write_str(&out)
     }
 }
 

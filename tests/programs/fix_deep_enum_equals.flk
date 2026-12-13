@@ -1,0 +1,14 @@
+// Review of PR #13: `==` on two very long enum chains used to recurse once
+// per link and overflow the native stack. It now uses a work list.
+enum List { Nil, Cons(int, List) }
+
+fn build(n: int) -> List {
+  var l = Nil
+  for i in 0..n { l = Cons(i, l) }
+  return l
+}
+
+fn main() {
+  let a = build(2_000_000)
+  show(a == build(2_000_000), a == build(1_999_999), a == Cons(0, Nil))
+}
