@@ -1,0 +1,9 @@
+// An isolated pod's result can't hold a future: it belongs to the pod's
+// process. Here the function is a local lambda, so this is checked from
+// the type of the call's result.
+fn g() -> int { return 1 }
+
+fn main() {
+  let mk = () => Some(pod[thread] g())
+  show(await pod[isolated] mk())
+}

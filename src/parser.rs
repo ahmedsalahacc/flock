@@ -19,6 +19,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         pos: 0,
         no_struct: false,
         no_lambda: false,
+        in_pattern: false,
     };
     p.program()
 }
@@ -32,6 +33,8 @@ struct Parser {
     /// True at the top level of a `match` guard, where `(...) =>` is the
     /// end of the guard and the arm's `=>`, not a lambda.
     no_lambda: bool,
+    /// Parsing a `match` pattern, where `|` means "or" already.
+    in_pattern: bool,
 }
 
 // Binding powers.
@@ -113,7 +116,7 @@ impl Parser {
         let t = self.peek();
         // `|` only separates `match` alternatives: `a | b` elsewhere is
         // most likely meant as "or".
-        let hint = if t.kind == TokenKind::Pipe {
+        let hint = if t.kind == TokenKind::Pipe && !self.in_pattern {
             " (Flock uses `and` / `or`; `|` only separates alternatives in a `match` arm)"
         } else {
             ""
@@ -1172,6 +1175,14 @@ impl Parser {
 
     /// A `match` pattern, with `|` alternatives.
     fn pattern(&mut self) -> Result<Pattern, FlockError> {
+        let saved = self.in_pattern;
+        self.in_pattern = true;
+        let p = self.pattern_alts();
+        self.in_pattern = saved;
+        p
+    }
+
+    fn pattern_alts(&mut self) -> Result<Pattern, FlockError> {
         let first = self.single_pattern()?;
         if !self.at(&TokenKind::Pipe) {
             return Ok(first);
