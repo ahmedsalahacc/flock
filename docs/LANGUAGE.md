@@ -1189,7 +1189,8 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
 
 - Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
 - `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
-- A future must be awaited first: `"{await f}"`.
+- A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.
+- Inside `{...}` the code is ordinary code, so a string in it has plain quotes: `"{"x"}"`, not `"{\"x\"}"`. A string with `{...}` can't be a `match` pattern; compare in a guard instead.
 
 ### Changing arrays
 

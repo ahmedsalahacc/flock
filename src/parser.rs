@@ -41,6 +41,20 @@ fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError
     })?;
     for t in &mut tokens {
         t.span = shift(t.span);
+        // A string inside this code has `{...}` parts of its own, whose
+        // positions are relative to this code too. (Each level of nesting
+        // shifts its own parts when it's parsed, so this goes one level.)
+        if let TokenKind::InterpStr(parts) = &mut t.kind {
+            for part in parts {
+                if let crate::lexer::StrPart::Code {
+                    line: l, col: c, ..
+                } = part
+                {
+                    let moved = shift(Span::new(*l, *c, 0));
+                    (*l, *c) = (moved.line, moved.col);
+                }
+            }
+        }
     }
     let mut p = Parser {
         tokens,
@@ -1621,6 +1635,12 @@ impl Parser {
             TokenKind::Str(s) => {
                 self.advance();
                 PatternKind::Str(s)
+            }
+            TokenKind::InterpStr(_) => {
+                return Err(FlockError::syntax(
+                    "a pattern can't contain `{...}`: compare in a guard (`x if x == \"{s}\"`), or write `{{` for a brace",
+                    span,
+                ))
             }
             TokenKind::LParen => {
                 self.advance();

@@ -1,0 +1,4 @@
+// Two levels deep, on a later line and column.
+let a = 1
+let b = 2
+    show("{a} {"one {"two {a + nope}"}"}")
