@@ -1079,8 +1079,21 @@ impl Parser {
         while self.peek_at(i) == &TokenKind::Newline {
             i += 1;
         }
+        // A statement keyword starts a block (`{ let x: int = 1 }` has a
+        // `:` too); a keyword that starts an expression can start a key.
         if matches!(self.peek_at(i), TokenKind::Kw(_))
-            && !matches!(self.peek_at(i), TokenKind::Kw(Keyword::If | Keyword::Match))
+            && !matches!(
+                self.peek_at(i),
+                TokenKind::Kw(
+                    Keyword::If
+                        | Keyword::Match
+                        | Keyword::True
+                        | Keyword::False
+                        | Keyword::Not
+                        | Keyword::Await
+                        | Keyword::Pod
+                )
+            )
         {
             return false;
         }
