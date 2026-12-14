@@ -1,0 +1,5 @@
+error[check]: `Color` is already an enum, so it can't be a type parameter's name: use a new name like `T`
+ --> tests/programs/fix_type_param_hides_enum.flk:2:1
+  |
+2 | struct Box[Color] { v: Color }
+  | ^^^^^^
