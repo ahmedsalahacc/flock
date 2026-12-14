@@ -56,6 +56,8 @@ pub const BUILTINS: &[&str] = &[
     "difference",
     "assert",
     "assert_eq",
+    // `"{x:.2}"` (the parser makes it; no program can name it).
+    "#format",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -88,6 +90,7 @@ const PURE_BUILTINS: &[&str] = &[
     "union",
     "intersect",
     "difference",
+    "#format",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4324,6 +4327,20 @@ impl Checker {
             "str" => {
                 arity(1)?;
                 self.check_expr(&mut args[0], None)?;
+                Ok(Ty::Str)
+            }
+            "#format" => {
+                // `"{x:.2}"`: the format is checked by the lexer already.
+                let t = self.check_expr(&mut args[0], None)?;
+                self.tt.restrict(&t, K_NUM).map_err(|_| {
+                    FlockError::check(
+                        format!(
+                            "a number format like `:.2` only works on a number, and this is {}",
+                            self.an(&t)
+                        ),
+                        args[0].span,
+                    )
+                })?;
                 Ok(Ty::Str)
             }
             "int" | "float" | "f32" => {

@@ -223,6 +223,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **Maps and sets**: `{str: int}` with literals `{"a": 1}`, `set(xs)`; persistent sorted trees (the `imbl` crate), so copies stay cheap and pod-safe, and iteration is in key order. `for (k, v) in m` unpacks.
 - ✅ **Modules**: `import std.string`, `import "game/player"` (Go-style: paths from the project root, which `flock.mod` marks; a folder is one module), `as`, `.{names}`; `pub` marks what a module exports.
 - ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
+- ✅ **Number formats**: floats print with an exponent when very large or very small (`1e308`, `1.5e-7`); `"{x:.2}"`, `"{x:e}"`, `"{x:.2e}"`, `"{x:full}"` pick a format, and `std.string` has `fixed`, `sci` and `full`.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)  ✅ done: see [docs/STDLIB.md](docs/STDLIB.md)
@@ -349,13 +350,6 @@ flock bench examples/phase11/fib.flk                              # interpreter 
 - GPU autotuning: try several workgroup sizes per device and cache the fastest (next to Phase 10's batch-size tuning).
 - Fusing a GPU array that's used twice by recomputing cheap expressions (softmax would become 2 kernels instead of 4).
 - Checker follow-up from the #18 review: when the value being looped over is itself a parameter with no written type, a field of its elements can't be read yet. `(m) => map(m, (p) => p.1 * 2)` and `(m) => { for p in m { show(p.1) } }` fail with "can't tell what type this is, so `.1` can't be checked", as they did before #18. (`map(m, (p) => p.1 * 2)` with a known `m` works.) Since #18, the element type is settled once the whole program is checked, but `.1` is checked as soon as it is reached. Fix: postpone `.N` (and `.field`) on a type that isn't known yet the same way, settling it after the element types. Until then, write the type: `(m: {str: int}) => ...`.
-- **Printing very large and very small floats** (noticed in the #19 review). `show`, `str` and `"{x}"` never use an exponent, so `show(1e308)` prints all 309 digits and `show(5e-324)` prints 323 zeros. Plan:
-  - **Default:** print the shortest text that reads back as the same number, switching to an exponent outside a normal range, as Python and JavaScript do: `1e+308` or `1e308`, `5e-324`, `1.5e-7`, while `3.0`, `0.25` and `123456.5` stay as they are. The same for `f32`. This changes `show`, `str`, interpolation and `std.json`'s `stringify` together.
-  - **An option to choose the format**, where the language allows it. `show` takes any number of values, so an extra option argument would be read as one more value to print. The candidates:
-    1. A format after `:` inside interpolation, as in Rust and Python: `"{x:.2}"` (2 decimals), `"{x:e}"` (always an exponent), `"{x:full}"` (every digit). Unambiguous: a `:` at the top level of `{...}` can't be anything else, because map literals, lambda parameter types and struct literals all have theirs inside brackets.
-    2. Functions in `std.string` that return the text: `string.fixed(x, 2)`, `string.sci(x)`, `string.full(x)`.
-    3. A separate built-in such as `show_with(format, values...)`. Not recommended: a second `show` to learn, for what option 1 already covers.
-  - Recommended: the default plus options 1 and 2. Decide before Phase 9 (games print scores and timings).
 - Phase 6 review leftovers: `flock bench`'s isolated column doesn't convert or time pods started inside isolated pods; a pod calling a built-in directly doesn't wait for future arguments.
 - Atomic reference counts (~10% on single-threaded code) stay an accepted cost; the VM could use non-atomic counts for values that provably never leave a thread.
 - Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 10.

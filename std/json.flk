@@ -47,7 +47,8 @@ pub fn stringify(j: Json) -> str {
 }
 
 fn number_text(x: float) -> str {
-  if x == float(int(x)) and abs(x) < 1e15 { return str(int(x)) }
+  // Size first: `int(x)` of a huge float is an error.
+  if abs(x) < 1e15 and x == float(int(x)) { return str(int(x)) }
   return str(x)
 }
 

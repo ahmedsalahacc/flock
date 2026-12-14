@@ -43,6 +43,7 @@ Positions count characters (not bytes), from 0, as indexing does.
 | `lines(s)` | `[str]`: the lines, without `\n` or `\r\n` |
 | `parse_int(s)`, `parse_float(s)` | `Result[int, str]`, `Result[float, str]`: `Err` with a message if `s` isn't a number (spaces around it are fine) |
 | `char_code(c)`, `from_char_code(n)` | a character's Unicode number, and back |
+| `fixed(x, digits)`, `sci(x)`, `full(x)` | a number as text: with that many decimals (`fixed(3.14159, 2)` is `"3.14"`), with an exponent (`sci(1500.0)` is `"1.5e3"`), or with every digit (`full(1e20)`). The same as `"{x:.2}"`, `"{x:e}"` and `"{x:full}"`. |
 | `is_digit(c)`, `is_space(c)`, `is_empty(s)` | `bool` |
 
 ## `std.list`

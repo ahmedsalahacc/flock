@@ -97,11 +97,13 @@ impl Keyword {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StrPart {
     Text(String),
-    /// The code between `{` and `}`, and where it starts.
+    /// The code between `{` and `}`, where it starts, and the number
+    /// format after a top-level `:` (`{x:.2}`), already checked.
     Code {
         source: String,
         line: usize,
         col: usize,
+        format: Option<String>,
     },
 }
 
@@ -198,6 +200,33 @@ impl TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+}
+
+/// In the code of a `{...}` in a string, the character position of a `:`
+/// that starts a number format (`{x:.2}`): one outside any string and any
+/// brackets, since a map literal's, a struct literal's or a lambda
+/// parameter's `:` is always inside brackets.
+fn top_level_colon(code: &str) -> Option<usize> {
+    let (mut depth, mut in_str, mut escaped) = (0usize, false, false);
+    for (k, c) in code.chars().enumerate() {
+        if in_str {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return Some(k),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
@@ -363,7 +392,22 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                             }
                             j += 1;
                         }
-                        let source: String = chars[i + 1..j].iter().collect();
+                        let inside: String = chars[i + 1..j].iter().collect();
+                        let (source, format) = match top_level_colon(&inside) {
+                            Some(at) => {
+                                let spec: String = inside.chars().skip(at + 1).collect();
+                                let spec_col = open_col + 1 + at;
+                                crate::value::NumFormat::parse(spec.trim()).map_err(|m| {
+                                    FlockError::syntax(
+                                        m,
+                                        Span::new(line, spec_col, spec.chars().count() + 1),
+                                    )
+                                })?;
+                                let code: String = inside.chars().take(at).collect();
+                                (code, Some(spec.trim().to_string()))
+                            }
+                            None => (inside, None),
+                        };
                         if source.trim().is_empty() {
                             return Err(FlockError::syntax(
                                 "`{}` in a string needs a value inside, like `{score}` (write `{{` for a brace)",
@@ -377,6 +421,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                             source,
                             line,
                             col: open_col + 1,
+                            format,
                         });
                         col += j - i + 1;
                         i = j + 1;
@@ -578,6 +623,25 @@ mod tests {
     }
 
     #[test]
+    fn number_format_colon() {
+        assert_eq!(top_level_colon("x:.2"), Some(1));
+        assert_eq!(top_level_colon("x + 1"), None);
+        assert_eq!(top_level_colon("{\"a\": 1}[\"a\"]:e"), Some(13));
+        assert_eq!(top_level_colon("f((y: float) => y)"), None);
+        assert_eq!(top_level_colon("\"a:b\""), None);
+        assert_eq!(top_level_colon("\"a\\\":b\""), None);
+        assert_eq!(
+            kinds("\"{x:.2}\"")[0],
+            TokenKind::InterpStr(vec![StrPart::Code {
+                source: "x".into(),
+                line: 1,
+                col: 3,
+                format: Some(".2".into()),
+            }])
+        );
+    }
+
+    #[test]
     fn interpolated_strings() {
         assert_eq!(
             kinds("\"a {x + 1} b {{c}}\"")[0],
@@ -586,7 +650,8 @@ mod tests {
                 StrPart::Code {
                     source: "x + 1".into(),
                     line: 1,
-                    col: 5
+                    col: 5,
+                    format: None,
                 },
                 StrPart::Text(" b {c}".into()),
             ])

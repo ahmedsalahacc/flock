@@ -30,3 +30,14 @@ fn test_parse() {
 fn test_lines() {
   assert_eq(string.lines("a\r\nb\nc"), ["a", "b", "c"])
 }
+
+fn test_number_formats() {
+  assert_eq(string.fixed(3.14159, 2), "3.14")
+  assert_eq(string.fixed(5, 2), "5.00")
+  assert_eq(string.fixed(2.5, 0), "2")
+  assert_eq(string.sci(1500.0), "1.5e3")
+  assert_eq(string.sci(12), "1.2e1")
+  assert_eq(string.full(1e20), "100000000000000000000.0")
+  assert_eq(string.full(7), "7")
+  assert_eq(string.full(f32(1e10)), "10000000000.0")
+}

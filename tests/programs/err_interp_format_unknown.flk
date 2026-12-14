@@ -1,0 +1,3 @@
+// An unknown number format is a syntax error at the `:`.
+let x = 1.5
+show("value: {x:.2f}")

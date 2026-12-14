@@ -1,0 +1,8 @@
+// Roadmap (#19 review): very large and very small floats printed every
+// digit (309 for 1e308, 323 zeros for 5e-324). They now get an exponent,
+// and the text still reads back as the same number.
+show(1e308, 5e-324, 1.5e-7, -2.5e20, 1e16, 0.000001)
+show(9999999999999998.0, 0.00001, 3.0, 0.25, 123456.5, 0.0, -0.0)
+show(f32(1e20), f32(0.000001), f32(2.5))
+show(str(1e300), "{1e-9}", [1e20])
+show(float(str(1e300)) == 1e300, float(str(1.5e-7)) == 1.5e-7, float(str(5e-324)) == 5e-324)

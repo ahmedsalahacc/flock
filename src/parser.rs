@@ -1128,7 +1128,39 @@ impl Parser {
                             kind: ExprKind::Str(crate::value::FStr::new(t.into())),
                             span,
                         },
-                        StrPart::Code { source, line, col } => interp_expr(&source, line, col)?,
+                        StrPart::Code {
+                            source,
+                            line,
+                            col,
+                            format,
+                        } => {
+                            let e = interp_expr(&source, line, col)?;
+                            match format {
+                                // `{x:.2}` is the hidden built-in `#format(x, ".2")`.
+                                Some(f) => Expr {
+                                    span: e.span,
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Var {
+                                                name: "#format".into(),
+                                                res: Res::Unresolved,
+                                            },
+                                            span: e.span,
+                                        }),
+                                        args: vec![
+                                            e,
+                                            Expr {
+                                                kind: ExprKind::Str(crate::value::FStr::new(
+                                                    f.into(),
+                                                )),
+                                                span,
+                                            },
+                                        ],
+                                    },
+                                },
+                                None => e,
+                            }
+                        }
                     });
                 }
                 ExprKind::Interp(pieces)

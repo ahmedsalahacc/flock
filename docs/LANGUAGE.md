@@ -158,7 +158,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal: `3.0`. |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
 | string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
@@ -1208,6 +1208,16 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
 
 - Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
 - `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
+- **Number formats:** a `:` at the end of the braces picks how a number is written. A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
+
+  | Format | Means | Example |
+  |---|---|---|
+  | `.2` | that many decimals, never an exponent | `"{3.14159:.2}"` → `3.14`, `"{42:.2}"` → `42.00` |
+  | `e` | always an exponent | `"{1500.0:e}"` → `1.5e3` |
+  | `.2e` | an exponent and that many decimals | `"{1234:.1e}"` → `1.2e3` |
+  | `full` | every digit, never an exponent | `"{1e20:full}"` → `100000000000000000000.0` |
+
+  Up to 300 decimals. A format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
 - A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.
 - Inside `{...}` the code is ordinary code, so a string in it has plain quotes: `"{"x"}"`, not `"{\"x\"}"`. A string with `{...}` can't be a `match` pattern; compare in a guard instead.
 
