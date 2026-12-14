@@ -1,0 +1,15 @@
+// String interpolation ("{expr}", with {{ and }} for braces) and 1e9 numbers.
+struct P { x: int, y: int }
+fn main() {
+  let score = 42
+  let name = "Ada"
+  show("score: {score}, {name}!")
+  show("sum {1 + 2 * 3} and {score / 4}")
+  show("nested {"inner {name}"} done")
+  show("braces {{like this}} and {[1, 2]} {P { x: 1, y: 2 }}")
+  show("{get({"a": 1}, "a")} {(1, "x")}")
+  show(1e9, 2.5e-3, 6E+2, 1_000e3, type_of(1e3))
+  let s = "only {name}"
+  show(len(s), "{s}" == s)
+  show("{if score > 40 { "big" } else { "small" }}")
+}

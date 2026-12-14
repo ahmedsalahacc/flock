@@ -1,0 +1,5 @@
+error[check]: this is a future, not its value: `await` it to put the value in the string
+ --> tests/programs/fix_future_in_interp_lambda.flk:4:18
+  |
+4 | let g = (x) => "{x}"
+  |                  ^

@@ -1,0 +1,5 @@
+error[check]: unknown name `missing`
+ --> tests/programs/err_interp_unknown_name.flk:2:15
+  |
+2 | show("value: {missing}")
+  |               ^^^^^^^

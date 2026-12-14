@@ -634,6 +634,10 @@ impl Compiler {
             ExprKind::Pod { .. } | ExprKind::Await { .. } => {
                 err("a pod[gpu] function can't start or await pods", span)
             }
+            ExprKind::Interp(_) => err(
+                "strings aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values",
+                span,
+            ),
             ExprKind::MapLit(_) => err(
                 "maps aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values",
                 span,

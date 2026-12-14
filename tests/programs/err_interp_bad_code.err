@@ -1,0 +1,5 @@
+error[syntax]: expected an expression, found the closing `}`
+ --> tests/programs/err_interp_bad_code.flk:2:13
+  |
+2 | show("a {1 +} b")
+  |             ^
