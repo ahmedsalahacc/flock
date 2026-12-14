@@ -1,0 +1,5 @@
+error[check]: unknown name `missing`
+ --> tests/programs/fix_nested_interp_error_line.flk:6:20
+  |
+6 |   show("x {"inner {missing}"}")
+  |                    ^^^^^^^

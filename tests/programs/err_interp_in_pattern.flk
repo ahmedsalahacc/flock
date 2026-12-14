@@ -1,0 +1,7 @@
+// QA on #19: a string with `{...}` as a `match` pattern got an error that
+// contradicted itself ("a value like `"yes"`, found a string").
+let s = "hi"
+let t = match "hi" {
+  "{s}" => 1,
+  _ => 0,
+}

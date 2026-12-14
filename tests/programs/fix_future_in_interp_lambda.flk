@@ -1,0 +1,6 @@
+// QA on #19: a future reached a string through a lambda parameter, and
+// printed `<future of pod #1>` instead of being rejected.
+fn work() -> int { return 1 }
+let g = (x) => "{x}"
+let f = pod[thread] work()
+show(g(f))

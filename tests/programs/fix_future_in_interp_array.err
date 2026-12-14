@@ -1,0 +1,5 @@
+error[check]: this holds a future ([Future[int]]): `await` it to put the value in the string
+ --> tests/programs/fix_future_in_interp_array.flk:4:8
+  |
+4 | show("{[f]}")
+  |        ^
