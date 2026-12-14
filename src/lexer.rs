@@ -279,10 +279,24 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
             col += len;
             let span = Span::new(line, start_col, len);
             let kind = if is_float {
-                TokenKind::Float(
-                    text.parse()
-                        .map_err(|_| FlockError::syntax("invalid number", span))?,
-                )
+                let x: f64 = text
+                    .parse()
+                    .map_err(|_| FlockError::syntax("invalid number", span))?;
+                if !x.is_finite() {
+                    return Err(FlockError::syntax(
+                        "number is too large for a float (the largest is about 1.8e308)",
+                        span,
+                    ));
+                }
+                // Non-zero digits that still come out as 0.0: too small.
+                let mantissa = text.split(['e', 'E']).next().unwrap_or("");
+                if x == 0.0 && mantissa.chars().any(|c| ('1'..='9').contains(&c)) {
+                    return Err(FlockError::syntax(
+                        "number is too small for a float and would become 0.0 (the smallest is about 5e-324)",
+                        span,
+                    ));
+                }
+                TokenKind::Float(x)
             } else {
                 TokenKind::Int(text.parse().map_err(|_| {
                     FlockError::syntax("integer is too large (max 9223372036854775807)", span)
@@ -333,6 +347,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                                     ))
                                 }
                                 Some('\\') if in_str => j += 1,
+                                // The code in `{...}` is ordinary code, so a
+                                // string in it has plain quotes.
+                                Some('\\') if chars.get(j + 1) == Some(&'"') => {
+                                    return Err(FlockError::syntax(
+                                        "inside `{...}` the quotes are ordinary code: write `{\"x\"}`, without `\\`",
+                                        Span::new(line, col + (j - i), 2),
+                                    ))
+                                }
                                 Some('"') => in_str = !in_str,
                                 Some('{') if !in_str => depth += 1,
                                 Some('}') if !in_str && depth == 0 => break,

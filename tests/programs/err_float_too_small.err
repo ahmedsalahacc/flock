@@ -1,0 +1,5 @@
+error[syntax]: number is too small for a float and would become 0.0 (the smallest is about 5e-324)
+ --> tests/programs/err_float_too_small.flk:2:6
+  |
+2 | show(2.5e-999)
+  |      ^^^^^^^^

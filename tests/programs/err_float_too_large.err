@@ -1,0 +1,5 @@
+error[syntax]: number is too large for a float (the largest is about 1.8e308)
+ --> tests/programs/err_float_too_large.flk:2:6
+  |
+2 | show(1e999)
+  |      ^^^^^
