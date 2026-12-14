@@ -1,0 +1,16 @@
+// QA: a map literal whose first key is `true` or `false` didn't parse,
+// because `{` followed by a keyword was taken for a block.
+let m = {true: 1, false: 0}
+show(m[true])
+show(m)
+let x = false
+let n = {not x: "yes"}
+show(n)
+let multi = {
+  false: "no",
+  true: "yes",
+}
+show(multi)
+// A block that starts with `true` is still a block.
+let b = if x { false } else { true }
+show(b)
