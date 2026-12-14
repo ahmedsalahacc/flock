@@ -348,6 +348,7 @@ flock bench examples/phase11/fib.flk                              # interpreter 
 - **Mailboxes / channels between pods** — Ahmed's design.
 - GPU autotuning: try several workgroup sizes per device and cache the fastest (next to Phase 10's batch-size tuning).
 - Fusing a GPU array that's used twice by recomputing cheap expressions (softmax would become 2 kernels instead of 4).
+- Checker follow-up from the #18 review: when the value being looped over is itself a parameter with no written type, a field of its elements can't be read yet. `(m) => map(m, (p) => p.1 * 2)` and `(m) => { for p in m { show(p.1) } }` fail with "can't tell what type this is, so `.1` can't be checked", as they did before #18. (`map(m, (p) => p.1 * 2)` with a known `m` works.) Since #18, the element type is settled once the whole program is checked, but `.1` is checked as soon as it is reached. Fix: postpone `.N` (and `.field`) on a type that isn't known yet the same way, settling it after the element types. Until then, write the type: `(m: {str: int}) => ...`.
 - Phase 6 review leftovers: `flock bench`'s isolated column doesn't convert or time pods started inside isolated pods; a pod calling a built-in directly doesn't wait for future arguments.
 - Atomic reference counts (~10% on single-threaded code) stay an accepted cost; the VM could use non-atomic counts for values that provably never leave a thread.
 - Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 10.
