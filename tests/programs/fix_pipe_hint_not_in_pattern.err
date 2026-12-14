@@ -1,0 +1,5 @@
+error[syntax]: expected a pattern: a value like `3` or `"yes"`, a variant like `Circle(r)`, a name, or `_`, found `|`
+ --> tests/programs/fix_pipe_hint_not_in_pattern.flk:4:18
+  |
+4 | show(match Red { | Red => 1, Green => 2 })
+  |                  ^

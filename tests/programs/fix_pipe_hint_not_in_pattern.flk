@@ -1,0 +1,4 @@
+// QA (#17): inside a pattern, `|` already means "or", so the hint about
+// `and` / `or` is not given there.
+enum C { Red, Green }
+show(match Red { | Red => 1, Green => 2 })

@@ -20,6 +20,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         no_struct: false,
         no_lambda: false,
         pubs: Vec::new(),
+        in_pattern: false,
     };
     p.program()
 }
@@ -47,6 +48,7 @@ fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError
         no_struct: false,
         no_lambda: false,
         pubs: Vec::new(),
+        in_pattern: false,
     };
     let e = p.expr(0).map_err(|mut e| {
         // The end of this code is the `}` that closes it.
@@ -72,6 +74,8 @@ struct Parser {
     no_lambda: bool,
     /// Top-level names marked `pub`.
     pubs: Vec<String>,
+    /// Parsing a `match` pattern, where `|` means "or" already.
+    in_pattern: bool,
 }
 
 // Binding powers.
@@ -153,7 +157,7 @@ impl Parser {
         let t = self.peek();
         // `|` only separates `match` alternatives: `a | b` elsewhere is
         // most likely meant as "or".
-        let hint = if t.kind == TokenKind::Pipe {
+        let hint = if t.kind == TokenKind::Pipe && !self.in_pattern {
             " (Flock uses `and` / `or`; `|` only separates alternatives in a `match` arm)"
         } else {
             ""
@@ -1461,6 +1465,14 @@ impl Parser {
 
     /// A `match` pattern, with `|` alternatives.
     fn pattern(&mut self) -> Result<Pattern, FlockError> {
+        let saved = self.in_pattern;
+        self.in_pattern = true;
+        let p = self.pattern_alts();
+        self.in_pattern = saved;
+        p
+    }
+
+    fn pattern_alts(&mut self) -> Result<Pattern, FlockError> {
         let first = self.single_pattern()?;
         if !self.at(&TokenKind::Pipe) {
             return Ok(first);

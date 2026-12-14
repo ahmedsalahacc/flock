@@ -1,0 +1,5 @@
+error[check]: `Job` is already a struct, so it can't be a type parameter's name: use a new name like `T`
+ --> tests/programs/fix_type_param_hides_struct.flk:3:1
+  |
+3 | fn f[Job](x: Job) -> Job { return x }
+  | ^^
