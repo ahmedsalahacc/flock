@@ -1,0 +1,2 @@
+// Arrays can not be keys.
+let m: {[int]: int} = {:}

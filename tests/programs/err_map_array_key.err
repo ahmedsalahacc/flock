@@ -1,0 +1,5 @@
+error[check]: a [int] can't be a map key or set value: use an int, str, bool, or a tuple of those
+ --> tests/programs/err_map_array_key.flk:2:8
+  |
+2 | let m: {[int]: int} = {:}
+  |        ^

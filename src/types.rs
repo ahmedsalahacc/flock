@@ -27,6 +27,8 @@ pub enum Ty {
     Enum(u32, Vec<Ty>),
     /// A tuple, `(int, str)`: two or more values of fixed types.
     Tuple(Vec<Ty>),
+    /// A map `{K: V}` (args `[K, V]`) or a set `{T}` (args `[T]`).
+    Coll(Coll, Vec<Ty>),
     /// A type parameter (`T` in `fn first[T](...)`), inside the generic
     /// declaration: it stands for any type, so only operations that work on
     /// every type are allowed on it.
@@ -38,22 +40,30 @@ pub enum Ty {
 }
 
 // Kind bits, used to constrain type variables.
-pub const K_INT: u8 = 1;
-pub const K_FLOAT: u8 = 2;
-pub const K_STR: u8 = 4;
-pub const K_ARRAY: u8 = 8;
-pub const K_OTHER: u8 = 16;
-pub const K_RANGE: u8 = 32;
-pub const K_BOOL: u8 = 64;
-pub const K_F32: u8 = 128;
-pub const K_ANY: u8 = 255;
-pub const K_NUM: u8 = K_INT | K_FLOAT | K_F32;
-/// Types `<` works on.
-pub const K_ORD: u8 = K_NUM | K_STR;
-/// Types `+` works on.
-pub const K_ADD: u8 = K_NUM | K_STR | K_ARRAY;
+/// The built-in collections besides arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coll {
+    Map,
+    Set,
+}
 
-fn kind_of(t: &Ty) -> u8 {
+pub const K_INT: u16 = 1;
+pub const K_FLOAT: u16 = 2;
+pub const K_STR: u16 = 4;
+pub const K_ARRAY: u16 = 8;
+pub const K_OTHER: u16 = 16;
+pub const K_RANGE: u16 = 32;
+pub const K_BOOL: u16 = 64;
+pub const K_F32: u16 = 128;
+pub const K_MAP_SET: u16 = 256;
+pub const K_ANY: u16 = u16::MAX;
+pub const K_NUM: u16 = K_INT | K_FLOAT | K_F32;
+/// Types `<` works on.
+pub const K_ORD: u16 = K_NUM | K_STR;
+/// Types `+` works on.
+pub const K_ADD: u16 = K_NUM | K_STR | K_ARRAY;
+
+fn kind_of(t: &Ty) -> u16 {
     match t {
         Ty::Int => K_INT,
         Ty::Float => K_FLOAT,
@@ -62,29 +72,30 @@ fn kind_of(t: &Ty) -> u8 {
         Ty::Array(_) => K_ARRAY,
         Ty::Range => K_RANGE,
         Ty::Bool => K_BOOL,
+        Ty::Coll(..) => K_MAP_SET,
         _ => K_OTHER,
     }
 }
 
 /// Words for what a constrained type variable may become.
-pub fn describe_kinds(k: u8) -> &'static str {
+pub fn describe_kinds(k: u16) -> &'static str {
     match k {
         K_NUM => "a number",
         K_ORD => "a number or a string",
         K_ADD => "a number, string or array",
-        K_ITER => "an array, string or range",
+        K_ITER => "an array, string, range, map or set",
         K_TO_INT => "a number, string or bool",
         x if x == K_INT | K_FLOAT => "an int or a float",
         _ => "a different type",
     }
 }
 
-/// Types `len`, `for`, `map`... accept.
-pub const K_ITER: u8 = K_STR | K_ARRAY | K_RANGE;
+/// Types `len` accepts.
+pub const K_ITER: u16 = K_STR | K_ARRAY | K_RANGE | K_MAP_SET;
 /// Types `int(x)` accepts.
-pub const K_TO_INT: u8 = K_NUM | K_STR | K_BOOL;
+pub const K_TO_INT: u16 = K_NUM | K_STR | K_BOOL;
 /// Types `float(x)` accepts.
-pub const K_TO_FLOAT: u8 = K_NUM | K_STR;
+pub const K_TO_FLOAT: u16 = K_NUM | K_STR;
 
 /// Two types that can't be made equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +104,7 @@ pub struct Mismatch;
 #[derive(Debug, Clone)]
 struct VarSlot {
     bound: Option<Ty>,
-    allowed: u8,
+    allowed: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +146,7 @@ impl TypeTable {
         self.fresh_with(K_ANY)
     }
 
-    pub fn fresh_with(&mut self, allowed: u8) -> Ty {
+    pub fn fresh_with(&mut self, allowed: u16) -> Ty {
         self.vars.push(VarSlot {
             bound: None,
             allowed,
@@ -167,6 +178,7 @@ impl TypeTable {
             Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(go).collect()),
             Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(go).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(go).collect()),
+            Ty::Coll(c, ts) => Ty::Coll(c, ts.iter().map(go).collect()),
             other => other,
         }
     }
@@ -201,6 +213,7 @@ impl TypeTable {
             Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(|a| self.zonk(a)).collect()),
             Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(|a| self.zonk(a)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|a| self.zonk(a)).collect()),
+            Ty::Coll(c, ts) => Ty::Coll(c, ts.iter().map(|a| self.zonk(a)).collect()),
             other => other,
         }
     }
@@ -211,7 +224,7 @@ impl TypeTable {
             Ty::Var(_) => true,
             Ty::Array(e) | Ty::Future(e) => self.has_vars(&e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_vars(p)) || self.has_vars(&r),
-            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) => {
+            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
                 args.iter().any(|a| self.has_vars(a))
             }
             _ => false,
@@ -223,7 +236,7 @@ impl TypeTable {
             Ty::Var(w) => v == w,
             Ty::Array(e) | Ty::Future(e) => self.occurs(v, &e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
-            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) => {
+            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
                 args.iter().any(|a| self.occurs(v, a))
             }
             _ => false,
@@ -232,7 +245,7 @@ impl TypeTable {
 
     /// Restrict what an unknown type may become. Fails if a known type
     /// isn't allowed.
-    pub fn restrict(&mut self, t: &Ty, allowed: u8) -> Result<(), String> {
+    pub fn restrict(&mut self, t: &Ty, allowed: u16) -> Result<(), String> {
         match self.resolve(t) {
             Ty::Var(v) => {
                 let a = self.vars[v as usize].allowed & allowed;
@@ -289,6 +302,12 @@ impl TypeTable {
                 }
                 Ok(())
             }
+            (Ty::Coll(a, xs), Ty::Coll(b, ys)) if a == b => {
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    self.unify(x, y)?;
+                }
+                Ok(())
+            }
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 if xs.len() != ys.len() {
                     return Err(Mismatch);
@@ -313,7 +332,7 @@ impl TypeTable {
     }
 
     /// If `t` is still unknown, the kinds it may become.
-    pub fn allowed(&self, t: &Ty) -> Option<u8> {
+    pub fn allowed(&self, t: &Ty) -> Option<u16> {
         match self.resolve(t) {
             Ty::Var(v) => Some(self.vars[v as usize].allowed),
             _ => None,
@@ -354,6 +373,8 @@ impl TypeTable {
             }
             Ty::Struct(id, args) => self.with_args(&self.structs[id as usize].name, &args),
             Ty::Enum(id, args) => self.with_args(&self.enums[id as usize].name, &args),
+            Ty::Coll(Coll::Map, ts) => format!("{{{}: {}}}", self.show(&ts[0]), self.show(&ts[1])),
+            Ty::Coll(Coll::Set, ts) => format!("{{{}}}", self.show(&ts[0])),
             Ty::Tuple(ts) => {
                 let ts: Vec<String> = ts.iter().map(|t| self.show(t)).collect();
                 format!("({})", ts.join(", "))

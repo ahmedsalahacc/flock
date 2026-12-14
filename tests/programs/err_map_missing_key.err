@@ -1,0 +1,5 @@
+error[runtime]: the key "zed" isn't in this map (use `get(m, k)` to get an Option instead)
+ --> tests/programs/err_map_missing_key.flk:4:7
+  |
+4 | show(m["zed"])
+  |       ^

@@ -1,4 +1,4 @@
-error[check]: cannot map over a Future[[int]] (use an array, range or string)
+error[check]: cannot map over a Future[[int]] (use an array, range, string, map or set)
  --> tests/programs/err_future_arg_builtin.flk:7:30
   |
 7 |   show(await pod[thread] map(f, (x) => x * 2))

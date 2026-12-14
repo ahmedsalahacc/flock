@@ -1,0 +1,5 @@
+error[check]: can't unpack an int: only tuples can be unpacked with `let (a, b) = ...`
+ --> tests/programs/err_for_unpack_not_tuple.flk:2:5
+  |
+2 | for (a, b) in [1, 2] { show(a) }
+  |     ^

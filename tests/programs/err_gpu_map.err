@@ -1,0 +1,6 @@
+error[check]: maps aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values
+ --> tests/programs/err_gpu_map.flk:3:11
+  |
+3 |   let m = {1: x}
+  |           ^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 6

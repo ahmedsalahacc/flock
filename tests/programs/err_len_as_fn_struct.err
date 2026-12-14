@@ -1,0 +1,5 @@
+error[check]: expected fn(P) -> _, found fn(_) -> int
+ --> tests/programs/err_len_as_fn_struct.flk:3:24
+  |
+3 | show(map([P { x: 1 }], len))
+  |                        ^^^

@@ -1,0 +1,35 @@
+// Maps and sets: literals, m[k], m[k] = v, get/insert/remove/contains,
+// keys/values, set operations, for (k, v) in m, and pods.
+fn count(words: [str]) -> {str: int} {
+  var m: {str: int} = {:}
+  for w in words {
+    m[w] = match get(m, w) { Some(n) => n + 1, None => 1 }
+  }
+  return m
+}
+
+fn main() {
+  let ages = {"bob": 31, "al": 40}
+  show(ages, ages["bob"], len(ages), type_of(ages))
+  show(get(ages, "zed"), get(ages, "al"))
+  let older = insert(ages, "cy", 7)
+  show(older, ages)
+  show(remove(older, "bob"), contains(older, "cy"), keys(older), values(older))
+  for (name, age) in older { show(name, age) }
+  show(count(["a", "b", "a", "c", "a"]))
+  let s = set([3, 1, 2, 3])
+  show(s, len(s), contains(s, 2), insert(s, 9), remove(s, 1), type_of(s))
+  show(union(s, set([7])), intersect(s, set([2, 3, 4])), difference(s, set([1])))
+  for x in s { show(x) }
+  let empty: {str: int} = {:}
+  show(empty, set(filter([1], (x) => x > 5)))
+  show({(1, 2): "a"} == {(1, 2): "a"}, map(ages, (p) => p.1))
+  let multi = {
+    "x": 1,
+    "y": 2,
+  }
+  show(multi)
+  show(await pod[isolated] count(["q", "q"]))
+  let v = { 5 }
+  show(v)
+}

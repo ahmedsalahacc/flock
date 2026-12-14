@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/err_map_value_types.flk:2:23
+  |
+2 | let m = {"a": 1, "b": "x"}
+  |                       ^^^

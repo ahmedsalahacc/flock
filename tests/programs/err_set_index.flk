@@ -1,0 +1,3 @@
+// Sets have no positions.
+let s = set([1])
+show(s[0])

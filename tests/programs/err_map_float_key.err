@@ -1,0 +1,5 @@
+error[check]: a float can't be a map key or set value: use an int, str, bool, or a tuple of those
+ --> tests/programs/err_map_float_key.flk:2:9
+  |
+2 | let m = {1.5: 1}
+  |         ^

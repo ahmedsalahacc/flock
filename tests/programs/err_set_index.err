@@ -1,0 +1,5 @@
+error[check]: sets have no order to index by: use `contains(s, x)`, or loop over the set
+ --> tests/programs/err_set_index.flk:3:7
+  |
+3 | show(s[0])
+  |       ^

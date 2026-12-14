@@ -1,0 +1,2 @@
+// `get` works on maps.
+show(get([1], 0))
