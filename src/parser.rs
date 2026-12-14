@@ -46,6 +46,7 @@ fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError
         pos: 0,
         no_struct: false,
         no_lambda: false,
+        in_pattern: false,
     };
     let e = p.expr(0).map_err(|mut e| {
         // The end of this code is the `}` that closes it.
