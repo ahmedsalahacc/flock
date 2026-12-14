@@ -302,6 +302,26 @@ exit
     assert!(stdout.contains("> 22\n"), "stdout: {stdout}");
 }
 
+// In the REPL, a variant declared after a function or a top-level variable
+// of the same name would hide it (or be hidden), so it's an error.
+#[test]
+fn repl_variant_name_clashes() {
+    let input = "fn Circle(x: int) -> int { return x }\n\
+                 enum Shape { Circle(int), Sq }\n\
+                 let Dot = 1\n\
+                 enum Mark { Dot, Cross }\n\
+                 exit\n";
+    let (_, _, stderr) = flock_with_input(&["repl"], input);
+    assert!(
+        stderr.contains("variant `Circle` has the same name as a function"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("variant `Dot` has the same name as a top-level variable"),
+        "{stderr}"
+    );
+}
+
 /// Is the process with this id still running (and not just a zombie)?
 fn is_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]

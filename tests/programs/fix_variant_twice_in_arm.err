@@ -1,0 +1,5 @@
+error[check]: `Red` is listed twice in this arm
+ --> tests/programs/fix_variant_twice_in_arm.flk:3:26
+  |
+3 | show(match Green { Red | Red => 1, Green => 2, Blue => 3 })
+  |                          ^^^

@@ -1,0 +1,9 @@
+// QA (#17): a local lambda named like a global function was checked against
+// the global's parameters when sent to an isolated pod.
+struct Job { r: Future[int] }
+fn job(j: Job) -> int { return 0 }
+
+fn main() {
+  let job = (x: int) => x + 1
+  show(await pod[isolated] job(1))
+}
