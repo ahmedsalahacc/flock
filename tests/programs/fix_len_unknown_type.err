@@ -1,4 +1,4 @@
-error[check]: expected an array, string or range, found bool
+error[check]: expected an array, string, range, map or set, found bool
  --> tests/programs/fix_len_unknown_type.flk:3:8
   |
 3 | show(f(true))

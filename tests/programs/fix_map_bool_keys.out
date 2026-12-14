@@ -1,0 +1,5 @@
+1
+{false: 0, true: 1}
+{true: "yes"}
+{false: "no", true: "yes"}
+true

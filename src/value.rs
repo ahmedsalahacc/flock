@@ -318,7 +318,7 @@ impl Drop for StructValue {
     }
 }
 
-/// Frees `fields` without recursion: a child enum, struct or array that
+/// Frees `fields` without recursion: a child enum, struct, array or map that
 /// nothing else holds has its own fields moved onto a work list before it is
 /// freed, so every value is freed at the same stack depth.
 fn drop_fields(fields: &mut Vec<Value>) {
@@ -348,6 +348,11 @@ fn drop_fields(fields: &mut Vec<Value>) {
                     work.extend(std::mem::take(&mut c.captured).into_iter().map(|(_, v)| v));
                 }
             }
+            // Consuming a map copies its values out (an `Arc` each), then
+            // frees the map's own nodes; a value no other map shares is then
+            // held only by the work list. A set holds only keys (ints,
+            // strings, bools, tuples of those), which can't link onwards.
+            Value::Map(m) => work.extend(m.into_iter().map(|(_, v)| v)),
             _ => {}
         }
     }
@@ -357,7 +362,12 @@ fn drop_fields(fields: &mut Vec<Value>) {
 fn holds_values(v: &Value) -> bool {
     matches!(
         v,
-        Value::Enum(_) | Value::Struct(_) | Value::Array(_) | Value::Tuple(_) | Value::Func(_)
+        Value::Enum(_)
+            | Value::Struct(_)
+            | Value::Array(_)
+            | Value::Tuple(_)
+            | Value::Func(_)
+            | Value::Map(_)
     )
 }
 
@@ -424,18 +434,31 @@ impl Value {
     /// a work list, not recursion, so a list millions of links long can't
     /// overflow the native stack.
     pub fn equals(&self, other: &Value) -> bool {
-        use std::slice::Iter;
         use Value::*;
+        /// The elements of an array, struct or enum, or a map's values.
+        enum Items<'a> {
+            Slice(std::slice::Iter<'a, Value>),
+            Map(imbl::ordmap::Iter<'a, Key, Value, imbl::shared_ptr::DefaultSharedPtr>),
+        }
+        impl<'a> Iterator for Items<'a> {
+            type Item = &'a Value;
+            fn next(&mut self) -> Option<&'a Value> {
+                match self {
+                    Items::Slice(it) => it.next(),
+                    Items::Map(it) => it.next().map(|(_, v)| v),
+                }
+            }
+        }
         /// What comparing two values' own parts found.
         enum Head<'a> {
             Differ,
             Same,
             /// Same shape: compare these elements next.
-            Parts(Iter<'a, Value>, Iter<'a, Value>),
+            Parts(Items<'a>, Items<'a>),
         }
         // Compares two values' own parts (lengths, variants, numbers...).
-        // For arrays, structs and enums whose shape matches, returns their
-        // elements to compare next.
+        // For arrays, structs, enums and maps whose shape matches, returns
+        // their elements (a map's values) to compare next.
         fn head<'a>(x: &'a Value, y: &'a Value) -> Head<'a> {
             let same = match (x, y) {
                 (Int(a), Int(b)) => a == b,
@@ -446,7 +469,7 @@ impl Value {
                 (Str(a), Str(b)) => a == b,
                 (Array(a), Array(b)) | (Tuple(a), Tuple(b)) => {
                     return if a.len() == b.len() {
-                        Head::Parts(a.iter(), b.iter())
+                        Head::Parts(Items::Slice(a.iter()), Items::Slice(b.iter()))
                     } else {
                         Head::Differ
                     };
@@ -461,16 +484,18 @@ impl Value {
                             .enumerate()
                             .all(|(i, v)| v.equals(&Int(s + i as i64)))
                 }
+                // Keys here; the values go to the work list like elements.
                 (Map(a), Map(b)) => {
-                    a.len() == b.len()
-                        && a.iter()
-                            .zip(b.iter())
-                            .all(|((ka, va), (kb, vb))| ka == kb && va.equals(vb))
+                    return if a.len() == b.len() && a.keys().eq(b.keys()) {
+                        Head::Parts(Items::Map(a.iter()), Items::Map(b.iter()))
+                    } else {
+                        Head::Differ
+                    };
                 }
                 (Set(a), Set(b)) => a == b,
                 (Struct(a), Struct(b)) => {
                     return if Arc::ptr_eq(&a.layout, &b.layout) {
-                        Head::Parts(a.fields.iter(), b.fields.iter())
+                        Head::Parts(Items::Slice(a.fields.iter()), Items::Slice(b.fields.iter()))
                     } else {
                         Head::Differ
                     };
@@ -479,7 +504,7 @@ impl Value {
                     return if a.layout.enum_id == b.layout.enum_id
                         && a.layout.index == b.layout.index
                     {
-                        Head::Parts(a.fields.iter(), b.fields.iter())
+                        Head::Parts(Items::Slice(a.fields.iter()), Items::Slice(b.fields.iter()))
                     } else {
                         Head::Differ
                     };
@@ -701,5 +726,68 @@ impl fmt::Display for Value {
 impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.repr())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Node({0: t})`, `n` links deep.
+    fn map_chain(n: usize, end: i64) -> Value {
+        let layout = |index: u32, name: &str| {
+            Arc::new(crate::ast::VariantLayout {
+                enum_id: 0,
+                enum_name: "Trie".into(),
+                index,
+                name: name.into(),
+                field_names: None,
+                arity: 1,
+            })
+        };
+        let (leaf, node) = (layout(0, "Leaf"), layout(1, "Node"));
+        let mut t = Value::Enum(Arc::new(EnumValue {
+            layout: leaf,
+            fields: vec![Value::Int(end)],
+        }));
+        for _ in 0..n {
+            let mut m = imbl::OrdMap::new();
+            m.insert(Key(Value::Int(0)), t);
+            t = Value::Enum(Arc::new(EnumValue {
+                layout: node.clone(),
+                fields: vec![Value::Map(m)],
+            }));
+        }
+        t
+    }
+
+    /// Runs `f` on a thread with a small stack, so recursion that grows
+    /// with the depth of a value crashes at a depth a test can afford.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn freeing_a_map_chain_needs_no_deep_stack() {
+        on_small_stack(|| drop(map_chain(100_000, 0)));
+    }
+
+    #[test]
+    fn comparing_map_chains_needs_no_deep_stack() {
+        on_small_stack(|| {
+            let (a, b, c) = (
+                map_chain(50_000, 1),
+                map_chain(50_000, 1),
+                map_chain(50_000, 2),
+            );
+            assert!(a.equals(&b));
+            assert!(!a.equals(&c));
+            // Freed here too, which needs the drop fix.
+        });
     }
 }
