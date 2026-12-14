@@ -1,0 +1,25 @@
+// limit: 20s
+// Re-review of PR #18: freeing a struct or enum that holds a map another
+// variable still holds must cost a reference-count step, not a copy of the
+// whole map. With the copy, each of these loops walks a 100,000-entry map
+// on every step (minutes in total); without it they're instant.
+struct State { m: {int: int}, n: int }
+
+let big = fold(0..100_000, {0: 0}, (m, i) => insert(m, i, i))
+
+// A state struct updated in a loop, keeping the same map.
+var s = State { m: big, n: 0 }
+for i in 0..20_000 {
+  s = State { m: s.m, n: s.n + 1 }
+}
+
+// Each step's map shares almost all of its tree with the last one.
+let f = fold(0..2_000, State { m: big, n: 0 }, (acc, i) => State { m: insert(acc.m, i, -i), n: acc.n + 1 })
+
+// An Option holding the map, replaced in a loop.
+var o = Some(big)
+for i in 0..20_000 {
+  o = Some(big)
+}
+
+show(s.n, f.n, f.m[5], len(f.m), len(big), big[5], match o { Some(m) => len(m), None => 0 })

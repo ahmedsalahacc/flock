@@ -1,0 +1,5 @@
+error[check]: this is a {str: int}, whose elements are (str, int), but they're used as int here
+ --> tests/programs/err_for_over_unknown_param_elems.flk:4:12
+  |
+4 |   for e in x {
+  |            ^

@@ -197,6 +197,10 @@ pub struct Checker {
     /// Discarded values whose type wasn't known yet (e.g. a call to a
     /// function that is checked later). Checked at the end of the program.
     deferred_unused: Vec<DeferredUnused>,
+    /// Loops and built-ins over a value whose type wasn't known yet
+    /// (`(x) => { for e in x { ... } }`): the element type is worked out
+    /// once the program is checked (see `solve_pending_elems`).
+    pending_elems: Vec<PendingElem>,
     /// Every checked function, by global slot (for compiling GPU functions).
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
@@ -205,6 +209,15 @@ pub struct Checker {
     pod_fns: Vec<u32>,
     /// Functions compiled for the GPU, by global slot.
     gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
+}
+
+/// See `Checker::pending_elems`.
+#[derive(Clone)]
+struct PendingElem {
+    container: Ty,
+    elem: Ty,
+    span: Span,
+    what: &'static str,
 }
 
 #[derive(Clone)]
@@ -241,6 +254,7 @@ impl Checker {
             fn_sigs: HashMap::new(),
             next_lambda: 0,
             deferred_unused: Vec::new(),
+            pending_elems: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
             pod_fns: Vec::new(),
@@ -1139,7 +1153,9 @@ impl Checker {
         }
         self.module = None;
 
-        // 4. Values discarded before their type was known.
+        // 4. Element types of values that weren't known when they were
+        //    looped over, then values discarded before their type was known.
+        self.solve_pending_elems()?;
         for d in std::mem::take(&mut self.deferred_unused) {
             if let Ty::Var(_) = self.tt.resolve(&d.ty) {
                 let _ = self.tt.unify(&d.ty, &Ty::Unit);
@@ -1905,7 +1921,7 @@ impl Checker {
     }
 
     /// Element type when looping over / mapping an array, string or range.
-    fn elem_of(&mut self, t: &Ty, span: Span, what: &str) -> CResult<Ty> {
+    fn elem_of(&mut self, t: &Ty, span: Span, what: &'static str) -> CResult<Ty> {
         match self.tt.resolve(t) {
             Ty::Array(e) => Ok(*e),
             Ty::Str => Ok(Ty::Str),
@@ -1913,6 +1929,22 @@ impl Checker {
             // A map gives its `(key, value)` pairs, a set its values.
             Ty::Coll(Coll::Map, args) => Ok(Ty::Tuple(args)),
             Ty::Coll(Coll::Set, mut args) => Ok(args.remove(0)),
+            // Not known yet, e.g. a lambda's parameter: it may still turn out
+            // to be a map or a string, whose elements differ, so the element
+            // type is settled once the whole program is checked.
+            Ty::Var(_) if what != "index into" && what != "push onto" => {
+                self.tt
+                    .restrict(t, K_ITER)
+                    .map_err(|m| FlockError::check(format!("cannot {what} this: {m}"), span))?;
+                let elem = self.tt.fresh();
+                self.pending_elems.push(PendingElem {
+                    container: t.clone(),
+                    elem: elem.clone(),
+                    span,
+                    what,
+                });
+                Ok(elem)
+            }
             Ty::Var(_) => {
                 let e = self.tt.fresh();
                 let arr = Ty::Array(Box::new(e.clone()));
@@ -1929,6 +1961,39 @@ impl Checker {
                 span,
             ),
         }
+    }
+
+    /// Settles the element types `elem_of` left open: once the value's type
+    /// is known, its elements must fit how they were used. One still
+    /// unknown at the end is taken to be an array, as before.
+    fn solve_pending_elems(&mut self) -> CResult<()> {
+        let mut pending = std::mem::take(&mut self.pending_elems);
+        while !pending.is_empty() {
+            // Known ones first: settling one can make another known.
+            let i = pending
+                .iter()
+                .position(|p| !matches!(self.tt.resolve(&p.container), Ty::Var(_)))
+                .unwrap_or(0);
+            let p = pending.remove(i);
+            let found = match self.tt.resolve(&p.container) {
+                Ty::Var(_) => {
+                    let arr = Ty::Array(Box::new(p.elem.clone()));
+                    self.tt
+                        .unify(&p.container, &arr)
+                        .map_err(|_| FlockError::check("expected an array", p.span))?;
+                    continue;
+                }
+                known => self.elem_of(&known, p.span, p.what)?,
+            };
+            if self.tt.unify(&found, &p.elem).is_err() {
+                let (c, f, u) = (self.an(&p.container), self.show(&found), self.show(&p.elem));
+                return err(
+                    format!("this is {c}, whose elements are {f}, but they're used as {u} here"),
+                    p.span,
+                );
+            }
+        }
+        Ok(())
     }
 
     // ---------- blocks and functions ----------
