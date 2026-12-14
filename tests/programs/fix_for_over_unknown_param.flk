@@ -1,0 +1,41 @@
+// Re-review of #18: a lambda that loops over a parameter whose type isn't
+// written assumed it was an array, so passing a map (or a string, or a
+// range) failed with "expected [_], found {str: int}".
+let each = (x) => {
+  for e in x {
+    show(e)
+  }
+}
+each({"a": 1, "b": 2})
+
+let pairs = (m) => {
+  var total = 0
+  for (k, v) in m {
+    total = total + v
+  }
+  total
+}
+show(pairs({"x": 3, "y": 4}))
+
+let letters = (s) => {
+  var out = ""
+  for c in s {
+    out = out + c + "."
+  }
+  out
+}
+show(letters("abc"))
+
+let doubled = (xs) => map(xs, (n) => n * 2)
+show(doubled(0..3))
+let halved = (xs) => filter(xs, (n) => n % 2 == 0)
+show(halved(set([4, 1, 2])))
+
+// Still an array when nothing says otherwise.
+let firsts = (xs) => {
+  for e in xs {
+    show(e)
+  }
+  xs[0]
+}
+show(firsts([7, 8]))

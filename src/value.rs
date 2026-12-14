@@ -357,9 +357,10 @@ impl Drop for StructValue {
     }
 }
 
-/// Frees `fields` without recursion: a child enum, struct, array or map that
+/// Frees `fields` without recursion: a child enum, struct or array that
 /// nothing else holds has its own fields moved onto a work list before it is
-/// freed, so every value is freed at the same stack depth.
+/// freed, so every value is freed at the same stack depth. Maps are freed
+/// by `drop_map`, which limits how deep their freeing can nest.
 fn drop_fields(fields: &mut Vec<Value>) {
     if !fields.iter().any(holds_values) {
         return;
@@ -387,14 +388,51 @@ fn drop_fields(fields: &mut Vec<Value>) {
                     work.extend(std::mem::take(&mut c.captured).into_iter().map(|(_, v)| v));
                 }
             }
-            // Consuming a map copies its values out (an `Arc` each), then
-            // frees the map's own nodes; a value no other map shares is then
-            // held only by the work list. A set holds only keys (ints,
-            // strings, bools, tuples of those), which can't link onwards.
-            Value::Map(m) => work.extend(m.into_iter().map(|(_, v)| v)),
+            // A set holds only keys (ints, strings, bools, tuples of
+            // those), which can't link onwards.
+            Value::Map(m) => drop_map(m),
             _ => {}
         }
     }
+}
+
+/// How many maps can be in the middle of being freed, one inside another,
+/// before the next one waits on `WAITING_MAPS`.
+const MAP_DEPTH_LIMIT: u32 = 32;
+
+thread_local! {
+    static MAP_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static WAITING_MAPS: std::cell::RefCell<Vec<imbl::OrdMap<Key, Value>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Frees a map with the tree's own drop, which only touches the nodes
+/// nothing else holds: a map another variable still holds costs one
+/// reference-count step, and one made by `insert` frees only its new path.
+/// (Taking the values out instead would copy every one of them.)
+///
+/// Freeing a value inside the map can free another map, and so on down a
+/// chain (`Node({0: Node({0: ...})})`). Past `MAP_DEPTH_LIMIT` maps deep,
+/// a map waits on a list instead, and the outermost call frees the list in
+/// a loop, so the stack stays shallow however long the chain is.
+fn drop_map(m: imbl::OrdMap<Key, Value>) {
+    let Ok(depth) = MAP_DEPTH.try_with(|d| d.get()) else {
+        return drop(m); // the thread is shutting down
+    };
+    if depth >= MAP_DEPTH_LIMIT {
+        WAITING_MAPS.with(|w| w.borrow_mut().push(m));
+        return;
+    }
+    MAP_DEPTH.with(|d| d.set(depth + 1));
+    drop(m);
+    if depth == 0 {
+        // Each waiting map is freed one level down, so maps inside it can
+        // wait on the list again.
+        while let Some(m) = WAITING_MAPS.with(|w| w.borrow_mut().pop()) {
+            drop(m);
+        }
+    }
+    MAP_DEPTH.with(|d| d.set(depth));
 }
 
 /// Can freeing this value free other values inside it?
@@ -814,6 +852,33 @@ mod tests {
     #[test]
     fn freeing_a_map_chain_needs_no_deep_stack() {
         on_small_stack(|| drop(map_chain(100_000, 0)));
+    }
+
+    // Freeing a struct leaves a map something else still holds whole. (The
+    // speed of that is `tests/perf/free_shared_map.flk`.)
+    #[test]
+    fn freeing_a_shared_map_leaves_it_whole() {
+        let inner = map_chain(3, 7);
+        let mut m = imbl::OrdMap::new();
+        for i in 0..1000 {
+            m.insert(Key(Value::Int(i)), inner.clone());
+        }
+        let Value::Enum(e) = &inner else {
+            unreachable!()
+        };
+        assert_eq!(Arc::strong_count(e), 1001);
+        let holder = Value::Struct(Arc::new(StructValue {
+            layout: Arc::new(crate::ast::StructLayout {
+                id: 0,
+                name: "State".into(),
+                fields: vec!["m".into()],
+            }),
+            fields: vec![Value::Map(m.clone())],
+        }));
+        drop(holder);
+        assert_eq!(m.len(), 1000);
+        assert_eq!(Arc::strong_count(e), 1001);
+        assert!(m.values().all(|v| v.equals(&inner)));
     }
 
     #[test]

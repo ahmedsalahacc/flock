@@ -1,0 +1,9 @@
+// The elements must still fit how the loop used them, once the type is known.
+let sum = (x) => {
+  var t = 0
+  for e in x {
+    t = t + e
+  }
+  t
+}
+show(sum({"a": 1}))
