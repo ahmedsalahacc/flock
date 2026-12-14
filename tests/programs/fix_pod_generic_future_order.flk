@@ -1,0 +1,14 @@
+// QA (#17): in a pod call, whether a future argument is waited for must not
+// depend on the order of the parameters. Here `[T]` gets real futures, so
+// `T` is a future and the lone future argument is passed as it is.
+fn g() -> int { return 1 }
+fn f[T](a: T, b: [T]) -> int { return len(b) }
+fn h[T](b: [T], a: T) -> int { return len(b) }
+fn i[T](x: T) -> T { return x }
+
+fn main() {
+  show(await pod[thread] f(pod[thread] g(), [pod[thread] g()]))
+  show(await pod[thread] h([pod[thread] g()], pod[thread] g()))
+  // Nothing else decides `T`: the pod waits, and `T` is int.
+  show(await pod[thread] i(pod[thread] g()) + 1)
+}
