@@ -1,0 +1,5 @@
+error[check]: unknown name `nope`
+ --> tests/programs/fix_nested_interp_error_line_deep.flk:4:32
+  |
+4 |     show("{a} {"one {"two {a + nope}"}"}")
+  |                                ^^^^

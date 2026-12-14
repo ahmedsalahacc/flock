@@ -1,0 +1,7 @@
+// QA on #19: an error inside a string nested in `{...}` was reported at
+// line 1 of the file, because the inner string's `{...}` parts kept the
+// positions they had when the outer `{...}` was parsed on its own.
+fn main() {
+  let a = 1
+  show("x {"inner {missing}"}")
+}

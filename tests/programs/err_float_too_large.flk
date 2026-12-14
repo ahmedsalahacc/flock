@@ -1,0 +1,2 @@
+// QA on #19: a float too large for f64 silently became `inf`.
+show(1e999)
