@@ -400,6 +400,9 @@ pub struct Interpreter {
     gpu_fns: Arc<HashMap<u32, Arc<crate::gpu::GpuFn>>>,
     /// Enum variants by (enum id, variant index), from the checker.
     variants: Arc<HashMap<(u32, u32), Arc<VariantLayout>>>,
+    /// The prelude's `Option`: `Some` and `None`, found once in
+    /// `set_variants` so `get(m, k)` doesn't search every variant.
+    option: Option<[Arc<VariantLayout>; 2]>,
     /// 0 for the main program, the pod number inside a pod.
     thread_id: u64,
 }
@@ -413,6 +416,7 @@ impl Interpreter {
             type_names: Arc::new(Vec::new()),
             gpu_fns: Arc::new(HashMap::new()),
             variants: Arc::new(HashMap::new()),
+            option: None,
             thread_id: 0,
         }
     }
@@ -425,6 +429,13 @@ impl Interpreter {
                 .map(|l| ((l.enum_id, l.index), l.clone()))
                 .collect(),
         );
+        let find = |index: u32| {
+            layouts
+                .iter()
+                .find(|l| l.enum_name == "Option" && l.index == index)
+                .cloned()
+        };
+        self.option = find(0).zip(find(1)).map(|(some, none)| [some, none]);
     }
 
     fn variant(&self, e: u32, v: u32) -> Arc<VariantLayout> {
@@ -433,11 +444,7 @@ impl Interpreter {
 
     /// The prelude's `Option`: `Some` is variant 0, `None` variant 1.
     fn option_variant(&self, index: u32) -> Arc<VariantLayout> {
-        self.variants
-            .values()
-            .find(|l| l.enum_name == "Option" && l.index == index)
-            .expect("the prelude declares Option")
-            .clone()
+        self.option.as_ref().expect("the prelude declares Option")[index as usize].clone()
     }
 
     fn some(&self, v: Value) -> Value {
@@ -1202,6 +1209,7 @@ impl Interpreter {
             type_names: self.type_names.clone(),
             gpu_fns: self.gpu_fns.clone(),
             variants: self.variants.clone(),
+            option: self.option.clone(),
             thread_id: id,
         };
         let parent = self.thread_id;
@@ -2095,6 +2103,33 @@ fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // QA on #18: `get(m, k)` searched every variant for `Some` / `None`;
+    // `set_variants` now finds them once.
+    #[test]
+    fn option_layouts_are_found_once() {
+        let layout = |enum_id: u32, enum_name: &str, index: u32, name: &str| {
+            Arc::new(VariantLayout {
+                enum_id,
+                enum_name: enum_name.into(),
+                index,
+                name: name.into(),
+                field_names: None,
+                arity: 0,
+            })
+        };
+        let mut it = Interpreter::new(Runtime::new(Box::new(std::io::sink()), false));
+        assert!(it.option.is_none());
+        it.set_variants(&[
+            layout(1, "Color", 0, "Red"),
+            layout(0, "Option", 1, "None"),
+            layout(0, "Option", 0, "Some"),
+        ]);
+        let [some, none] = it.option.clone().expect("found");
+        assert_eq!((some.name.as_str(), none.name.as_str()), ("Some", "None"));
+        assert!(Arc::ptr_eq(&it.option_variant(0), &some));
+        assert!(Arc::ptr_eq(&it.option_variant(1), &none));
+    }
 
     // Review #5: if a pod's thread dies before completing its future,
     // `await` must get an error instead of waiting forever.

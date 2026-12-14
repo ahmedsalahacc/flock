@@ -1,0 +1,3 @@
+// `len` passed as a function still rejects a struct.
+struct P { x: int }
+show(map([P { x: 1 }], len))
