@@ -1,0 +1,5 @@
+error[syntax]: inside `{...}` the quotes are ordinary code: write `{"x"}`, without `\`
+ --> tests/programs/err_escaped_quote_in_interp.flk:2:8
+  |
+2 | show("{\"x\"}")
+  |        ^^

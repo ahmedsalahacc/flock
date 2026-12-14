@@ -201,6 +201,9 @@ pub struct Checker {
     /// (`(x) => { for e in x { ... } }`): the element type is worked out
     /// once the program is checked (see `solve_pending_elems`).
     pending_elems: Vec<PendingElem>,
+    /// The type of each `{...}` in a string, checked for futures again at
+    /// the end (see `no_future_in_string`).
+    interp_checks: Vec<(Ty, Span)>,
     /// Every checked function, by global slot (for compiling GPU functions).
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
@@ -255,6 +258,7 @@ impl Checker {
             next_lambda: 0,
             deferred_unused: Vec::new(),
             pending_elems: Vec::new(),
+            interp_checks: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
             pod_fns: Vec::new(),
@@ -670,6 +674,24 @@ impl Checker {
     /// Does a value of type `t` hold a future anywhere: in an array, tuple,
     /// type argument, struct field or enum variant? Such a value can't be
     /// sent to another process.
+    /// A value going into a string (`"{x}"`) can't be or hold a future.
+    fn no_future_in_string(&self, t: &Ty, span: Span) -> CResult<()> {
+        match self.tt.resolve(t) {
+            Ty::Future(_) => err(
+                "this is a future, not its value: `await` it to put the value in the string",
+                span,
+            ),
+            _ if self.sends_future(t) => err(
+                format!(
+                    "this holds a future ({}): `await` it to put the value in the string",
+                    self.show(t)
+                ),
+                span,
+            ),
+            _ => Ok(()),
+        }
+    }
+
     fn sends_future(&self, t: &Ty) -> bool {
         fn go(c: &Checker, t: &Ty, seen: &mut Vec<(bool, u32)>) -> bool {
             match c.tt.resolve(t) {
@@ -1156,6 +1178,9 @@ impl Checker {
         // 4. Element types of values that weren't known when they were
         //    looped over, then values discarded before their type was known.
         self.solve_pending_elems()?;
+        for (t, span) in std::mem::take(&mut self.interp_checks) {
+            self.no_future_in_string(&t, span)?;
+        }
         for d in std::mem::take(&mut self.deferred_unused) {
             if let Ty::Var(_) = self.tt.resolve(&d.ty) {
                 let _ = self.tt.unify(&d.ty, &Ty::Unit);
@@ -2252,15 +2277,15 @@ impl Checker {
                 Ok(t)
             }
             ExprKind::Interp(pieces) => {
-                // Any value can go in a string, printed as `show` prints it.
+                // Any value can go in a string, printed as `show` prints it,
+                // except a future anywhere in it: that's almost always a
+                // missing `await`. (`show(f)` and `str(f)` still print one.)
                 for p in pieces.iter_mut() {
                     let t = self.check_expr(p, None)?;
-                    if let Ty::Future(_) = self.tt.resolve(&t) {
-                        return err(
-                            "this is a future, not its value: `await` it to put the value in the string",
-                            p.span,
-                        );
-                    }
+                    self.no_future_in_string(&t, p.span)?;
+                    // A type not known yet (a lambda's parameter) is checked
+                    // again once the whole program is.
+                    self.interp_checks.push((t, p.span));
                 }
                 Ok(Ty::Str)
             }
