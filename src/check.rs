@@ -183,7 +183,7 @@ pub struct Checker {
     fn_type_params: HashMap<u32, Vec<(String, u32)>>,
     /// A generic function's bounds (`T: num`), as allowed kinds, by
     /// position.
-    fn_type_bounds: HashMap<u32, Vec<u8>>,
+    fn_type_bounds: HashMap<u32, Vec<u16>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
