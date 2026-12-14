@@ -1,0 +1,5 @@
+error[check]: `Rect` holds data: match it with `Rect { .. }`
+ --> tests/programs/fix_named_variant_pattern_hint.flk:5:16
+  |
+5 | show(match r { R.Rect => 1, Dot => 0 })
+  |                ^

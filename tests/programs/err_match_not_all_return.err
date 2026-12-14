@@ -1,0 +1,5 @@
+error[check]: `f` must return an int on every path (add a `return` at the end)
+ --> tests/programs/err_match_not_all_return.flk:2:1
+  |
+2 | fn f(o: Option[int]) -> int {
+  | ^^

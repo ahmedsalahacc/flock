@@ -1,0 +1,5 @@
+error[syntax]: expected end of line, found `|` (Flock uses `and` / `or`; `|` only separates alternatives in a `match` arm)
+ --> tests/programs/fix_pipe_means_or.flk:2:14
+  |
+2 | let x = true | false
+  |              ^

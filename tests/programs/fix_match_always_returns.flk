@@ -1,0 +1,19 @@
+// QA: a function that ends in a `match` where every arm returns was
+// rejected with "must return ... on every path".
+fn f(o: Option[int]) -> int {
+  match o {
+    Some(v) => { return v },
+    None => { return 0 },
+  }
+}
+
+fn bigger(t: (int, int)) -> int {
+  match t {
+    (a, b) if a > b => { return a },
+    (_, b) => { return b },
+  }
+}
+
+fn main() {
+  show(f(Some(4)), f(None), bigger((3, 9)), bigger((9, 3)))
+}

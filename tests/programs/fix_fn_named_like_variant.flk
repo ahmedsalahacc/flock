@@ -1,0 +1,5 @@
+// QA: with a variant and a function both named `Circle`, `Circle(3)`
+// silently called the function. They need different names.
+enum Shape { Circle(float), Sq }
+fn Circle(x: int) -> int { return x }
+show(Circle(3))

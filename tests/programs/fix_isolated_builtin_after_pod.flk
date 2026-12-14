@@ -1,0 +1,10 @@
+// QA (#17): an isolated pod calling a built-in was checked against the
+// argument types of the previous pod call, and rejected.
+fn g() -> int { return 1 }
+fn cnt(xs: [Future[int]]) -> int { return len(xs) }
+
+fn main() {
+  show(await pod[thread] cnt([pod[thread] g()]))
+  show(await pod[isolated] len([1, 2]))
+  show(await pod[isolated] abs(await pod[thread] cnt([pod[thread] g()])))
+}

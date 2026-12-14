@@ -1,0 +1,6 @@
+// QA: `1 == 1.0` is true in Flock, but `[1] == [1.0]` and
+// `(1, 2) == (1.0, 2)` were rejected as "always false".
+fn main() {
+  show([1] == [1.0], [1, 2] == [1.0, 2.5], (1, 2) == (1.0, 2))
+  show(Some(1) == Some(1.0), [[1]] != [[2.0]])
+}

@@ -1,0 +1,3 @@
+// Also when the arm handles another variant too.
+enum L { Red, Green, Blue }
+show(match Green { Red | Green | Red => 1, Blue => 3 })

@@ -1,0 +1,6 @@
+error[check]: tuples aren't supported on the GPU: pod[gpu] functions work on f32 and [f32] values
+ --> tests/programs/fix_gpu_tuple_message.flk:4:3
+  |
+4 |   let (a, b) = (x, x)
+  |   ^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 7

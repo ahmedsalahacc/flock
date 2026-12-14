@@ -1,0 +1,5 @@
+error[check]: variant `min` has the same name as a built-in function; rename one of them
+ --> tests/programs/fix_variant_named_like_builtin.flk:2:11
+  |
+2 | enum Op { min, max }
+  |           ^^^

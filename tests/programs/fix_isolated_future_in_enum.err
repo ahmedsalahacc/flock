@@ -1,0 +1,5 @@
+error[check]: this value (Option[Future[int]]) holds a future, which can't be sent to an isolated pod; await it first and pass the value
+ --> tests/programs/fix_isolated_future_in_enum.flk:8:33
+  |
+8 |   show(await pod[isolated] take(Some(f)))
+  |                                 ^^^^

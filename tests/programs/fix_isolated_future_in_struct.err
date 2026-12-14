@@ -1,0 +1,5 @@
+error[check]: a future can't be sent to an isolated pod; await it first and pass the value
+ --> tests/programs/fix_isolated_future_in_struct.flk:9:34
+  |
+9 |   show(await pod[isolated] id_of(j))
+  |                                  ^

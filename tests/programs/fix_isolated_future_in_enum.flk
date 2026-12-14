@@ -1,0 +1,9 @@
+// QA: an `Option[Future[int]]` sent to an isolated pod was only caught at
+// run time. The checker now looks inside enums, structs and type arguments.
+fn g() -> int { return 1 }
+fn take[T](x: T) -> int { return 0 }
+
+fn main() {
+  let f = pod[thread] g()
+  show(await pod[isolated] take(Some(f)))
+}

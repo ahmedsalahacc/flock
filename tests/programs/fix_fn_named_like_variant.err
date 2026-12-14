@@ -1,0 +1,5 @@
+error[check]: `Circle` is already a variant of `Shape`: pick another name for the function
+ --> tests/programs/fix_fn_named_like_variant.flk:4:1
+  |
+4 | fn Circle(x: int) -> int { return x }
+  | ^^

@@ -1,0 +1,8 @@
+// A `match` only counts as returning when every arm returns.
+fn f(o: Option[int]) -> int {
+  match o {
+    Some(v) => { return v },
+    None => { show("none") },
+  }
+}
+show(f(None))

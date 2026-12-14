@@ -1,0 +1,4 @@
+// QA (#17): a top-level `let` named like a variant hid the variant.
+enum Shape { Circle(float), Sq }
+let Circle = 5
+show(Circle)

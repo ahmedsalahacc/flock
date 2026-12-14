@@ -123,7 +123,7 @@ type_of(add)                   // "fn(int, int) -> int"
 type_of([])                    // "[_]"  (`_` = not determined by anything yet)
 ```
 
-The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time.
+The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time. For the same reason, `type_of` can't name a type parameter: inside `fn f[T](x: T)`, `type_of(x)` is a check error, because `T` is a different type at each call.
 
 **Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
 
@@ -204,7 +204,7 @@ To get whole-number division, use `int(a / b)`.
 
 ### Comparison
 
-- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
+- `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
 
@@ -301,6 +301,7 @@ fn apply(f: fn(int) -> int, x: int) -> int {
     if x < 0 { return -1 }
   }              // error: `sign` must return an int on every path
   ```
+  An `if`/`else` whose branches both return counts as returning, and so does a `match` whose arms all return.
 - `return` works with any expression, including `if`: `return if n < 2 { n } else { fib(n - 1) + fib(n - 2) }`.
 - Calling with the wrong number or types of arguments is a check error.
 - Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
@@ -450,6 +451,8 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 - **Unnamed values** `Circle(float)` are shorter. They suit a variant with one obvious value (and `Some(x)`, `Ok(v)`, `Err(msg)`). With several unnamed values, their meaning comes only from their order: in `Rect(float, float)`, nothing says which float is the width, which is easy to mix up.
 
 ### Full names
+
+A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
 If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
 
@@ -674,6 +677,7 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
 ---
@@ -824,7 +828,9 @@ for r in [4, -1, 7] {
 ```
 
 - **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
-- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. When the types show it (a function parameter or result of type `Future[...]`), this is a check error; otherwise (a lambda that captured a future, a top-level constant holding one) it's a runtime error that says so.
+- **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This is checked in two ways:
+  - **By type, before the program runs**, for the arguments and the result of a call to a function: if the type can hold a future anywhere inside (in an array, tuple, struct field, enum variant or type argument), it's a check error, even when the value holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`, and a `[Future[int]]` can't be sent even when it's empty.
+  - **By value, while it runs**, for everything else: the arguments of a built-in like `len`, the values a lambda captured, and top-level constants. These fail only if a future is really there, with a runtime error that says so. So `await pod[isolated] len(fs)` with an empty `fs: [Future[int]]` runs.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.

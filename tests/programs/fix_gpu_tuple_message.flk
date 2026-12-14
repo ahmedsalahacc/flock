@@ -1,0 +1,7 @@
+// QA: unpacking a tuple in a pod[gpu] function only said "this can't
+// run on the GPU". It now says that tuples are not supported there.
+fn f(x: f32) -> f32 {
+  let (a, b) = (x, x)
+  return a
+}
+show(await pod[gpu] f(f32(1)))

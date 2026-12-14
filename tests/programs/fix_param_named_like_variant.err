@@ -1,0 +1,5 @@
+error[check]: `Circle` is a variant of `Shape`, so a parameter can't use that name: pick another one
+ --> tests/programs/fix_param_named_like_variant.flk:3:6
+  |
+3 | fn f(Circle: int) -> int { return Circle }
+  |      ^^^^^^

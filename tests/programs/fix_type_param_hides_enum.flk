@@ -1,0 +1,4 @@
+// A generic struct's parameter can't reuse an enum declared after it either.
+struct Box[Color] { v: Color }
+enum Color { Red, Green }
+show(Box { v: 1 })

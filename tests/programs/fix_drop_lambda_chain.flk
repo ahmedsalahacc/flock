@@ -1,0 +1,15 @@
+// QA: freeing a chain linked through lambdas overflowed the native stack,
+// because captured values were freed recursively. They now go through the
+// same loop as enum and struct fields.
+enum S { End, Next(int, fn() -> S) }
+
+fn build(n: int) -> int {
+  var s = End
+  for i in 0..n {
+    let p = s
+    s = Next(i, () => p)
+  }
+  return 1
+}
+
+show(build(8_000_000))
