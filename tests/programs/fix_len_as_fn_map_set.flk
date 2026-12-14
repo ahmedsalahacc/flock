@@ -1,0 +1,6 @@
+// QA: `len` passed as a function rejected maps and sets, though `len(m)`
+// works on them.
+show(map([{"a": 1}, {"b": 2, "c": 3}], len))
+show(map([set([1]), set([1, 2, 3])], len))
+let f = (m) => len(m)
+show(f({"a": 1}))
