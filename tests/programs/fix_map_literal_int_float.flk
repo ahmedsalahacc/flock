@@ -1,0 +1,5 @@
+// QA: a map literal mixing int and float values was rejected, while an
+// array literal converts them.
+show({"a": 1, "b": 2.5})
+show({1: 2.5, 2: 3})
+show([1, 2.5])

@@ -1,0 +1,20 @@
+// `==` on maps compares keys, then values, nested any number of levels.
+// (The deep-stack case is the unit test
+// `value::tests::comparing_map_chains_needs_no_deep_stack`.)
+enum Trie { Leaf(int), Node({int: Trie}) }
+
+fn build(n: int, end: int) -> Trie {
+  var t = Leaf(end)
+  for i in 0..n {
+    t = Node({0: t})
+  }
+  return t
+}
+
+let a = build(1000, 1)
+let b = build(1000, 1)
+let c = build(1000, 2)
+show(a == b)
+show(a == c)
+show({"x": 1} == {"x": 1.0})
+show({"x": 1} == {"y": 1})

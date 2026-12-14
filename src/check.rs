@@ -183,7 +183,7 @@ pub struct Checker {
     fn_type_params: HashMap<u32, Vec<(String, u32)>>,
     /// A generic function's bounds (`T: num`), as allowed kinds, by
     /// position.
-    fn_type_bounds: HashMap<u32, Vec<u8>>,
+    fn_type_bounds: HashMap<u32, Vec<u16>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
@@ -2302,15 +2302,37 @@ impl Checker {
                 Ok(Ty::Str)
             }
             ExprKind::MapLit(entries) => {
-                let (k, v) = match expected.map(|t| self.tt.resolve(t)) {
-                    Some(Ty::Coll(Coll::Map, args)) => (args[0].clone(), args[1].clone()),
-                    _ => (self.tt.fresh(), self.tt.fresh()),
-                };
+                if let Some(Ty::Coll(Coll::Map, args)) = expected.map(|t| self.tt.resolve(t)) {
+                    let (k, v) = (args[0].clone(), args[1].clone());
+                    for (key, value) in entries.iter_mut() {
+                        self.check_against(key, &k)?;
+                        self.check_against(value, &v)?;
+                    }
+                    self.key_type(&k, span)?;
+                    return Ok(Ty::Coll(Coll::Map, vec![k, v]));
+                }
+                let k = self.tt.fresh();
+                let mut types = Vec::with_capacity(entries.len());
                 for (key, value) in entries.iter_mut() {
                     self.check_against(key, &k)?;
-                    self.check_against(value, &v)?;
+                    types.push(self.check_expr(value, None)?);
                 }
                 self.key_type(&k, span)?;
+                // Mixing int and float values gives float values, as in an
+                // array literal.
+                let has_float = types.iter().any(|t| self.tt.resolve(t) == Ty::Float);
+                let v = match types.first() {
+                    _ if has_float => Ty::Float,
+                    Some(t) => t.clone(),
+                    None => self.tt.fresh(),
+                };
+                for ((_, value), t) in entries.iter_mut().zip(types.iter()) {
+                    if has_float && self.tt.resolve(t) == Ty::Int {
+                        wrap_to_float(value);
+                    } else if self.tt.unify(t, &v).is_err() {
+                        return Err(self.mismatch(&v, t, value.span));
+                    }
+                }
                 Ok(Ty::Coll(Coll::Map, vec![k, v]))
             }
             ExprKind::Tuple(items) => {
@@ -4154,7 +4176,7 @@ impl Checker {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
                 if let Ty::Var(_) = self.tt.resolve(&t) {
-                    // Could still be an array, a string or a range.
+                    // Could still be an array, a string, a range, a map or a set.
                     self.tt
                         .restrict(&t, K_ITER)
                         .map_err(|m| FlockError::check(format!("`len`: {m}"), args[0].span))?;
