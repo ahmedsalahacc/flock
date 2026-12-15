@@ -117,7 +117,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
-```
+```flock
 type_of(42)                    // "int"
 type_of([[1.5]])               // "[[float]]"
 type_of(Point { x: 1, y: 2 })  // "Point"
