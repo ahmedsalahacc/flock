@@ -1,0 +1,13 @@
+// A module's own top-level `var`.
+var n = 0
+n = n + 1
+n = n * 10
+pub let x = n
+// A function sees the module's top-level `let`s, as in the main program.
+pub fn bump() -> int {
+  return x + 1
+}
+for i in 0..3 {
+  n = n + i
+}
+pub let y = n

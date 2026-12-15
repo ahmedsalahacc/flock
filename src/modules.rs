@@ -61,6 +61,21 @@ pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
     Some((name, text, real))
 }
 
+/// The real line number of `span` in its own file (a module's lines are
+/// numbered from `i * MODULE_LINE` inside the combined program).
+pub fn real_line(span: Span) -> usize {
+    span.line % MODULE_LINE
+}
+
+/// A line for a message that can point into another file: `12`, or
+/// `12 of std/math.flk` for a line in a module.
+pub fn line_text(span: Span) -> String {
+    match locate(span) {
+        Some((file, _, real)) => format!("{} of {file}", real.line),
+        None => real_line(span).to_string(),
+    }
+}
+
 /// What a program needs from outside: its modules' sources, so an isolated
 /// pod (another process) can build the same combined program without
 /// reading any files.
@@ -81,12 +96,14 @@ pub fn load(source: &str) -> Result<(Program, String), FlockError> {
             BASE_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         ),
     };
+    // `SOURCES` isn't cleared: in the REPL, code from a module imported by
+    // an earlier entry still runs, and its errors still need the file.
     let mut main = crate::parser::parse(crate::lexer::lex(&main_text)?)?;
-    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut loader = Loader {
         given,
         modules: Vec::new(),
         keys: HashMap::new(),
+        by_id: HashMap::new(),
         loading: Vec::new(),
     };
     loader.visit(&mut main, base.as_deref())?;
@@ -132,8 +149,10 @@ struct Loader {
     /// Loaded modules, in the order they must come (a module after the
     /// modules it imports).
     modules: Vec<Module>,
-    /// Module prefix → id, to catch two modules with the same name.
+    /// Module prefix → id: each module's prefix is different.
     keys: HashMap<String, String>,
+    /// Id → module prefix, for a module imported again.
+    by_id: HashMap<String, String>,
     /// Ids being loaded, to catch import cycles.
     loading: Vec<String>,
 }
@@ -170,14 +189,8 @@ impl Loader {
                     imp.span,
                 ));
             }
-            if let Some(other) = self.keys.get(&key) {
-                if *other != id {
-                    return Err(FlockError::check(
-                        format!("two different modules are named `{key}` (`{other}` and `{file}`): rename one of the files"),
-                        imp.span,
-                    ));
-                }
-                imp.key = key;
+            if let Some(k) = self.by_id.get(&id) {
+                imp.key = k.clone();
                 continue;
             }
             let text = self.source(&id, &imp.path, &file, imp.span)?;
@@ -196,12 +209,17 @@ impl Loader {
             self.visit(&mut module, module_dir.as_deref())?;
             self.loading.pop();
             // A module imported by another one first may be in the list by now.
-            if self.keys.contains_key(&key) {
-                imp.key = key;
+            if let Some(k) = self.by_id.get(&id) {
+                imp.key = k.clone();
                 continue;
             }
+            // Two files with the same name (`std.math` and `lib/math.flk`):
+            // the second gets its folder's name too (`lib.math`). Programs
+            // use them by their import names, which `as` can make differ.
+            let key = self.unique_key(key, &id);
             rename(&mut module, &key);
             self.keys.insert(key.clone(), id.clone());
+            self.by_id.insert(id.clone(), key.clone());
             imp.key = key.clone();
             self.modules.push(Module {
                 id,
@@ -211,6 +229,29 @@ impl Loader {
             });
         }
         Ok(())
+    }
+
+    /// `name`, or, when another module already has it, `folder.name`
+    /// (then `name2`, `name3`, ...).
+    fn unique_key(&self, name: String, id: &str) -> String {
+        if !self.keys.contains_key(&name) {
+            return name;
+        }
+        let folder = Path::new(id)
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|f| f.to_str())
+            .filter(|f| f.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        if let Some(f) = folder {
+            let k = format!("{f}.{name}");
+            if !self.keys.contains_key(&k) {
+                return k;
+            }
+        }
+        (2..)
+            .map(|n| format!("{name}{n}"))
+            .find(|k| !self.keys.contains_key(k))
+            .expect("a free name")
     }
 
     fn source(

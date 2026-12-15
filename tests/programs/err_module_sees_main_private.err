@@ -1,0 +1,5 @@
+error[check]: unknown name `helper`
+ --> tests/programs/modules/scope_calls.flk:2:29
+  |
+2 | pub fn go() -> int { return helper() }
+  |                             ^^^^^^

@@ -1,0 +1,3 @@
+// A module named like a variable the program wants.
+pub struct Player { hp: int }
+pub fn new() -> Player { return Player { hp: 10 } }

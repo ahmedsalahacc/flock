@@ -1,0 +1,3 @@
+// A public variant of a module's enum needs the module name (or `.{T}`).
+import "./modules/scope_va.flk"
+show(Node(1))

@@ -1,0 +1,2 @@
+// A module whose file name matches `std.math`.
+pub let tau = 6.25
