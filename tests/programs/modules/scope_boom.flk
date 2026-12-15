@@ -1,0 +1,2 @@
+// For golden.rs `fix_repl_module_error_line`: fails on line 2.
+pub fn boom(xs: [int]) -> int { return xs[5] }

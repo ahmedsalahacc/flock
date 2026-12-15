@@ -149,6 +149,9 @@ pub struct CheckOutput {
     pub main: Option<u32>,
 }
 
+/// Names the prelude defines, visible in every module.
+const PRELUDE_NAMES: &[&str] = &["Option", "Result"];
+
 /// Checker state. Kept between REPL entries so earlier definitions stay visible.
 /// What an imported name in a module stands for.
 #[derive(Clone, Debug)]
@@ -157,6 +160,22 @@ enum Imported {
     Module(String),
     /// `import std.math.{pi}`: `pi` means `math.pi`.
     Item(String),
+}
+
+impl Imported {
+    /// The module key or stored name it stands for.
+    fn target(&self) -> &str {
+        match self {
+            Imported::Module(k) | Imported::Item(k) => k,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Imported::Module(k) => format!("module `{k}`"),
+            Imported::Item(q) => format!("`{q}`"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -351,7 +370,8 @@ impl Checker {
                     (fields, Some(fs.iter().map(|f| f.name.clone()).collect()))
                 }
             };
-            if self.struct_ids.contains_key(&v.name) {
+            let stored = self.global_name(&v.name);
+            if self.struct_ids.contains_key(&stored) {
                 return err(
                     format!(
                         "variant `{}` has the same name as a struct; rename one of them",
@@ -364,9 +384,9 @@ impl Checker {
             // (declared earlier in the REPL) would hide the variant.
             let clash = if BUILTINS.contains(&v.name.as_str()) {
                 Some("a built-in function")
-            } else if self.globals.get(&v.name).is_some_and(|g| g.is_fn) {
+            } else if self.globals.get(&stored).is_some_and(|g| g.is_fn) {
                 Some("a function")
-            } else if self.globals.contains_key(&v.name) || self.top_vars.contains(&v.name) {
+            } else if self.globals.contains_key(&stored) || self.top_vars.contains(&stored) {
                 Some("a top-level variable")
             } else {
                 None
@@ -413,11 +433,12 @@ impl Checker {
 
     /// The variant a bare name like `Circle` refers to, if any. Two enums
     /// with a variant of that name: an error asking for `Enum.Variant`.
+    /// Only variants the current module can see count (`visible_variants`).
     fn variant_by_name(&self, name: &str, span: Span) -> CResult<Option<(u32, u32)>> {
-        match self.variant_names.get(name).map(|v| v.as_slice()) {
-            None | Some([]) => Ok(None),
-            Some([one]) => Ok(Some(*one)),
-            Some(many) => {
+        match self.visible_variants(name).as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            many => {
                 let enums: Vec<String> = many
                     .iter()
                     .map(|(e, _)| format!("`{}.{name}`", self.tt.enums[*e as usize].name))
@@ -433,6 +454,33 @@ impl Checker {
         }
     }
 
+    /// The variants named `name` that code in the current module can use by
+    /// that bare name: those of its own enums, of enums it imported with
+    /// `.{Enum}`, and the prelude's. (Another module's are written
+    /// `module.Variant` or `module.Enum.Variant`.)
+    fn visible_variants(&self, name: &str) -> Vec<(u32, u32)> {
+        let Some(all) = self.variant_names.get(name) else {
+            return Vec::new();
+        };
+        all.iter()
+            .copied()
+            .filter(|(e, _)| self.enum_visible(*e))
+            .collect()
+    }
+
+    fn enum_visible(&self, e: u32) -> bool {
+        let stored = &self.tt.enums[e as usize].name;
+        if PRELUDE_NAMES.contains(&stored.as_str()) {
+            return true;
+        }
+        let module = stored.rfind('.').map(|i| &stored[..i]);
+        module == self.module.as_deref()
+            || self.imports.get(&self.module).is_some_and(|i| {
+                i.values()
+                    .any(|imp| matches!(imp, Imported::Item(q) if q == stored))
+            })
+    }
+
     /// Is `q` a top-level name (function, global, struct or enum)?
     fn defined(&self, q: &str) -> bool {
         self.globals.contains_key(q)
@@ -442,17 +490,46 @@ impl Checker {
 
     /// The stored name of top-level `name` as seen from the current module:
     /// the module's own `module.name`, an imported `.{name}`, or `name`.
+    ///
+    /// Inside a module, the main program's own top-level names aren't
+    /// visible: a name the module doesn't define or import is a built-in,
+    /// a prelude name (`Option`, `Result`), or unknown. (Its stored name is
+    /// then `module.name`, which isn't defined, so lookups fail.)
     fn global_name(&self, name: &str) -> String {
         if let Some(m) = &self.module {
             let q = format!("{m}.{name}");
             if self.defined(&q) {
                 return q;
             }
+            if let Some(Imported::Item(q)) =
+                self.imports.get(&self.module).and_then(|i| i.get(name))
+            {
+                return q.clone();
+            }
+            if self.is_main_name(name) {
+                return q;
+            }
+            return name.to_string();
         }
         if let Some(Imported::Item(q)) = self.imports.get(&self.module).and_then(|i| i.get(name)) {
             return q.clone();
         }
         name.to_string()
+    }
+
+    /// Is `name` a top-level definition of the main program? (Modules'
+    /// names are stored as `module.name`; the prelude's are shared.)
+    fn is_main_name(&self, name: &str) -> bool {
+        !name.contains('.') && !PRELUDE_NAMES.contains(&name) && self.defined(name)
+    }
+
+    /// `name` as stored when the current module defines it: `module.name`
+    /// in a module, `name` in the main program.
+    fn own_name(&self, name: &str) -> String {
+        match &self.module {
+            Some(m) => format!("{m}.{name}"),
+            None => name.to_string(),
+        }
     }
 
     /// `alias.name` where `alias` is an imported module: the stored name,
@@ -479,6 +556,14 @@ impl Checker {
             };
         }
         Ok(Some(q))
+    }
+
+    /// Is `alias` an imported module here?
+    fn is_module_alias(&self, alias: &str) -> bool {
+        matches!(
+            self.imports.get(&self.module).and_then(|i| i.get(alias)),
+            Some(Imported::Module(_))
+        )
     }
 
     /// `alias.Variant` where `alias` is an imported module with a public
@@ -523,7 +608,11 @@ impl Checker {
                 }
             }
             StmtKind::Import(imp) => {
-                let mut names = vec![(imp.alias.clone(), Imported::Module(imp.key.clone()))];
+                let mut names = vec![(
+                    imp.alias.clone(),
+                    Imported::Module(imp.key.clone()),
+                    imp.span,
+                )];
                 for (n, span) in &imp.names {
                     if !self
                         .module_pubs
@@ -535,15 +624,96 @@ impl Checker {
                             *span,
                         );
                     }
-                    names.push((n.clone(), Imported::Item(format!("{}.{n}", imp.key))));
+                    names.push((n.clone(), Imported::Item(format!("{}.{n}", imp.key)), *span));
                 }
-                self.imports
-                    .entry(self.module.clone())
-                    .or_default()
-                    .extend(names);
+                // Two imports with one name: the second would silently
+                // replace the first.
+                let here = self.imports.entry(self.module.clone()).or_default();
+                for (n, what, span) in names {
+                    if let Some(old) = here.get(&n) {
+                        if old.target() != what.target() {
+                            return err(
+                                format!(
+                                    "`{n}` is already imported here ({}): give this one another name with `as`{}",
+                                    old.describe(),
+                                    if matches!(what, Imported::Item(_)) {
+                                        ", or leave it out of `.{...}`"
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                    here.insert(n, what);
+                }
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// A top-level definition with the name of an import in the same module
+    /// (`let player = player.new()`, or `fn dist` after `.{dist}`): one
+    /// would silently hide the other, so it's an error at the definition.
+    fn check_import_clashes(&mut self, program: &Program) -> CResult<()> {
+        fn pattern_names<'a>(p: &'a LetPattern, out: &mut Vec<(&'a str, Span)>) {
+            match p {
+                LetPattern::Name { name, span, .. } => out.push((name, *span)),
+                LetPattern::Skip => {}
+                LetPattern::Tuple(ps, _) => ps.iter().for_each(|p| pattern_names(p, out)),
+            }
+        }
+        self.module = None;
+        for stmt in &program.stmts {
+            let mut defs: Vec<(&str, Span)> = Vec::new();
+            match &stmt.kind {
+                StmtKind::Module { key, .. } => self.module = key.clone(),
+                StmtKind::Fn(def) => defs.extend(def.name.as_deref().map(|n| (n, def.span))),
+                StmtKind::Struct(def) => defs.push((&def.name, def.span)),
+                StmtKind::Enum(def) => defs.push((&def.name, def.span)),
+                StmtKind::Let { name, .. } if name != "_" => defs.push((name, stmt.span)),
+                StmtKind::LetTuple { pattern, .. } => pattern_names(pattern, &mut defs),
+                // In the REPL, an earlier entry's definition.
+                StmtKind::Import(imp) if self.repl => {
+                    for (n, span) in std::iter::once((&imp.alias, imp.span))
+                        .chain(imp.names.iter().map(|(n, s)| (n, *s)))
+                    {
+                        let own = self.own_name(n);
+                        if self.defined(&own) && !PRELUDE_NAMES.contains(&n.as_str()) {
+                            return err(
+                                format!(
+                                    "`{n}` is already defined here: import it `as` another name"
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for (stored, span) in defs {
+                // A module's names are stored as `module.name` by now.
+                let bare = match &self.module {
+                    Some(m) => stored.strip_prefix(&format!("{m}.")).unwrap_or(stored),
+                    None => stored,
+                };
+                let Some(imp) = self.imports.get(&self.module).and_then(|i| i.get(bare)) else {
+                    continue;
+                };
+                let msg = match imp {
+                    Imported::Module(k) => format!(
+                        "`{bare}` is already the name of an imported module (`{k}`): pick another name, or import the module `as` something else"
+                    ),
+                    Imported::Item(q) => format!(
+                        "`{bare}` is already imported (`{q}`, with `.{{{bare}}}`): pick another name, or leave it out of the import"
+                    ),
+                };
+                return err(msg, span);
+            }
+        }
+        self.module = None;
         Ok(())
     }
 
@@ -615,6 +785,25 @@ impl Checker {
         let ExprKind::Field { target, name, .. } = &e.kind else {
             return Ok(());
         };
+        // `geo.Shape.Circle`: a variant of a module's public enum.
+        if let ExprKind::Field {
+            target: inner,
+            name: enum_name,
+            ..
+        } = &target.kind
+        {
+            if let ExprKind::Var { name: alias, .. } = &inner.kind {
+                if !self.is_local(alias) && self.is_module_alias(alias) {
+                    let (en, v) =
+                        self.qualified_variant(&format!("{alias}.{enum_name}"), name, e.span)?;
+                    e.kind = ExprKind::Var {
+                        name: name.clone(),
+                        res: Res::Variant(en, v),
+                    };
+                }
+            }
+            return Ok(());
+        }
         let ExprKind::Var { name: qual, .. } = &target.kind else {
             return Ok(());
         };
@@ -674,7 +863,7 @@ impl Checker {
     /// Does `name` refer to the built-in (no local or global shadows it)?
     fn is_builtin_name(&mut self, name: &str) -> bool {
         let ci = self.ctxs.len() - 1;
-        self.lookup_local(ci, name).is_none() && !self.globals.contains_key(name)
+        self.lookup_local(ci, name).is_none() && !self.globals.contains_key(&self.global_name(name))
     }
 
     /// Does a value of type `t` hold a future anywhere: in an array, tuple,
@@ -865,7 +1054,7 @@ impl Checker {
     /// A variable, parameter or loop variable named like a variant would
     /// hide it, so that's an error.
     fn not_a_variant(&self, name: &str, what: &str, span: Span) -> CResult<()> {
-        match self.variant_names.get(name).and_then(|v| v.first()) {
+        match self.visible_variants(name).first() {
             Some(&(e, _)) => err(
                 format!(
                     "`{name}` is a variant of `{}`, so {what} can't use that name: pick another one",
@@ -974,6 +1163,7 @@ impl Checker {
         for stmt in &program.stmts {
             self.enter(stmt)?;
         }
+        self.check_import_clashes(program)?;
         // 1. Structs: register names first so fields can refer to any struct.
         let mut new_structs = Vec::new();
         self.module = None;
@@ -1000,7 +1190,8 @@ impl Checker {
                         def.span,
                     );
                 }
-                if let Some(&(e, _)) = self.variant_names.get(&def.name).and_then(|v| v.first()) {
+                let bare = def.name.rsplit('.').next().unwrap_or(&def.name);
+                if let Some(&(e, _)) = self.visible_variants(bare).first() {
                     return err(
                         format!(
                             "`{}` is already a variant of `{}`: pick another name for the struct",
@@ -1108,7 +1299,8 @@ impl Checker {
                 if !seen.insert(name.clone()) {
                     return err(format!("function `{name}` is declared twice"), def.span);
                 }
-                if let Some(&(e, _)) = self.variant_names.get(&name).and_then(|v| v.first()) {
+                let bare = name.rsplit('.').next().unwrap_or(&name);
+                if let Some(&(e, _)) = self.visible_variants(bare).first() {
                     return err(
                         format!(
                             "`{name}` is already a variant of `{}`: pick another name for the function",
@@ -1272,7 +1464,7 @@ impl Checker {
                     e.notes.push(format!(
                         "`{}` runs on the GPU because of `pod[gpu]` at line {}",
                         def.name.as_deref().unwrap_or("?"),
-                        span.line
+                        crate::modules::line_text(span)
                     ));
                     return Err(e);
                 }
@@ -1351,7 +1543,10 @@ impl Checker {
                     fns.insert(slot, Arc::new(gf));
                 }
                 Err(e) => {
-                    reasons.insert(name, format!("{} (line {})", e.message, e.span.line));
+                    reasons.insert(
+                        name,
+                        format!("{} (line {})", e.message, crate::modules::line_text(e.span)),
+                    );
                 }
             }
         }
@@ -1626,6 +1821,12 @@ impl Checker {
         if let Some(l) = self.lookup_local(ci, name) {
             return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
         }
+        // A module's own top-level `var` (stored as `module.name`).
+        if self.module.is_some() {
+            if let Some(l) = self.lookup_local(ci, &self.own_name(name)) {
+                return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
+            }
+        }
         if let Some(g) = self.globals.get(&self.global_name(name)) {
             let (slot, ty) = (g.slot, g.ty.clone());
             // A generic function: fresh type variables for each use.
@@ -1651,7 +1852,7 @@ impl Checker {
         if let Some((e, v)) = self.variant_by_name(name, span)? {
             return Ok((Res::Variant(e, v), Ty::Unit, None));
         }
-        if self.top_vars.contains(name) {
+        if self.top_vars.contains(&self.own_name(name)) {
             return err(
                 format!("`{name}` is a top-level `var`; functions can only see top-level `let` constants (pass it as an argument)"),
                 span,
@@ -1662,6 +1863,25 @@ impl Checker {
                 format!("`{name}` is a struct; create one with `{name} {{ field: value, ... }}`"),
                 span,
             );
+        }
+        if let Some(&(e, _)) = self.variant_names.get(name).and_then(|v| v.first()) {
+            // Another module's variant: it needs the module's name.
+            let en = &self.tt.enums[e as usize].name;
+            if let Some((module, _)) = en.rsplit_once('.') {
+                let hint = if self
+                    .module_pubs
+                    .get(module)
+                    .is_some_and(|p| p.iter().any(|n| en.ends_with(&format!(".{n}"))))
+                {
+                    format!(": write `{module}.{name}`")
+                } else {
+                    format!(", which is private to module `{module}`")
+                };
+                return err(
+                    format!("unknown name `{name}` here (it's a variant of `{en}`{hint})"),
+                    span,
+                );
+            }
         }
         err(format!("unknown name `{name}`"), span)
     }
@@ -2551,7 +2771,18 @@ impl Checker {
                 layout,
                 variant,
             } => {
-                let Some(&id) = self.struct_ids.get(&self.type_name(name, span)?) else {
+                // `geo.Rect { ... }` (a module's variant) and
+                // `geo.Shape.Rect { ... }` aren't structs.
+                let struct_id = match name.split_once('.') {
+                    Some((_, rest)) if rest.contains('.') => None,
+                    Some((alias, rest))
+                        if !self.is_local(alias) && self.module_variant(alias, rest).is_some() =>
+                    {
+                        None
+                    }
+                    _ => self.struct_ids.get(&self.type_name(name, span)?).copied(),
+                };
+                let Some(id) = struct_id else {
                     // An enum variant with named fields: `Rect { width: 4.0, ... }`.
                     let found = match name.rsplit_once('.') {
                         Some((q, v)) => Some(self.qualified_variant(q, v, span)?),
@@ -2634,9 +2865,15 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
             ExprKind::Pod { kind, callee, args } => {
+                // `pod[gpu] geo.f(x)`: find the module's function first.
+                self.resolve_qualified(callee)?;
                 if let ExprKind::Var { name, .. } = &callee.kind {
                     if !self.is_local(name) {
-                        if let Some(g) = self.globals.get(name.as_str()).filter(|g| g.is_fn) {
+                        if let Some(g) = self
+                            .globals
+                            .get(&self.global_name(name))
+                            .filter(|g| g.is_fn)
+                        {
                             self.pod_fns.push(g.slot);
                         }
                     }
@@ -2647,7 +2884,7 @@ impl Checker {
                     if let ExprKind::Var { name, .. } = &callee.kind {
                         if self.is_local(name) {
                             return err(
-                                format!("pod[gpu] runs a function declared with `fn`, but `{name}` here is a local variable{}", if self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) { format!(" (it hides the function `{name}`; rename one of them)") } else { String::new() }),
+                                format!("pod[gpu] runs a function declared with `fn`, but `{name}` here is a local variable{}", if self.globals.get(&self.global_name(name)).is_some_and(|g| g.is_fn) { format!(" (it hides the function `{name}`; rename one of them)") } else { String::new() }),
                                 callee.span,
                             );
                         }
@@ -2655,7 +2892,7 @@ impl Checker {
                     let slot = match &callee.kind {
                         ExprKind::Var { name, .. } => self
                             .globals
-                            .get(name.as_str())
+                            .get(&self.global_name(name))
                             .filter(|g| g.is_fn)
                             .map(|g| g.slot),
                         _ => None,
@@ -3041,7 +3278,7 @@ impl Checker {
         } else {
             types[0].clone()
         };
-        let target_line = arms[target_arm].span.line;
+        let target_line = crate::modules::real_line(arms[target_arm].span);
         for (arm, t) in arms.iter_mut().zip(types.iter()) {
             if self.fit(&mut arm.body, t, &target).is_err() {
                 return err(
@@ -3333,7 +3570,7 @@ impl Checker {
                 );
             }
             if arm.guard.is_none() && self.irrefutable(&arm.pattern) {
-                all_at = Some(arm.span.line);
+                all_at = Some(crate::modules::real_line(arm.span));
             }
         }
         let resolved = self.tt.resolve(t);
@@ -3382,7 +3619,7 @@ impl Checker {
                     );
                 }
                 for v in covered {
-                    done[v as usize].get_or_insert(arm.span.line);
+                    done[v as usize].get_or_insert(crate::modules::real_line(arm.span));
                 }
             }
         }

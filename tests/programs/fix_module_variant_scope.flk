@@ -1,0 +1,10 @@
+// QA on #20: variant names were global across modules, so two modules
+// each with a `Leaf` made `return Leaf` ambiguous inside the first.
+import "./modules/scope_va.flk"
+import "./modules/scope_vb.flk"
+import "./modules/scope_va.flk".{T}
+
+show(scope_va.name(scope_va.leaf()), scope_va.name(scope_va.Node(2)))
+show(scope_vb.leaf() == scope_vb.Leaf)
+// `.{T}` brings `T`'s variants in too.
+show(scope_va.name(Node(5)), scope_va.name(Leaf))

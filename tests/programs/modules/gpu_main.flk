@@ -1,0 +1,8 @@
+// For golden.rs `fix_gpu_pod_runs_module_fn`: `pod[gpu]` with a module's
+// function, called as `mod.f`, after `.{f}`, and inside the module.
+import "./scope_gpu.flk"
+import "./scope_gpu.flk".{sq}
+let xs: [f32] = [1, 2]
+show(await pod[gpu] scope_gpu.sq(xs) else [1, 4])
+show(await pod[gpu] sq(xs) else [1, 4])
+show(await scope_gpu.twice(xs))

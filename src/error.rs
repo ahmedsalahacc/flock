@@ -113,10 +113,15 @@ impl FlockError {
 
 impl fmt::Display for FlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {}:{}",
-            self.message, self.span.line, self.span.col
-        )
+        match crate::modules::locate(self.span) {
+            Some((file, _, real)) => {
+                write!(f, "{} at {file}:{}:{}", self.message, real.line, real.col)
+            }
+            None => write!(
+                f,
+                "{} at {}:{}",
+                self.message, self.span.line, self.span.col
+            ),
+        }
     }
 }

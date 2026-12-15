@@ -1,0 +1,4 @@
+// QA on #20: messages that print a line number themselves showed a
+// module's internal number (1048578): this one names the module's line.
+import "./modules/scope_unreachable.flk"
+show(scope_unreachable.f(0))
