@@ -1,0 +1,5 @@
+error[check]: unknown name `Node` here (it's a variant of `scope_va.T`: write `trees.Node`)
+ --> tests/programs/err_module_variant_hint_alias.flk:4:6
+  |
+4 | show(Node(1))
+  |      ^^^^
