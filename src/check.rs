@@ -496,6 +496,13 @@ impl Checker {
     /// a prelude name (`Option`, `Result`), or unknown. (Its stored name is
     /// then `module.name`, which isn't defined, so lookups fail.)
     fn global_name(&self, name: &str) -> String {
+        // A dotted name is one already resolved to its stored form (a
+        // program can't write one as a plain name: `a.b` is a field or
+        // module access). Prefixing it with this module's key could make
+        // another module's name look like one of ours.
+        if name.contains('.') {
+            return name.to_string();
+        }
         if let Some(m) = &self.module {
             let q = format!("{m}.{name}");
             if self.defined(&q) {
@@ -595,11 +602,16 @@ impl Checker {
 
     /// A type or struct name as written: `Point`, or `geo.Point` from an
     /// imported module. Returns the stored name.
+    ///
+    /// A written `a.B` is only ever a module's `B` through an import named
+    /// `a`: otherwise it names nothing here (the empty name), whatever
+    /// another module's stored names look like.
     fn type_name(&self, name: &str, span: Span) -> CResult<String> {
         if let Some((alias, rest)) = name.split_once('.') {
             if let Some(q) = self.module_member(alias, rest, span)? {
                 return Ok(q);
             }
+            return Ok(String::new());
         }
         Ok(self.global_name(name))
     }
@@ -753,7 +765,14 @@ impl Checker {
             return Ok(v);
         }
         let Some(&e) = self.enum_ids.get(&self.type_name(enum_name, span)?) else {
-            return err(format!("unknown enum `{enum_name}`"), span);
+            return err(
+                if enum_name.contains('.') {
+                    format!("unknown enum `{enum_name}`")
+                } else {
+                    format!("`{enum_name}` is neither an enum nor a module this file imports, so `{enum_name}.{name}` names nothing here")
+                },
+                span,
+            );
         };
         let info = &self.tt.enums[e as usize];
         match info.variants.iter().position(|v| v.name == name) {
