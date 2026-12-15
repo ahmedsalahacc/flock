@@ -1,0 +1,2 @@
+// For err_module_sees_main_private.flk: calls a name it doesn't define.
+pub fn go() -> int { return helper() }

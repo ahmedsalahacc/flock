@@ -1,0 +1,5 @@
+// QA on #20: a top-level `let` named like an imported module couldn't be
+// used (`player.hp` looked in the module). It's now reported at the `let`.
+import "./modules/scope_player.flk"
+let scope_player = scope_player.new()
+show(scope_player.hp)

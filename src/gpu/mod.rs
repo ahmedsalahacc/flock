@@ -251,7 +251,12 @@ impl GpuFn {
             self.steps.len()
         ));
         for (i, s) in self.steps.iter().enumerate() {
-            let lines: Vec<String> = s.lines().iter().map(|l| l.to_string()).collect();
+            // A module's lines are stored shifted (see `modules::MODULE_LINE`).
+            let lines: Vec<String> = s
+                .lines()
+                .iter()
+                .map(|l| (l % crate::modules::MODULE_LINE).to_string())
+                .collect();
             let at = if lines.len() == 1 {
                 format!("line {}", lines[0])
             } else {

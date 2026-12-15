@@ -98,11 +98,12 @@ pub fn dist(a: Point, b: Point) -> float { return sqrt(sq(a.x - b.x) + sq(a.y - 
 fn sq(x: float) -> float { return x * x }   // private: only geometry.flk can call it
 ```
 
-- **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` (or `geometry.Shape.Ring`). `.{a, b}` after the import lets you write `a` and `b` alone.
-- **The module's name** is the file name without `.flk` (`geometry`), or `std.<name>`'s `<name>` (`math`); `as` picks another one.
-- **No clashes:** each file has its own top-level names, so two files can both have a `sq` function, and so can your program.
+- **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` or `geometry.Shape.Ring(...)` (also `geometry.Rect { w: 1.0, h: 2.0 }` and `geometry.Shape.Rect { ... }` for a variant with named fields, and both forms in patterns). `.{a, b}` after the import lets you write `a` and `b` alone; `.{Shape}` also lets you write `Shape`'s variants alone.
+- **The module's name** is the file name without `.flk` (`geometry`), or `std.<name>`'s `<name>` (`math`); `as` picks another one. Two files with the same name (`std.math` and `lib/math.flk`) can both be imported, as long as `as` gives them different names here.
+- **Each file has its own top-level names**, so two files can both have a `sq` function, and so can your program. A module sees only its own names, what it imports, the built-ins and `Option`/`Result`: never the program's own top-level names, and never another module's private ones (including its enums' variants).
+- **No hidden clashes:** an import's name can't also be a top-level name of the same file (`import std.math` and `let math = ...`, or `.{dist}` and `fn dist`), and two imports can't have the same name: give one another name with `as`. Inside a function, a local variable may still hide a module's name.
 - **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.
-- **Top-level code in a module** (its `let`s) runs once, before the program's own code. A module's `main` is not called.
+- **Top-level code in a module** (its `let`s, `var`s and statements) runs once, before the program's own code. As in a program, its functions see its top-level `let`s but not its `var`s. A module's `main` is not called.
 - Errors inside a module point at the module's file and line.
 - Imports go at the top level of a file.
 - Isolated pods get the same modules, without reading the files again.

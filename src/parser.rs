@@ -1025,11 +1025,27 @@ impl Parser {
                         continue;
                     }
                     let (name, _) = self.expect_ident("a field name after `.`")?;
-                    // `Shape.Rect { width: 1.0, ... }`: a qualified variant.
-                    if let ExprKind::Var { name: qual, .. } = &e.kind {
+                    // `Shape.Rect { width: 1.0, ... }`: a qualified variant
+                    // (or a module's struct); `geo.Shape.Rect { ... }`: a
+                    // module's variant.
+                    let qual = match &e.kind {
+                        ExprKind::Var { name: q, .. } => Some(q.clone()),
+                        ExprKind::Field {
+                            target, name: q, ..
+                        } => match &target.kind {
+                            ExprKind::Var { name: m, .. } => Some(format!("{m}.{q}")),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(qual) = qual {
                         if !self.no_struct && self.is_struct_lit_ahead() {
                             let full = format!("{qual}.{name}");
-                            e = self.struct_lit(full, e.span)?;
+                            let start = match &e.kind {
+                                ExprKind::Field { target, .. } => target.span,
+                                _ => e.span,
+                            };
+                            e = self.struct_lit(full, start)?;
                             continue;
                         }
                     }
