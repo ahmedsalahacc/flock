@@ -1,0 +1,10 @@
+// QA on #21: `list.sum` and `list.product` of an empty `[float]` gave the
+// int 0, though its type said float.
+import std.list
+import std.list.{sum}
+let e: [float] = []
+let g: [f32] = []
+let n: [int] = []
+show(list.sum(e), type_of(list.sum(e)), list.product(e), sum(e))
+show(list.sum(g), list.product(g), list.sum(n), list.product(n))
+show(list.sum([1.5, 2.0]), list.product([2, 3]), list.sum(map(e, (x) => x * 2.0)))

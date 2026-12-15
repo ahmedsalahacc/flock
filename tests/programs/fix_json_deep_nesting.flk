@@ -1,0 +1,11 @@
+// QA on #21: deeply nested JSON stopped the program with a stack overflow.
+// Past 500 levels it's now an `Err`.
+import std.json
+import std.string
+show(json.parse(string.repeat("[", 6000)))
+show(json.parse(string.repeat("{{\"a\":", 600) + "1" + string.repeat("}}", 600)))
+let ok = string.repeat("[", 400) + string.repeat("]", 400)
+show(match json.parse(ok) {
+  Ok(_) => "ok",
+  Err(e) => e,
+})

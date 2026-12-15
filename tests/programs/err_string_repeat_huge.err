@@ -1,0 +1,5 @@
+error[runtime]: repeating a string 4611686018427387904 times would be too large (the limit is 268435456 elements or characters)
+ --> tests/programs/err_string_repeat_huge.flk:4:23
+  |
+4 | show(len(string.repeat("ab", 4611686018427387904)))
+  |                       ^

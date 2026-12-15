@@ -351,12 +351,14 @@ impl Parser {
                 def.bounds = bounds;
                 StmtKind::Fn(Arc::new(def))
             }
-            TokenKind::Ident(word) if word == "extern" && top_level => {
-                // `extern fn name(params) -> ret`: implemented in Rust.
+            // `extern fn name(params) -> ret`: implemented in Rust. (Only
+            // with `fn` after it: otherwise `extern` is an ordinary name.)
+            TokenKind::Ident(word)
+                if word == "extern"
+                    && top_level
+                    && matches!(self.peek_at(1), TokenKind::Kw(Keyword::Fn)) =>
+            {
                 self.advance();
-                if !self.at_kw(Keyword::Fn) {
-                    return Err(self.error_here("`fn` after `extern`"));
-                }
                 self.advance();
                 let (name, _) = self.expect_ident("a function name")?;
                 let (type_params, bounds) = self.bounded_type_params()?;

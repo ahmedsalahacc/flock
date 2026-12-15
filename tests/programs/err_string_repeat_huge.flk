@@ -1,0 +1,4 @@
+// QA on #21: a huge count panicked ("capacity overflow"). It's a Flock
+// error now.
+import std.string
+show(len(string.repeat("ab", 4611686018427387904)))

@@ -1,0 +1,8 @@
+// Generic maps with types that can be keys still work.
+import std.map
+fn single[K](k: K) -> {K: int} { return {k: 1} }
+struct Index[K] { m: {K: int} }
+show(single("a"), single((1, true)), single(3))
+show(map.from_entries([("a", 1), ("b", 2)]))
+let i: Index[str] = Index { m: {"x": 1} }
+show(i.m)
