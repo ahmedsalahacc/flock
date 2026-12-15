@@ -1780,14 +1780,21 @@ impl Checker {
             // Another module's variant: it needs the module's name.
             let en = &self.tt.enums[e as usize].name;
             if let Some((module, _)) = en.rsplit_once('.') {
-                let hint = if self
+                let public = self
                     .module_pubs
                     .get(module)
-                    .is_some_and(|p| p.iter().any(|n| en.ends_with(&format!(".{n}"))))
-                {
-                    format!(": write `{module}.{name}`")
-                } else {
-                    format!(", which is private to module `{module}`")
+                    .is_some_and(|p| p.iter().any(|n| en.ends_with(&format!(".{n}"))));
+                // The name this file imports the module by, if it does.
+                let alias = self.imports.get(&self.module).and_then(|i| {
+                    i.iter().find_map(|(a, imp)| match imp {
+                        Imported::Module(k) if k == module => Some(a.clone()),
+                        _ => None,
+                    })
+                });
+                let hint = match (public, alias) {
+                    (true, Some(a)) => format!(": write `{a}.{name}`"),
+                    (true, None) => format!(": import module `{module}` to use it"),
+                    (false, _) => format!(", which is private to module `{module}`"),
                 };
                 return err(
                     format!("unknown name `{name}` here (it's a variant of `{en}`{hint})"),
