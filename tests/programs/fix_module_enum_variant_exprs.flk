@@ -1,0 +1,13 @@
+// QA on #20: `mod.Enum.Variant(...)` only worked in patterns, and a
+// variant with named fields couldn't be built from outside its module.
+import "modules/scope_shapes"
+
+show(scope_shapes.area(scope_shapes.Shape.Dot(4)))
+show(scope_shapes.area(scope_shapes.Rect { w: 2, h: 3 }))
+show(scope_shapes.area(scope_shapes.Shape.Rect { w: 4, h: 5 }))
+show(scope_shapes.area(scope_shapes.Shape.Empty), scope_shapes.area(scope_shapes.Empty))
+let s = scope_shapes.Shape.Rect { w: 1, h: 1 }
+show(match s {
+  scope_shapes.Shape.Rect { w, .. } => w,
+  _ => 0,
+})

@@ -1,0 +1,3 @@
+// Another enum with a `Leaf` variant.
+pub enum U { Leaf, Other }
+pub fn leaf() -> U { return Leaf }

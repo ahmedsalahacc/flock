@@ -1,0 +1,9 @@
+// Variants with unnamed and named fields, built from outside.
+pub enum Shape { Dot(int), Rect { w: int, h: int }, Empty }
+pub fn area(s: Shape) -> int {
+  return match s {
+    Dot(_) => 0,
+    Rect { w, h } => w * h,
+    Empty => 0,
+  }
+}

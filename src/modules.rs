@@ -103,6 +103,21 @@ pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
     Some((name, text, real))
 }
 
+/// The real line number of `span` in its own file (a module's lines are
+/// numbered from `i * MODULE_LINE` inside the combined program).
+pub fn real_line(span: Span) -> usize {
+    span.line % MODULE_LINE
+}
+
+/// A line for a message that can point into another file: `12`, or
+/// `12 of std/math.flk` for a line in a module.
+pub fn line_text(span: Span) -> String {
+    match locate(span) {
+        Some((file, _, real)) => format!("{} of {file}", real.line),
+        None => real_line(span).to_string(),
+    }
+}
+
 /// What a program needs from outside: its project root and its modules'
 /// files, so an isolated pod (another process) builds the same combined
 /// program without reading any files.
@@ -126,8 +141,9 @@ pub fn load(source: &str) -> Result<(Program, String), FlockError> {
             (source.to_string(), Files::Disk(project_root(&base)))
         }
     };
+    // `SOURCES` isn't cleared: in the REPL, code from a module imported by
+    // an earlier entry still runs, and its errors still need the file.
     let mut main = crate::parser::parse(crate::lexer::lex(&main_text)?)?;
-    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let mut loader = Loader {
         files,
         modules: Vec::new(),

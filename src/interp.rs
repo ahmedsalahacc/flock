@@ -231,9 +231,9 @@ impl Runtime {
                 cell.kind.name(),
                 cell.id,
                 cell.what,
-                cell.span.line,
+                crate::modules::line_text(cell.span),
                 e.message,
-                e.span.line,
+                crate::modules::line_text(e.span),
                 e.span.col
             );
         }
@@ -330,8 +330,8 @@ fn wait_argument(
             cell.kind.name(),
             cell.id,
             cell.what,
-            cell.span.line,
-            span.line
+            crate::modules::line_text(cell.span),
+            crate::modules::line_text(span)
         ));
         e
     })
@@ -1217,7 +1217,7 @@ impl Interpreter {
             format!(
                 "pod[{}] #{id} started by thread {parent}: `{what}` (line {})",
                 kind.name(),
-                span.line
+                crate::modules::line_text(span)
             )
         });
         // Free the threads of pods that have already finished.
@@ -1413,7 +1413,7 @@ impl Interpreter {
             format!(
                 "thread {me} awaited pod #{} (line {}): waited {:.1} ms",
                 cell.id,
-                span.line,
+                crate::modules::line_text(span),
                 start.elapsed().as_secs_f64() * 1000.0
             )
         });
@@ -1423,8 +1423,8 @@ impl Interpreter {
                 cell.kind.name(),
                 cell.id,
                 cell.what,
-                cell.span.line,
-                span.line
+                crate::modules::line_text(cell.span),
+                crate::modules::line_text(span)
             ));
             Ctrl::Err(Box::new(e))
         })

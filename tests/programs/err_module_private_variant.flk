@@ -1,0 +1,4 @@
+// QA on #20: a private enum's variants were usable from the main program.
+import "modules/scope_hidden"
+show(scope_hidden.count())
+show(Foo(3))

@@ -1,0 +1,5 @@
+error[check]: `scope_player` is already the name of an imported module (`modules.scope_player`): pick another name, or import the module `as` something else
+ --> tests/programs/err_module_name_clash_let.flk:4:1
+  |
+4 | let scope_player = scope_player.new()
+  | ^^^
