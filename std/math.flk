@@ -1,0 +1,9 @@
+// std.math: numbers. (Step B adds the rest of the library.)
+
+pub let pi = 3.141592653589793
+pub let e = 2.718281828459045
+
+// `x`, moved into the range `lo` to `hi`.
+pub fn clamp(x: float, lo: float, hi: float) -> float {
+  return max(lo, min(x, hi))
+}

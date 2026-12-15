@@ -1,0 +1,4 @@
+// QA on #20: an imported `.{dist}` silently replaced the program's own `dist`.
+import "./modules/scope_dist.flk".{dist}
+fn dist() -> int { return 2 }
+show(dist())

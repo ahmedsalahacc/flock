@@ -1,0 +1,8 @@
+// A private enum: its variants are for this module only.
+enum Hidden { Foo(int), Bar }
+pub fn count() -> int {
+  return match Foo(3) {
+    Foo(n) => n,
+    Bar => 0,
+  }
+}

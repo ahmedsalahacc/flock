@@ -1,0 +1,2 @@
+import "./cycle_a.flk"
+pub fn b() -> int { return 2 }

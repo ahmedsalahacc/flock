@@ -1,0 +1,4 @@
+// The hint for another module's variant uses the name this file imports
+// it by.
+import "./modules/scope_va.flk" as trees
+show(Node(1))

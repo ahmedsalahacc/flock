@@ -396,7 +396,12 @@ impl Defs {
                 self.fns.insert(def.global, def.clone());
                 self.visit_block(&def.body);
             }
-            StmtKind::Struct(_) | StmtKind::Enum(_) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Struct(_)
+            | StmtKind::Enum(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Import(_)
+            | StmtKind::Module { .. } => {}
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.visit_expr(e);
@@ -509,6 +514,29 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// `import std.math`, `import "./player.flk" as p`, `import std.math.{pi}`.
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub path: ImportPath,
+    /// The name the module is used by: `as p`, or its last part / file
+    /// name (`math`, `player`).
+    pub alias: String,
+    /// `.{a, b}`: names used without the module's name.
+    pub names: Vec<(String, Span)>,
+    pub span: Span,
+    /// The module's prefix in the combined program (`math`), set when the
+    /// modules are loaded.
+    pub key: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportPath {
+    /// `std.math`: a module of the standard library.
+    Std(String),
+    /// `"./player.flk"`: a file, relative to the importing file.
+    File(String),
+}
+
 /// The left side of `let (a, (b, _)) = ...`.
 #[derive(Debug, Clone)]
 pub enum LetPattern {
@@ -526,6 +554,13 @@ pub enum LetPattern {
 
 #[derive(Debug, Clone)]
 pub enum StmtKind {
+    Import(Import),
+    /// Put in by the module loader: the statements after this belong to
+    /// module `key` (`None`: the main program), which exports `pubs`.
+    Module {
+        key: Option<String>,
+        pubs: Vec<String>,
+    },
     /// `let x = ...` (mutable = false) or `var x = ...` (mutable = true).
     /// `target` is where the value is stored (set by the checker);
     /// `Unresolved` for `let _ = ...`, which discards the value.
@@ -578,4 +613,6 @@ pub struct Stmt {
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub stmts: Vec<Stmt>,
+    /// The top-level names marked `pub` (what a module exports).
+    pub pubs: Vec<String>,
 }

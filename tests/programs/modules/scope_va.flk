@@ -1,0 +1,9 @@
+// For the variant-scope tests: an enum with a `Leaf` variant.
+pub enum T { Leaf, Node(int) }
+pub fn leaf() -> T { return Leaf }
+pub fn name(t: T) -> str {
+  return match t {
+    Leaf => "leaf",
+    Node(n) => "node {n}",
+  }
+}

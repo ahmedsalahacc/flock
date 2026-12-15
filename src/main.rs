@@ -88,7 +88,7 @@ fn cli() -> ExitCode {
         Some("__worker") => flock::run_worker(),
         // Internal: one run of `flock bench`.
         Some("__bench") => match (args.get(1), args.get(2)) {
-            (Some(mode), Some(path)) => match std::fs::read_to_string(path) {
+            (Some(mode), Some(path)) => match flock::modules::read_program_file(path) {
                 Ok(source) => flock::bench::run_one(mode, &source),
                 Err(e) => {
                     eprintln!("error: could not read `{path}`: {e}");
@@ -113,7 +113,7 @@ fn cli() -> ExitCode {
 }
 
 fn bench(path: &str) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
+    let source = match flock::modules::read_program_file(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: could not read `{path}`: {e}");
@@ -171,7 +171,7 @@ fn bench(path: &str) -> ExitCode {
 }
 
 fn run_file(path: &str, trace: bool) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
+    let source = match flock::modules::read_program_file(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: could not read `{path}`: {e}");
@@ -190,7 +190,7 @@ fn run_file(path: &str, trace: bool) -> ExitCode {
 }
 
 fn check_file(path: &str) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
+    let source = match flock::modules::read_program_file(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: could not read `{path}`: {e}");
@@ -244,7 +244,7 @@ fn gpus() -> ExitCode {
 }
 
 fn gpu_plan(path: &str, wgsl: bool) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
+    let source = match flock::modules::read_program_file(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: could not read `{path}`: {e}");
