@@ -1,0 +1,6 @@
+error[runtime]: division by zero
+ --> tests/programs/modules/scope_podfail.flk:2:35
+  |
+2 | fn bad(n: int) -> int { return 10 % n }
+  |                                   ^
+  = note: this happened inside `pod[thread]` #1 (`modules.scope_podfail.bad`), started at line 3 of tests/programs/modules/scope_podfail.flk and awaited at line 5

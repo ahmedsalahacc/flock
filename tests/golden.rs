@@ -101,6 +101,42 @@ fn check_command() {
     );
 }
 
+// QA on #20: `pod[gpu]` couldn't run a function defined in a module ("pod[gpu]
+// runs a named function"), as `mod.f`, after `.{f}`, or inside the module.
+// Checked, not run, so it doesn't need a GPU: the GPU code is built while
+// checking.
+#[test]
+fn fix_gpu_pod_runs_module_fn() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["check", "tests/programs/modules/gpu_main.flk"])
+        .current_dir(root)
+        .output()
+        .expect("run flock");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// QA on #20: in the REPL, an error inside a module imported by an earlier
+// entry showed the module's internal line number (1048578).
+#[test]
+fn fix_repl_module_error_line() {
+    let input = "import \"tests/programs/modules/scope_boom\"\nscope_boom.boom([1])\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    let all = format!("{out}{err}");
+    assert!(
+        all.contains("scope_boom.flk:2:"),
+        "expected the module's own line, got:\n{all}"
+    );
+    assert!(
+        !all.contains("104857"),
+        "internal line number leaked:\n{all}"
+    );
+}
+
 #[test]
 fn unawaited_pod_failure_is_a_warning() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

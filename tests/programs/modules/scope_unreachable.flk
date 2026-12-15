@@ -1,0 +1,7 @@
+// A `match` with an arm after one that matches everything.
+pub fn f(n: int) -> int {
+  return match n {
+    _ => 1,
+    0 => 2,
+  }
+}
