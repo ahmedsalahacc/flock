@@ -1,0 +1,3 @@
+Err("arrays and objects are nested more than 500 deep at character 500")
+Err("arrays and objects are nested more than 500 deep at character 2500")
+ok
