@@ -1,5 +1,0 @@
-// For err_module_dotted_key_leak_type.flk: a private struct, in a file
-// named like `std.math`.
-pub struct Box { x: int }
-struct Secret { x: int }
-pub fn make() -> Box { return Box { x: 1 } }

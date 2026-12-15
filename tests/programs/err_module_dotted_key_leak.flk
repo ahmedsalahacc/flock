@@ -1,8 +1,8 @@
-// QA on #20: with a module keyed `lib.math`, the module keyed `lib` could
-// build `lib.math`'s private struct by writing `math.Secret`, without
-// importing it. A dotted name only ever means `module.name` through an
-// import.
+// QA on #20 (and the dotted keys of #23): the module keyed
+// `modules.leak.lib` could build the private struct of the module keyed
+// `modules.leak.lib.math` by writing `math.Secret`, without importing it.
+// A dotted name only ever means `module.name` through an import.
 import std.math
-import "./modules/leak/lib/math.flk" as m2
-import "./modules/leak/lib.flk"
+import "modules/leak/lib/math" as m2
+import "modules/leak/lib"
 show(lib.peek())

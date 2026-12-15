@@ -1,5 +1,5 @@
 error[check]: unknown type `math.Secret`
- --> tests/programs/modules/leak2/lib.flk:3:16
+ --> tests/programs/modules/leak2/lib/peek.flk:3:16
   |
 3 | pub fn size(s: math.Secret) -> int { return s.x }
   |                ^^^^

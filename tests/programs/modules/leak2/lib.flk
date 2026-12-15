@@ -1,3 +1,0 @@
-// For err_module_dotted_key_leak_type.flk: imports nothing, yet writes
-// the type `math.Secret`.
-pub fn size(s: math.Secret) -> int { return s.x }

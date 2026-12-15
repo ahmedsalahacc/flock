@@ -1,4 +1,0 @@
-// For err_module_dotted_key_leak.flk: a private struct, in a file named
-// like `std.math` (so its module's key gets its folder's name: `lib.math`).
-struct Secret { x: int }
-pub let tau = 6.25
