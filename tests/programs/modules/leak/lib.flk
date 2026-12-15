@@ -1,0 +1,6 @@
+// For err_module_dotted_key_leak.flk: imports nothing, yet names
+// `math.Secret`.
+pub fn peek() -> int {
+  let s = math.Secret { x: 41 }
+  return s.x + 1
+}
