@@ -1,0 +1,5 @@
+error[check]: `math` is neither an enum nor a module this file imports, so `math.Secret` names nothing here
+ --> tests/programs/modules/leak/lib/peek.flk:4:11
+  |
+4 |   let s = math.Secret { x: 41 }
+  |           ^^^^

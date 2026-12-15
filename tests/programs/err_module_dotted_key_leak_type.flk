@@ -1,0 +1,6 @@
+// The same leak through a written type: `math.Secret` in the module
+// keyed `modules.leak2.lib`.
+import std.math
+import "modules/leak2/lib/math" as m2
+import "modules/leak2/lib"
+show(m2.make().x)
