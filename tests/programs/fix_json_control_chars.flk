@@ -1,0 +1,9 @@
+// QA on #21: `json.stringify` wrote control characters raw, which JSON
+// doesn't allow. They're now `\b`, `\f` or `\u00XX`.
+import std.json
+import std.string
+match json.parse("\"a\\u0001\\bz\\f\\u001f\"") {
+  Ok(v) => show(json.stringify(v)),
+  Err(e) => show(e),
+}
+show(json.stringify(json.Str("tab\there" + string.from_char_code(127) + string.from_char_code(0))))

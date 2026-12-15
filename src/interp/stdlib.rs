@@ -194,10 +194,31 @@ fn pair(a: Value, b: Value) -> Value {
 }
 
 /// Orders two values of a `T: ord` type (ints, floats, f32s or strings).
+/// Ints compare as ints: as floats, ones above 2^53 that differ can look equal.
 fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => (**x).cmp(&**y),
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::F32(x), Value::F32(y)) => x.total_cmp(y),
         _ => float(a).total_cmp(&float(b)),
+    }
+}
+
+/// The most elements or characters `repeat` builds, so a huge count is a
+/// Flock error instead of running out of memory.
+const MAX_REPEAT: usize = 1 << 28;
+
+/// Checks a `repeat` count: `n` copies of something `unit` long.
+fn repeat_count(n: i64, unit: usize, what: &str, span: Span) -> R<usize> {
+    if n < 0 {
+        return Err(rt(format!("can't repeat {what} {n} times"), span));
+    }
+    match (n as usize).checked_mul(unit.max(1)) {
+        Some(total) if total <= MAX_REPEAT => Ok(n as usize),
+        _ => Err(rt(
+            format!("repeating {what} {n} times would be too large (the limit is {MAX_REPEAT} elements or characters)"),
+            span,
+        )),
     }
 }
 
@@ -235,16 +256,23 @@ impl Interpreter {
             "string.upper" => Value::str(&text(&a[0]).to_uppercase()),
             "string.lower" => Value::str(&text(&a[0]).to_lowercase()),
             "string.repeat" => {
-                let n = int(&a[1]);
-                if n < 0 {
-                    return Err(rt(format!("can't repeat a string {n} times"), span));
-                }
-                Value::str(&text(&a[0]).repeat(n as usize))
+                let s = text(&a[0]);
+                let n = repeat_count(int(&a[1]), s.len(), "a string", span)?;
+                Value::str(&s.repeat(n))
             }
             "string.slice" => {
-                let chars: Vec<char> = text(&a[0]).chars().collect();
-                let (x, y) = bounds(int(&a[1]), int(&a[2]), chars.len());
-                Value::str(&chars[x..y].iter().collect::<String>())
+                // Touches only the characters up to the end of the slice
+                // (and only the slice itself for ASCII text).
+                let s = text(&a[0]);
+                let ascii = matches!(&a[0], Value::Str(f) if f.is_ascii());
+                let (from, to) = (int(&a[1]).max(0) as usize, int(&a[2]).max(0) as usize);
+                if ascii {
+                    let (x, y) = bounds(from as i64, to as i64, s.len());
+                    Value::str(&s[x..y])
+                } else {
+                    let to = to.max(from);
+                    Value::str(&s.chars().take(to).skip(from).collect::<String>())
+                }
             }
             "string.find" => {
                 let (s, part) = (text(&a[0]), text(&a[1]));
@@ -383,6 +411,15 @@ impl Interpreter {
                 let xs = items(&a[0], span)?;
                 let sum = name == "list.sum";
                 let start = if sum { 0 } else { 1 };
+                // An empty array: the checker's hidden last argument names
+                // the result type (see `Checker::add_zero_type`).
+                if xs.is_empty() {
+                    return Ok(match a.get(1) {
+                        Some(Value::Str(t)) if &**t == "float" => Value::Float(start as f64),
+                        Some(Value::Str(t)) if &**t == "f32" => Value::F32(start as f32),
+                        _ => Value::Int(start),
+                    });
+                }
                 match xs.first() {
                     None | Some(Value::Int(_)) => {
                         let mut acc: i64 = start;
@@ -460,11 +497,8 @@ impl Interpreter {
                 Value::array(v)
             }
             "list.repeat" => {
-                let n = int(&a[1]);
-                if n < 0 {
-                    return Err(rt(format!("can't repeat a value {n} times"), span));
-                }
-                Value::array(vec![a[0].clone(); n as usize])
+                let n = repeat_count(int(&a[1]), 1, "a value", span)?;
+                Value::array(vec![a[0].clone(); n])
             }
 
             // ---------- std.map ----------

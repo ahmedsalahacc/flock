@@ -1,0 +1,5 @@
+// QA on #21: a map built through a generic function could have float keys
+// (`key_type` accepted any type parameter), and different keys then
+// overwrote each other: this gave `{2.5: "b"}` with length 1.
+import std.map
+show(len(map.from_entries([(1.5, "a"), (2.5, "b")])))
