@@ -1,0 +1,15 @@
+// limit: 20s
+// QA on #21: `string.slice` copied the whole string into characters on
+// every call. It now stops at the end of the slice (and cuts bytes for
+// ASCII text).
+import std.string
+let s = string.repeat("abcdefghij", 200_000)
+var total = 0
+for i in 0..20_000 {
+  total = total + len(string.slice(s, i, i + 3))
+}
+let t = "é" + s
+for i in 0..20_000 {
+  total = total + len(string.slice(t, i, i + 3))
+}
+show(total)

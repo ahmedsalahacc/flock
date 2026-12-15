@@ -38,7 +38,7 @@ Positions count characters (not bytes), from 0, as indexing does.
 | `find(s, part)` | `Option[int]`: where `part` first appears |
 | `slice(s, start, end)` | the characters from `start` up to (not including) `end`; positions past either end are clamped |
 | `upper(s)`, `lower(s)` | |
-| `repeat(s, n)` | `s` `n` times |
+| `repeat(s, n)` | `s` `n` times (up to 268,435,456 characters in all) |
 | `chars(s)` | `[str]`: each character |
 | `lines(s)` | `[str]`: the lines, without `\n` or `\r\n` |
 | `parse_int(s)`, `parse_float(s)` | `Result[int, str]`, `Result[float, str]`: `Err` with a message if `s` isn't a number (spaces around it are fine) |
@@ -62,12 +62,12 @@ Every function returns a new array; the original is unchanged.
 | `find(xs, f)`, `index_of(xs, f)` | `Option`: the first element where `f(x)` is true, or its position |
 | `count(xs, f)` | how many elements `f(x)` is true for |
 | `first(xs)`, `last(xs)` | `Option` |
-| `sum(xs)`, `product(xs)` | of an array of numbers (`0` / `1` when empty) |
+| `sum(xs)`, `product(xs)` | of an array of numbers (`0` / `1` when empty, or `0.0` / `1.0` for floats) |
 | `unique(xs)` | the first of each value, in order |
 | `flatten(xss)` | `[[A]]` → `[A]` |
 | `chunks(xs, n)` | `[[A]]`: pieces of `n` elements (the last can be shorter) |
 | `set_at(xs, i, x)` | a copy with element `i` replaced |
-| `repeat(x, n)` | `[x, x, ...]`, `n` times |
+| `repeat(x, n)` | `[x, x, ...]`, `n` times (up to 268,435,456 elements) |
 | `is_empty(xs)` | `bool` |
 
 Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place).
@@ -154,8 +154,8 @@ enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj({str: Json}
 
 | Function | Result |
 |---|---|
-| `parse(text)` | `Result[Json, str]`: the error says what's wrong and where |
-| `stringify(j)` | compact JSON text (object keys in sorted order) |
+| `parse(text)` | `Result[Json, str]`: the error says what's wrong and where. Takes time in proportion to the text's length. Arrays and objects nested more than 500 deep are an `Err`, as are half of a `\uD83D\uDE00` surrogate pair on its own |
+| `stringify(j)` | compact JSON text (object keys in sorted order). Control characters are escaped; infinity and NaN, which JSON can't hold, are written as `null` |
 | `field(j, key)` | `Option[Json]`: an object's value for `key` |
 
 Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)`.
@@ -175,4 +175,4 @@ Calling them with something else is a check error (`list.sum(["a"])`: "expected 
 
 ## How the library is built
 
-The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec` and most of `random`, is plain Flock.
+The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec` and most of `random`, is plain Flock. Only the standard library may use `extern fn`.

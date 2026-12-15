@@ -1,0 +1,5 @@
+error[check]: a float can't be a map key or set value: use an int, str, bool, or a tuple of those
+ --> tests/programs/err_map_key_generic_float.flk:5:13
+  |
+5 | show(len(map.from_entries([(1.5, "a"), (2.5, "b")])))
+  |             ^
