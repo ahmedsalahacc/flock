@@ -1,0 +1,3 @@
+// Past the limit, counted in characters.
+import std.string
+show(len(string.repeat("é", 268_435_457)))
