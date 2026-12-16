@@ -1,0 +1,6 @@
+// QA re-review of #21: `string.repeat("", huge)` became an error though
+// the result is empty. (That the limit counts characters, not bytes, is
+// the unit test `string_repeat_limit_counts_characters`.)
+import std.string
+show(len(string.repeat("", 4611686018427387904)), string.repeat("", 3) == "")
+show(string.repeat("é", 3))

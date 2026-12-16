@@ -54,6 +54,8 @@ pub const BUILTINS: &[&str] = &[
     "union",
     "intersect",
     "difference",
+    "assert",
+    "assert_eq",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -198,10 +200,20 @@ pub struct Checker {
     type_scope: Vec<(String, u32)>,
     /// Type parameters of each generic function, by global slot.
     fn_type_params: HashMap<u32, Vec<(String, u32)>>,
+    /// A generic function's bounds (`T: num`), as allowed kinds, by
+    /// position.
+    fn_type_bounds: HashMap<u32, Vec<u16>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
+    /// Entries of `type_of_types` added by the checker (see
+    /// `add_zero_type`), not written as `type_of`.
+    type_of_hidden: HashSet<usize>,
+    /// Type parameters used as a map key or set value (`{K: int}`), and
+    /// every instantiation of a type parameter (see `note_params`).
+    key_params: HashSet<u32>,
+    param_uses: Vec<(u32, Ty, Span)>,
     /// Where each `type_of` call is, for its error.
     type_of_spans: Vec<Span>,
     /// Map key types not known yet when they were met.
@@ -264,9 +276,13 @@ impl Checker {
             variant_names: HashMap::new(),
             type_scope: Vec::new(),
             fn_type_params: HashMap::new(),
+            fn_type_bounds: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
+            type_of_hidden: HashSet::new(),
+            key_params: HashSet::new(),
+            param_uses: Vec::new(),
             type_of_spans: Vec::new(),
             key_checks: Vec::new(),
             module: None,
@@ -777,9 +793,10 @@ impl Checker {
 
     /// The type a variant builds and the types of its fields, with fresh
     /// type variables for the enum's type parameters.
-    fn variant_types(&mut self, e: u32, v: u32) -> (Ty, Vec<Ty>) {
+    fn variant_types(&mut self, e: u32, v: u32, span: Span) -> (Ty, Vec<Ty>) {
         let info = self.tt.enums[e as usize].clone();
         let map = self.tt.instantiate(&info.params);
+        self.note_params(&map, span);
         let fields = info.variants[v as usize]
             .fields
             .iter()
@@ -967,6 +984,93 @@ impl Checker {
     /// `type_of`'s name is fixed when the program is checked, so it can't
     /// name a type parameter. Checked when `type_of` is reached and again at
     /// the end, for types worked out later in the function.
+    /// `list.sum(xs)` and `list.product(xs)` of an empty `[float]` must give
+    /// `0.0`, not `0`, but nothing at run time says what an empty array
+    /// holds. So the call gets a hidden last argument: the name of its
+    /// result type, filled in after checking like `type_of`'s.
+    fn add_zero_type(&mut self, callee: &Expr, args: &mut Vec<Expr>, t: &Ty, span: Span) {
+        let ExprKind::Var {
+            name,
+            res: Res::Global(_),
+        } = &callee.kind
+        else {
+            return;
+        };
+        if !matches!(self.global_name(name).as_str(), "list.sum" | "list.product") {
+            return;
+        }
+        self.type_of_types.push(t.clone());
+        self.type_of_spans.push(span);
+        self.type_of_hidden.insert(self.type_of_types.len() - 1);
+        args.push(Expr {
+            kind: ExprKind::TypeOf {
+                arg: Box::new(Expr {
+                    kind: ExprKind::Int(0),
+                    span,
+                }),
+                id: self.type_of_types.len() as u32 - 1,
+            },
+            span,
+        });
+    }
+
+    /// `list.sum` used as a value (`map(xss, list.sum)`, `let g = list.sum`)
+    /// becomes `(#xs) => list.sum(#xs)`, so its call gets the hidden type
+    /// argument of `add_zero_type` like any direct call.
+    fn wrap_zero_typed_value(&mut self, e: &mut Expr) {
+        let ExprKind::Var { name, res } = &e.kind else {
+            return;
+        };
+        if matches!(res, Res::Variant(..)) || self.is_local(name) {
+            return;
+        }
+        let stored = self.global_name(name);
+        if !matches!(stored.as_str(), "list.sum" | "list.product")
+            || !self.globals.contains_key(&stored)
+        {
+            return;
+        }
+        let span = e.span;
+        let var = |name: &str| Expr {
+            kind: ExprKind::Var {
+                name: name.to_string(),
+                res: Res::Unresolved,
+            },
+            span,
+        };
+        let call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(var(&stored)),
+                args: vec![var("#xs")],
+            },
+            span,
+        };
+        e.kind = ExprKind::Lambda(std::sync::Arc::new(FnDef {
+            name: None,
+            type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
+            params: vec![Param {
+                name: "#xs".into(),
+                ty: None,
+                span,
+            }],
+            ret: None,
+            body: Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Expr(call),
+                    span,
+                }],
+                span,
+            },
+            span,
+            frame_size: 0,
+            captures: Vec::new(),
+            global: 0,
+            lambda_id: 0,
+        }));
+    }
+
     fn type_of_check(&self, t: &Ty, span: Span) -> CResult<()> {
         match self.first_param(t) {
             Some(p) => err(
@@ -988,6 +1092,8 @@ impl Checker {
         fn ok(c: &Checker, t: &Ty) -> Option<bool> {
             match c.tt.resolve(t) {
                 Ty::Int | Ty::Str | Ty::Bool => Some(true),
+                // A type parameter: checked where real types are used.
+                Ty::Param(_) => Some(true),
                 Ty::Tuple(ts) => {
                     let mut all = true;
                     for t in &ts {
@@ -999,6 +1105,9 @@ impl Checker {
                 _ => Some(false),
             }
         }
+        // `{K: int}` with a type parameter `K`: each use of the generic
+        // function, struct or enum must give `K` a type that can be a key.
+        self.mark_key_params(t);
         match ok(self, t) {
             Some(true) => Ok(()),
             Some(false) => err(
@@ -1012,6 +1121,26 @@ impl Checker {
                 self.key_checks.push((t.clone(), span));
                 Ok(())
             }
+        }
+    }
+
+    /// Records the type parameters used as (part of) a map key in `t`.
+    fn mark_key_params(&mut self, t: &Ty) {
+        match self.tt.resolve(t) {
+            Ty::Param(p) => {
+                self.key_params.insert(p);
+            }
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.mark_key_params(t)),
+            _ => {}
+        }
+    }
+
+    /// One use of a generic function, struct or enum: what its type
+    /// parameters stand for here. Checked at the end against `key_params`,
+    /// once every key use is known.
+    fn note_params(&mut self, map: &[(u32, Ty)], span: Span) {
+        for (p, t) in map {
+            self.param_uses.push((*p, t.clone(), span));
         }
     }
 
@@ -1356,6 +1485,22 @@ impl Checker {
                 self.type_scope.clear();
                 if !tparams.is_empty() {
                     self.fn_type_params.insert(self.global_count, tparams);
+                    let kinds = def
+                        .bounds
+                        .iter()
+                        .map(|b| match b.as_deref() {
+                            Some("num") => K_NUM,
+                            Some("ord") => K_ORD,
+                            _ => K_ANY,
+                        })
+                        .collect();
+                    self.fn_type_bounds.insert(self.global_count, kinds);
+                }
+                if def.intrinsic && !crate::interp::stdlib::exists(&name) {
+                    return err(
+                        format!("`extern fn {name}`: there is no built-in implementation with that name"),
+                        def.span,
+                    );
                 }
                 if name == "main" {
                     if !def.params.is_empty() {
@@ -1406,8 +1551,22 @@ impl Checker {
             };
             return err(msg, d.span);
         }
-        for (t, span) in self.type_of_types.iter().zip(self.type_of_spans.iter()) {
-            self.type_of_check(t, *span)?;
+        for (i, (t, span)) in self
+            .type_of_types
+            .iter()
+            .zip(self.type_of_spans.iter())
+            .enumerate()
+        {
+            if !self.type_of_hidden.contains(&i) {
+                self.type_of_check(t, *span)?;
+            }
+        }
+        // A type parameter used as a map key: each use must give it a type
+        // that can be one (`single(1.5)` with `{K: int}` inside `single`).
+        for (p, t, span) in std::mem::take(&mut self.param_uses) {
+            if self.key_params.contains(&p) && !matches!(self.tt.resolve(&t), Ty::Var(_)) {
+                self.key_type(&t, span)?;
+            }
         }
         for (t, span) in std::mem::take(&mut self.key_checks) {
             if let Ty::Var(_) = self.tt.resolve(&t) {
@@ -1564,7 +1723,7 @@ impl Checker {
 
     /// A type parameter in scope, a struct or an enum called `name`, with
     /// `args` as its type arguments.
-    fn named_type(&self, name: &str, args: &[Ty], span: Span) -> CResult<Option<Ty>> {
+    fn named_type(&mut self, name: &str, args: &[Ty], span: Span) -> CResult<Option<Ty>> {
         if let Some((_, p)) = self.type_scope.iter().rev().find(|(n, _)| n == name) {
             if !args.is_empty() {
                 return err(
@@ -1603,6 +1762,13 @@ impl Checker {
                 span,
             );
         }
+        // `Index[float]` written as a type: its arguments are uses too.
+        let ids = match kind {
+            Kind::Struct(id) => self.tt.structs[id as usize].params.clone(),
+            Kind::Enum(id) => self.tt.enums[id as usize].params.clone(),
+        };
+        let uses: Vec<(u32, Ty)> = ids.into_iter().zip(args.iter().cloned()).collect();
+        self.note_params(&uses, span);
         Ok(Some(match kind {
             Kind::Struct(id) => Ty::Struct(id, args.to_vec()),
             Kind::Enum(id) => Ty::Enum(id, args.to_vec()),
@@ -1771,6 +1937,13 @@ impl Checker {
                 Some(params) => {
                     let ids: Vec<u32> = params.iter().map(|(_, p)| *p).collect();
                     let map = self.tt.instantiate(&ids);
+                    self.note_params(&map, span);
+                    // `T: num`: this use's `T` must be a number.
+                    if let Some(kinds) = self.fn_type_bounds.get(&slot) {
+                        for ((_, t), k) in map.iter().zip(kinds.iter()) {
+                            let _ = self.tt.restrict(t, *k);
+                        }
+                    }
                     self.tt.subst(&ty, &map)
                 }
                 None => ty,
@@ -2317,6 +2490,11 @@ impl Checker {
 
     fn check_fn(&mut self, def: &mut FnDef) -> CResult<()> {
         let name = def.name.clone().unwrap_or_default();
+        if def.intrinsic {
+            // Implemented in Rust: nothing to check but its signature.
+            def.frame_size = def.params.len() as u32;
+            return Ok(());
+        }
         let Some(Ty::Fn(params, ret)) = self.fn_sigs.get(&def.global).cloned() else {
             unreachable!("every function's signature is computed before its body")
         };
@@ -2466,6 +2644,7 @@ impl Checker {
             return self.check_type_of(e);
         }
         self.resolve_qualified(e)?;
+        self.wrap_zero_typed_value(e);
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) => Ok(Ty::Int),
@@ -2501,7 +2680,7 @@ impl Checker {
                 let Res::Variant(e, v) = r else {
                     unreachable!()
                 };
-                let (t, fields) = self.variant_types(e, v);
+                let (t, fields) = self.variant_types(e, v, span);
                 if !fields.is_empty() {
                     let vi = &self.tt.enums[e as usize].variants[v as usize];
                     let example = match &vi.layout.field_names {
@@ -2724,7 +2903,7 @@ impl Checker {
                     let Some((en, v)) = found else {
                         return err(format!("unknown struct `{name}`"), span);
                     };
-                    let (t, ftys) = self.variant_types(en, v);
+                    let (t, ftys) = self.variant_types(en, v, span);
                     self.expect_result(&t, expected);
                     let vl = self.tt.enums[en as usize].variants[v as usize]
                         .layout
@@ -2761,6 +2940,7 @@ impl Checker {
                 };
                 let info = self.tt.structs[id as usize].clone();
                 let map = self.tt.instantiate(&info.params);
+                self.note_params(&map, span);
                 let t = Ty::Struct(id, map.iter().map(|(_, t)| t.clone()).collect());
                 self.expect_result(&t, expected);
                 let info = StructInfo {
@@ -2796,7 +2976,11 @@ impl Checker {
                 *layout = Some(info.layout.clone());
                 Ok(t)
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
+            ExprKind::Call { callee, args } => {
+                let t = self.check_call(callee, args, expected, span)?;
+                self.add_zero_type(callee, args, &t, span);
+                Ok(t)
+            }
             ExprKind::Pod { kind, callee, args } => {
                 // `pod[gpu] geo.f(x)`: find the module's function first.
                 self.resolve_qualified(callee)?;
@@ -2888,6 +3072,11 @@ impl Checker {
                     }
                     e
                 })?;
+                // `pod[thread] list.sum(xs)` needs the hidden type argument too.
+                // (Not on the GPU: there `list.sum` isn't allowed anyway.)
+                if *kind != PodKind::Gpu {
+                    self.add_zero_type(callee, args, &t, span);
+                }
                 if *kind == PodKind::Isolated {
                     // What is actually sent: generic parameters are known now.
                     let sent = std::mem::take(&mut self.pod_arg_types);
@@ -3386,7 +3575,7 @@ impl Checker {
                     },
                 };
                 *resolved = (e, v);
-                let (et, ftys) = self.variant_types(e, v);
+                let (et, ftys) = self.variant_types(e, v, span);
                 if self.tt.unify(t, &et).is_err() {
                     let en = self.tt.enums[e as usize].name.clone();
                     return err(
@@ -4070,7 +4259,7 @@ impl Checker {
         expected: Option<&Ty>,
         span: Span,
     ) -> CResult<Ty> {
-        let (t, fields) = self.variant_types(e, v);
+        let (t, fields) = self.variant_types(e, v, span);
         let vl = self.tt.enums[e as usize].variants[v as usize]
             .layout
             .clone();
@@ -4580,6 +4769,27 @@ impl Checker {
                 }
                 let _ = self.tt.unify(&ta, &tb);
                 Ok(ta)
+            }
+            "assert" => {
+                arity(1)?;
+                self.check_against(&mut args[0], &Ty::Bool)?;
+                Ok(Ty::Unit)
+            }
+            "assert_eq" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let u = self.check_expr(&mut args[1], None)?;
+                if !self.eq_compatible(&t, &u) {
+                    return err(
+                        format!(
+                            "`assert_eq` compares {} with {}: they can never be equal",
+                            self.an(&t),
+                            self.an(&u)
+                        ),
+                        args[1].span,
+                    );
+                }
+                Ok(Ty::Unit)
             }
             "set" => {
                 arity(1)?;

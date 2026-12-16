@@ -1,0 +1,2 @@
+// `extern fn` is only for the standard library, in the main program too.
+extern fn nope(x: int) -> int

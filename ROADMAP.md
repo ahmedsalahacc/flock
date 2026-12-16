@@ -225,7 +225,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 
-**Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
+**Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)  ✅ done: see [docs/STDLIB.md](docs/STDLIB.md)
 
 | Module | Contents |
 |---|---|

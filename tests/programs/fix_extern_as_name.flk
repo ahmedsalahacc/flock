@@ -1,0 +1,4 @@
+// QA on #21: `extern` stopped working as a variable name at the top level.
+var extern = 1
+extern = 2
+show(extern)

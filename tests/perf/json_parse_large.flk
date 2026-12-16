@@ -1,0 +1,13 @@
+// limit: 20s
+// QA on #21: `json.parse` was quadratic (`string.slice` copied the whole
+// text for every number, and `s[i]` scans non-ASCII text from the start):
+// 40k numbers plus one "é" took 11.8 s, and 80k four times that. It now
+// walks an array of characters, so this is linear.
+import std.json
+import std.string
+let nums = string.join(map(0..80_000, (i) => str(i)), ",")
+let text = "[\"é\", " + nums + "]"
+show(match json.parse(text) {
+  Ok(json.Arr(xs)) => len(xs),
+  _ => -1,
+})

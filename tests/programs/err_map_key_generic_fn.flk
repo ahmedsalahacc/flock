@@ -1,0 +1,3 @@
+// QA on #21: the same through a user's generic function.
+fn single[K](k: K) -> {K: int} { return {k: 1} }
+show(len(insert(single(1.5), 2.5, 2)))

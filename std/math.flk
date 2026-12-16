@@ -1,9 +1,35 @@
-// std.math: numbers. (Step B adds the rest of the library.)
+// std.math: numbers.
 
 pub let pi = 3.141592653589793
+pub let tau = 6.283185307179586
 pub let e = 2.718281828459045
+pub let inf = 1e308 * 10.0
 
+pub extern fn floor(x: float) -> float
+pub extern fn ceil(x: float) -> float
+pub extern fn round(x: float) -> float
+pub extern fn trunc(x: float) -> float
+pub extern fn log(x: float) -> float
+pub extern fn log2(x: float) -> float
+pub extern fn log10(x: float) -> float
+pub extern fn sin(x: float) -> float
+pub extern fn cos(x: float) -> float
+pub extern fn tan(x: float) -> float
+pub extern fn asin(x: float) -> float
+pub extern fn acos(x: float) -> float
+pub extern fn atan(x: float) -> float
+pub extern fn atan2(y: float, x: float) -> float
+pub extern fn hypot(x: float, y: float) -> float
 // `x`, moved into the range `lo` to `hi`.
-pub fn clamp(x: float, lo: float, hi: float) -> float {
-  return max(lo, min(x, hi))
-}
+pub extern fn clamp[T: num](x: T, lo: T, hi: T) -> T
+// -1, 0 or 1 (of the same type as `x`).
+pub extern fn sign[T: num](x: T) -> T
+// Integer division and remainder that round down: div(-7, 2) is -4, mod(-7, 2) is 1.
+pub extern fn div(a: int, b: int) -> int
+pub extern fn mod(a: int, b: int) -> int
+
+// The value `t` of the way from `a` to `b` (t = 0.0 gives a, 1.0 gives b).
+pub fn lerp(a: float, b: float, t: float) -> float { return a + (b - a) * t }
+
+pub fn radians(degrees: float) -> float { return degrees * pi / 180.0 }
+pub fn degrees(radians: float) -> float { return radians * 180.0 / pi }

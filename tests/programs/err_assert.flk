@@ -1,0 +1,2 @@
+// `assert` stops the program when its condition is false.
+assert(len([1]) == 2)

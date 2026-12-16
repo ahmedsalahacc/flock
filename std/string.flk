@@ -1,0 +1,33 @@
+// std.string: working with text. Positions count characters, from 0.
+
+pub extern fn split(s: str, sep: str) -> [str]
+pub extern fn join(parts: [str], sep: str) -> str
+pub extern fn trim(s: str) -> str
+pub extern fn replace(s: str, old: str, new: str) -> str
+pub extern fn starts_with(s: str, prefix: str) -> bool
+pub extern fn ends_with(s: str, suffix: str) -> bool
+pub extern fn upper(s: str) -> str
+pub extern fn lower(s: str) -> str
+pub extern fn repeat(s: str, n: int) -> str
+// The characters from `start` up to (not including) `end`, kept inside the string.
+pub extern fn slice(s: str, start: int, end: int) -> str
+// Where `part` first appears, or None.
+pub extern fn find(s: str, part: str) -> Option[int]
+pub extern fn chars(s: str) -> [str]
+pub extern fn parse_int(s: str) -> Result[int, str]
+pub extern fn parse_float(s: str) -> Result[float, str]
+// The Unicode number of a string's first character, and back.
+pub extern fn char_code(c: str) -> int
+pub extern fn from_char_code(n: int) -> str
+
+pub fn contains(s: str, part: str) -> bool { return find(s, part) != None }
+pub fn is_empty(s: str) -> bool { return len(s) == 0 }
+
+// The lines of a text, without their line endings.
+pub fn lines(s: str) -> [str] {
+  return split(replace(s, "\r\n", "\n"), "\n")
+}
+
+pub fn is_digit(c: str) -> bool { return len(c) == 1 and c >= "0" and c <= "9" }
+
+pub fn is_space(c: str) -> bool { return c == " " or c == "\t" or c == "\n" or c == "\r" }

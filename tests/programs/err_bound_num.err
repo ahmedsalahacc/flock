@@ -1,0 +1,5 @@
+error[check]: expected a number, found str
+ --> tests/programs/err_bound_num.flk:3:16
+  |
+3 | show(list.sum(["a", "b"]))
+  |                ^^^

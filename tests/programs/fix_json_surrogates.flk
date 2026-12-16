@@ -1,0 +1,9 @@
+// QA on #21: a character above U+FFFF written as a surrogate pair stopped
+// the program ("55357 isn't a character code"). Pairs now join; a lone
+// half is an `Err`.
+import std.json
+show(json.parse("\"\\ud83d\\ude00 ok\""))
+show(json.parse("\"\\uD83D\\uDE00\""))
+show(json.parse("\"\\ude00\""))
+show(json.parse("\"\\ud83d x\""))
+show(json.parse("\"\\ud83d\\u0041\""))

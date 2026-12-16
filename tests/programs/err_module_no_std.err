@@ -1,4 +1,4 @@
-error[check]: the standard library has no module `nope` (it has: math)
+error[check]: the standard library has no module `nope` (it has: string, list, map, math, vec, random, json)
  --> tests/programs/err_module_no_std.flk:2:1
   |
 2 | import std.nope

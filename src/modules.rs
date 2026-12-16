@@ -26,7 +26,15 @@ use crate::error::{FlockError, Span};
 pub const MODULE_LINE: usize = 1 << 20;
 
 /// The standard library modules: name and source.
-const STD: &[(&str, &str)] = &[("math", include_str!("../std/math.flk"))];
+const STD: &[(&str, &str)] = &[
+    ("string", include_str!("../std/string.flk")),
+    ("list", include_str!("../std/list.flk")),
+    ("map", include_str!("../std/map.flk")),
+    ("math", include_str!("../std/math.flk")),
+    ("vec", include_str!("../std/vec.flk")),
+    ("random", include_str!("../std/random.flk")),
+    ("json", include_str!("../std/json.flk")),
+];
 
 /// The directory relative imports in the main program start from.
 static BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -99,6 +107,7 @@ pub fn load(source: &str) -> Result<(Program, String), FlockError> {
     // `SOURCES` isn't cleared: in the REPL, code from a module imported by
     // an earlier entry still runs, and its errors still need the file.
     let mut main = crate::parser::parse(crate::lexer::lex(&main_text)?)?;
+    no_extern(&main)?;
     let mut loader = Loader {
         given,
         modules: Vec::new(),
@@ -157,6 +166,23 @@ struct Loader {
     loading: Vec<String>,
 }
 
+/// `extern fn` binds a function the interpreter implements in Rust, by
+/// name. Only the standard library may: a program's own `random.flk` could
+/// otherwise declare `random.mix` with any signature it likes.
+fn no_extern(program: &Program) -> Result<(), FlockError> {
+    for stmt in &program.stmts {
+        if let StmtKind::Fn(def) = &stmt.kind {
+            if def.intrinsic {
+                return Err(FlockError::check(
+                    "`extern fn` is only for the standard library: write the function's body in Flock",
+                    stmt.span,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Loader {
     /// Loads the modules `program` imports (and theirs), and fills in each
     /// import's module prefix. `dir`: the directory of the importing file.
@@ -201,6 +227,9 @@ impl Loader {
                 sources.len()
             };
             let mut module = parse_module(&text, index)?;
+            if let ImportPath::File(_) = imp.path {
+                no_extern(&module)?;
+            }
             self.loading.push(id.clone());
             let module_dir = match &imp.path {
                 ImportPath::Std(_) => None,

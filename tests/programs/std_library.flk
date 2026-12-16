@@ -1,0 +1,39 @@
+// The standard library: std.string, list, map, math, vec, random, json, and assert.
+import std.string
+import std.list
+import std.map
+import std.math
+import std.vec
+import std.random
+import std.json
+
+fn main() {
+  show(string.split("a,b,,c", ","), string.join(["x", "y"], "-"), string.trim("  hi  "))
+  show(string.replace("aXbX", "X", "."), string.upper("ok"), string.slice("héllo", 1, 3), string.find("hello", "ll"))
+  show(string.parse_int("42"), string.parse_int("4x"), string.parse_float("2.5"), string.lines("a\nb"))
+  show(list.sort([3, 1, 2]), list.sort(["b", "a"]), list.sort_by(["ccc", "a", "bb"], (s) => len(s)))
+  show(list.sum([1, 2, 3]), list.sum([1.5, 2.0]), list.product([2, 3]), list.zip([1, 2], ["a", "b"]))
+  show(list.enumerate(["x"]), list.any([1, 5], (x) => x > 4), list.find([1, 5], (x) => x > 4), list.unique([1, 1, 2]))
+  show(list.chunks([1, 2, 3, 4, 5], 2), list.flatten([[1], [2, 3]]), list.take([1, 2, 3], 2), list.first([9]))
+  show(map.entries({"b": 2, "a": 1}), map.merge({"a": 1}, {"a": 2, "b": 3}), map.get_or({"a": 1}, "z", 0))
+  show(math.floor(2.7), math.clamp(15, 0, 10), math.clamp(0.5, 0.0, 1.0), math.sign(-3), math.div(-7, 2), math.mod(-7, 2), math.pi)
+  let v = vec.add(vec.vec2(1.0, 2.0), vec.vec2(2.0, 2.0))
+  show(v, vec.length(vec.vec2(3.0, 4.0)), vec.rotate(vec.vec2(1.0, 0.0), math.pi / 2.0).y)
+  var rng = random.new(42)
+  var rolls: [int] = []
+  for i in 0..5 {
+    let (d, r) = random.next_int(rng, 1, 6)
+    rng = r
+    rolls = push(rolls, d)
+  }
+  show(rolls)
+  let doc = json.parse("{{\"name\": \"Ada\", \"tags\": [1, 2.5, true, null], \"esc\": \"a\\nb\\u0041\"}}")
+  match doc {
+    Ok(j) => show(json.stringify(j), json.field(j, "name")),
+    Err(e) => show("error", e),
+  }
+  show(json.parse("[1, 2"), json.parse("{{\"a\" 1}}"))
+}
+
+assert(1 < 2)
+assert_eq([1, 2], [1.0, 2.0])

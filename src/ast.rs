@@ -122,6 +122,12 @@ pub struct FnDef {
     pub name: Option<String>,
     /// `fn first[T](...)`: the names of the type parameters.
     pub type_params: Vec<String>,
+    /// `[T: num]`, `[T: ord]`: what a type parameter must be, by position
+    /// (`None`: any type).
+    pub bounds: Vec<Option<String>>,
+    /// `extern fn`: a standard library function implemented in Rust (no
+    /// body); see `stdlib.rs`.
+    pub intrinsic: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,

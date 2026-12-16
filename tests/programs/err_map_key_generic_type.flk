@@ -1,0 +1,3 @@
+// A generic struct whose type parameter is a map key, written as a type.
+struct Index[K] { m: {K: int} }
+let i: Index[float] = Index { m: {:} }
