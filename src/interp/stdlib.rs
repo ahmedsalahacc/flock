@@ -208,6 +208,15 @@ fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
 /// Flock error instead of running out of memory.
 const MAX_REPEAT: usize = 1 << 28;
 
+/// `string.repeat(s, n)`'s count: any count of `""` gives `""`, and the
+/// limit counts characters, as the docs say (not bytes: `"é"` is 2).
+fn string_repeat_count(s: &str, n: i64, span: Span) -> R<usize> {
+    if s.is_empty() && n >= 0 {
+        return Ok(0);
+    }
+    repeat_count(n, s.chars().count(), "a string", span)
+}
+
 /// Checks a `repeat` count: `n` copies of something `unit` long.
 fn repeat_count(n: i64, unit: usize, what: &str, span: Span) -> R<usize> {
     if n < 0 {
@@ -257,8 +266,10 @@ impl Interpreter {
             "string.lower" => Value::str(&text(&a[0]).to_lowercase()),
             "string.repeat" => {
                 let s = text(&a[0]);
-                let n = repeat_count(int(&a[1]), s.len(), "a string", span)?;
-                Value::str(&s.repeat(n))
+                match string_repeat_count(s, int(&a[1]), span)? {
+                    0 => Value::str(""),
+                    n => Value::str(&s.repeat(n)),
+                }
             }
             "string.slice" => {
                 // Touches only the characters up to the end of the slice
@@ -743,5 +754,27 @@ impl Interpreter {
             ),
             other => return Err(rt(format!("no built-in `{other}`"), span)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // QA re-review of #21: the limit counted bytes, so "é" (2 bytes)
+    // reached it at half the count the docs give.
+    #[test]
+    fn string_repeat_limit_counts_characters() {
+        let span = Span::new(1, 1, 1);
+        let max = MAX_REPEAT as i64;
+        assert_eq!(string_repeat_count("é", max, span).ok(), Some(MAX_REPEAT));
+        assert!(string_repeat_count("é", max + 1, span).is_err());
+        assert_eq!(
+            string_repeat_count("ab", max / 2, span).ok(),
+            Some(MAX_REPEAT / 2)
+        );
+        assert!(string_repeat_count("ab", max / 2 + 1, span).is_err());
+        assert_eq!(string_repeat_count("", i64::MAX, span).ok(), Some(0));
+        assert!(string_repeat_count("", -1, span).is_err());
     }
 }
