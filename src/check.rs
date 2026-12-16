@@ -1014,6 +1014,63 @@ impl Checker {
         });
     }
 
+    /// `list.sum` used as a value (`map(xss, list.sum)`, `let g = list.sum`)
+    /// becomes `(#xs) => list.sum(#xs)`, so its call gets the hidden type
+    /// argument of `add_zero_type` like any direct call.
+    fn wrap_zero_typed_value(&mut self, e: &mut Expr) {
+        let ExprKind::Var { name, res } = &e.kind else {
+            return;
+        };
+        if matches!(res, Res::Variant(..)) || self.is_local(name) {
+            return;
+        }
+        let stored = self.global_name(name);
+        if !matches!(stored.as_str(), "list.sum" | "list.product")
+            || !self.globals.contains_key(&stored)
+        {
+            return;
+        }
+        let span = e.span;
+        let var = |name: &str| Expr {
+            kind: ExprKind::Var {
+                name: name.to_string(),
+                res: Res::Unresolved,
+            },
+            span,
+        };
+        let call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(var(&stored)),
+                args: vec![var("#xs")],
+            },
+            span,
+        };
+        e.kind = ExprKind::Lambda(std::sync::Arc::new(FnDef {
+            name: None,
+            type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
+            params: vec![Param {
+                name: "#xs".into(),
+                ty: None,
+                span,
+            }],
+            ret: None,
+            body: Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Expr(call),
+                    span,
+                }],
+                span,
+            },
+            span,
+            frame_size: 0,
+            captures: Vec::new(),
+            global: 0,
+            lambda_id: 0,
+        }));
+    }
+
     fn type_of_check(&self, t: &Ty, span: Span) -> CResult<()> {
         match self.first_param(t) {
             Some(p) => err(
@@ -2587,6 +2644,7 @@ impl Checker {
             return self.check_type_of(e);
         }
         self.resolve_qualified(e)?;
+        self.wrap_zero_typed_value(e);
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) => Ok(Ty::Int),
@@ -3014,6 +3072,11 @@ impl Checker {
                     }
                     e
                 })?;
+                // `pod[thread] list.sum(xs)` needs the hidden type argument too.
+                // (Not on the GPU: there `list.sum` isn't allowed anyway.)
+                if *kind != PodKind::Gpu {
+                    self.add_zero_type(callee, args, &t, span);
+                }
                 if *kind == PodKind::Isolated {
                     // What is actually sent: generic parameters are known now.
                     let sent = std::mem::take(&mut self.pod_arg_types);
