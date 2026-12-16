@@ -224,6 +224,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - **Modules**: `import std.string`, `import "./player.flk"`; `pub` marks what a module exports. `std.prelude` is imported automatically.
 - **String interpolation** `"score: {score}"` and `1e9` float notation.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
+- **Constraints on type parameters**, needed before Step B: inside a generic function `T` only supports `==` today, so `fn max_of[T](xs: [T]) -> T` fails with "cannot compare T and T with `<`". That means `sort`, `sum`, `product`, `unique`, `min`/`max` of a list and generic map keys can't be written in Flock, and Step B would have to move them all to Rust. Minimum: a few built-in constraints such as `fn sort[T: Ord](xs: [T]) -> [T]` and `fn sum[T: Num](xs: [T]) -> T` (`Ord`: `<` and friends; `Num`: `+ - *` and a zero). User-defined interfaces are a separate decision (see Open decisions).
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)
 
@@ -247,6 +248,9 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 | `std.env` | `args()`, `env(name)` → `Option[str]` |
 | `std.time` | `now()`, `sleep(seconds)`, `clock()` (moved from built-ins) |
 | `std.pod` | `await_all`, `await_any`, `await_timeout`, `pmap(xs, f)` (splits work across thread pods) |
+| `std.bytes` | A `bytes` type (copy-on-write, like arrays) plus `read_bytes`/`write_bytes` in `std.fs`. `str` is text only, so without it binary files can't be read. Phase 9 images and sounds and any later networking need it too. Pure apart from the file functions; `utf8(b)` → `Result[str, str]`. |
+| `std.path` | `join`, `parent`, `file_name`, `extension`. Pure: it only works on the text. `/` vs `\` is handled here, so programs work on Windows, macOS and Linux (CI already runs all three). |
+| `std.process` | `run(cmd, args)` → `Result[Output, str]`, where `Output` has `code`, `stdout` and `stderr`. Lets Flock scripts call other tools. |
 
 Plus `flock test <dir>` that runs every `test_*` function and reports failures with their location.
 
@@ -355,5 +359,35 @@ flock bench examples/phase11/fib.flk                              # interpreter 
 - Package manager and third-party packages (after Phase 7 has modules).
 - Pods on other machines (distributed placement).
 
+**Gaps with no phase yet** (found Dec 2026 by comparing the plan with what Flock can and can't do)
+
+*Tooling*. Today there's only syntax highlighting (`vscode-flock`) and one error per run.
+- **Call stacks in runtime errors**: a runtime error shows only the failing line, not the calls that led to it, so an error deep inside library code (most code, from Phase 7 on) is hard to trace. Add an `in fn ... at file:line` list, capped at e.g. 20 frames. Small, and worth doing right after Phase 7.
+- **More than one check error per run**: `flock check` stops at the first error. Report each independent error (one per function, say) so fixing a file takes fewer rounds.
+- **`flock fmt`**: one standard layout, so code in examples, `std/` and the docs looks the same. A `--check` mode in CI, like `cargo fmt --check`.
+- **Language server (`flock lsp`)**: errors as you type, the type under the cursor (the checker already knows it), go to definition across `import`s. The VS Code extension would start it. Recommended soon after Phase 7, when real programs and the library make it most useful.
+- **A browser playground**: the interpreter built for WebAssembly (no `pod[isolated]`; `pod[gpu]` through WebGPU), so people can try Flock without installing Rust.
+
+*Language*. Listed as "not scheduled" in `docs/LANGUAGE.md`, but not in this plan until now.
+- **Methods on structs** (`v.length()` instead of `vec.length(v)`): only a nicer way to write the same call, but `std.vec` and `std.game` read much better with them. Decide before Step B fixes the library's naming (see Open decisions).
+- Block comments `/* ... */`, and negative indexes (`xs[-1]`).
+- A way to recover from a runtime error outside a pod: today only `await f else v` can. Possibly the answer is "wrap it in a pod", but write the decision down.
+
+*GPU* (deferred in Phase 5, not scheduled since).
+- `i32`/`u32`, indexing inside GPU functions (`xs[i]`, neighbours), and `matmul`, `scan` and `sort` kernels. Today GPU code is limited to element-wise maps and reductions, so matrix multiplication, convolutions, image filters and neural-network layers can't run on the GPU. Pick this up next to Phase 10, which also changes the GPU compiler.
+
+*Pods*.
+- **Cancelling a pod**: `await_timeout` (Phase 7) stops waiting, but the pod keeps running. Needs a way to stop a thread pod (checked at loop iterations and calls), an isolated pod (kill the process) and a queued GPU pod. Easier with the Phase 8 pod pool.
+
+*Library, after Phase 7*.
+- Networking: HTTP client first, then TCP; needs `bytes`. Regular expressions. Dates and times (parsing and formatting, time zones).
+
+*Project*.
+- **Releases**: prebuilt `flock` binaries for Windows, macOS and Linux from CI, a version number with a changelog, and a policy for breaking changes (for example, none without a deprecation warning one release earlier, starting from 1.0).
+- **Fuzzing** the lexer, parser and checker (`cargo fuzz`): any input must give an error message, never a Rust panic. Also the `pod[isolated]` wire format: a corrupted message must not crash the parent.
+- **A tutorial**: `docs/LANGUAGE.md` is a reference. A short guided tour (a first program, then pods, then a small project) is easier for newcomers.
+
 ## Open decisions
 - Integer/float default widths (`int` = i64, `float` = f64 on CPU; GPU requires f32 — explicit conversion or auto-narrowing?).
+- **Type-parameter constraints: a fixed set or user-defined?** Built-in constraints (`Ord`, `Num`, `Show`) are enough for Phase 7 and are simple to check. User-defined interfaces/traits are more powerful, but bring in method lookup, implementations and coherence rules. Recommended: built-in ones in Phase 7, and decide on user-defined ones together with methods on structs.
+- **Methods on structs, yes or no?** It affects the names of every `std` module, so decide before Phase 7 Step B is written.
