@@ -1,0 +1,13 @@
+// QA re-review of #21: the hidden type argument of `list.sum` and
+// `list.product` reached only direct calls, so these gave the int 0 for an
+// empty `[float]` while `type_of` said float.
+import std.list
+import std.list.{product}
+let e: [float] = []
+let ee: [[float]] = [[], [2.5]]
+show(map(ee, list.sum), map(ee, (xs) => list.sum(xs)), map(ee, product))
+let g = list.sum
+show(g(e), type_of(g(e)))
+show(await pod[thread] list.sum(e), await pod[isolated] list.product(e))
+let ints: [[int]] = [[], [2]]
+show(map(ints, list.sum), list.sum([1, 2]))

@@ -1,0 +1,5 @@
+error[runtime]: repeating a string 268435457 times would be too large (the limit is 268435456 elements or characters)
+ --> tests/programs/err_string_repeat_limit_chars.flk:3:23
+  |
+3 | show(len(string.repeat("é", 268_435_457)))
+  |                       ^
