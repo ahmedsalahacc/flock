@@ -1,0 +1,9 @@
+// QA on #22: `pods.await_any` and `pods.await_timeout` were labelled pure,
+// though their result depends on timing.
+import std.pods
+fn one() -> int { return 1 }
+fn gpu(xs: [f32]) -> [f32] {
+  let w = pods.await_timeout(pod[thread] one(), 1.0)
+  return xs
+}
+show(await pod[gpu] gpu([1, 2]))

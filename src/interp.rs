@@ -53,6 +53,8 @@ pub struct Runtime {
     live: Mutex<usize>,
     live_changed: std::sync::Condvar,
     peak_live: AtomicU64,
+    /// `flock test`: `exit()` fails the test instead of ending the run.
+    testing: std::sync::atomic::AtomicBool,
 }
 
 /// The most pods the main program keeps running at once: starting another
@@ -133,7 +135,13 @@ impl Runtime {
             live: Mutex::new(0),
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
+            testing: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// `flock test` is running this program's tests.
+    pub fn set_testing(&self) {
+        self.testing.store(true, Ordering::Relaxed);
     }
 
     /// A slot for a new pod; the main program waits while
@@ -194,13 +202,13 @@ impl Runtime {
         self.defs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Write one line of program output.
     /// `io.print`: program output without a newline.
     fn write_text(&self, text: &str) -> std::io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         write!(out, "{text}")
     }
 
+    /// Write one line of program output.
     fn show_line(&self, line: &str) -> std::io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(out, "{line}")
@@ -1250,6 +1258,7 @@ impl Interpreter {
                 callee: encode_one(&f).map_err(|m| rt(m, span))?,
                 args,
                 span,
+                program_args: crate::interp::stdlib::program_args(),
             })
         } else {
             None
@@ -1506,6 +1515,14 @@ impl Interpreter {
                 if !(0..=255).contains(&code) {
                     return Err(rt(
                         format!("an exit code must be between 0 and 255, got {code}"),
+                        span,
+                    ));
+                }
+                // `flock test` runs every file in one process: ending it would
+                // skip the rest and look like success. The test fails instead.
+                if self.rt.testing.load(Ordering::Relaxed) {
+                    return Err(rt(
+                        format!("`exit({code})` was called while testing: a test (or the code a test file runs at the top) can't end the program"),
                         span,
                     ));
                 }
@@ -1799,7 +1816,7 @@ impl Interpreter {
 /// without a result (it crashed, called `exit`, or was killed), that's an
 /// error for whoever awaits the pod, not a crash of this program.
 fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Value, FlockError> {
-    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_RESULT};
+    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_PARTIAL, F_RESULT};
     use std::process::{Command, Stdio};
     let fail = |msg: String| FlockError::runtime(msg, req.span);
 
@@ -1837,6 +1854,9 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
             match tag {
                 F_OUTPUT => {
                     let _ = rt.show_line(&String::from_utf8_lossy(&payload));
+                }
+                F_PARTIAL => {
+                    let _ = rt.write_text(&String::from_utf8_lossy(&payload));
                 }
                 F_RESULT => {
                     result = Some(decode_result(&payload, &rt.defs()).map_err(|m| {

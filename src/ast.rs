@@ -380,7 +380,10 @@ pub struct Defs {
     /// Enum variants by (enum id, variant index).
     pub variants: std::collections::HashMap<(u32, u32), Arc<VariantLayout>>,
     /// Every call of a named function or built-in seen: the callee and where.
+    /// Only collected when `collect_calls` is set (the checker's effect
+    /// search); otherwise it would keep growing with every REPL entry.
     pub calls: Vec<(Res, String, Span)>,
+    pub collect_calls: bool,
 }
 
 impl Defs {
@@ -472,7 +475,9 @@ impl Defs {
             }
             ExprKind::Call { callee, args } | ExprKind::Pod { callee, args, .. } => {
                 if let ExprKind::Var { name, res } = &callee.kind {
-                    self.calls.push((*res, name.clone(), callee.span));
+                    if self.collect_calls {
+                        self.calls.push((*res, name.clone(), callee.span));
+                    }
                 }
                 self.visit_expr(callee);
                 args.iter().for_each(|x| self.visit_expr(x));
@@ -632,4 +637,29 @@ pub struct Program {
     pub stmts: Vec<Stmt>,
     /// The top-level names marked `pub` (what a module exports).
     pub pubs: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // QA on #22: every `Defs` collected every call, though only the
+    // checker's effect search reads them; in the REPL the list kept growing
+    // and was copied on each entry.
+    #[test]
+    fn defs_collect_calls_only_when_asked() {
+        let program = crate::parser::parse(
+            crate::lexer::lex("fn f() -> int { return 1 }\nshow(f(), len([1]))\n").unwrap(),
+        )
+        .unwrap();
+        let mut d = Defs::default();
+        d.add_program(&program);
+        assert!(d.calls.is_empty());
+        let mut d = Defs {
+            collect_calls: true,
+            ..Defs::default()
+        };
+        d.add_program(&program);
+        assert_eq!(d.calls.len(), 3);
+    }
 }
