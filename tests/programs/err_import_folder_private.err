@@ -1,0 +1,5 @@
+error[check]: `square` in module `modules/shapes_pkg` isn't public: mark it `pub` there to use it here
+ --> tests/programs/err_import_folder_private.flk:3:16
+  |
+3 | show(shapes_pkg.square(2.0))
+  |                ^

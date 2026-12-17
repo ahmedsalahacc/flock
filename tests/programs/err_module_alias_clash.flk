@@ -1,4 +1,4 @@
 // QA on #20: a second module imported `as math` silently replaced `std.math`.
 import std.math
-import "./modules/lib/math.flk" as math
+import "modules/lib/math" as math
 show(math.pi)

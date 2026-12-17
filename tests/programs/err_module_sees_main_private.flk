@@ -1,7 +1,7 @@
 // QA on #20: a module's `helper()` reached the main program's private
 // `helper`. Inside a module, only its own names, its imports and the
 // built-ins are visible.
-import "./modules/scope_calls.flk"
+import "modules/scope_calls"
 
 fn helper() -> int { return 99 }
 

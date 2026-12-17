@@ -1,6 +1,6 @@
 // QA on #20: `mod.Enum.Variant(...)` only worked in patterns, and a
 // variant with named fields couldn't be built from outside its module.
-import "./modules/scope_shapes.flk"
+import "modules/scope_shapes"
 
 show(scope_shapes.area(scope_shapes.Shape.Dot(4)))
 show(scope_shapes.area(scope_shapes.Rect { w: 2, h: 3 }))

@@ -1,4 +1,4 @@
-error[check]: unknown name `Foo` here (it's a variant of `scope_hidden.Hidden`, which is private to module `scope_hidden`)
+error[check]: unknown name `Foo` here (it's a variant of `modules.scope_hidden.Hidden`, which is private to module `modules/scope_hidden`)
  --> tests/programs/err_module_private_variant.flk:4:6
   |
 4 | show(Foo(3))

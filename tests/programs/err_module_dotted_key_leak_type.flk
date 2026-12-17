@@ -1,6 +1,6 @@
-// QA on #20: the same leak through a written type: `math.Secret` in a
-// module keyed `lib` read as `lib.math`'s private struct.
+// The same leak through a written type: `math.Secret` in the module
+// keyed `modules.leak2.lib`.
 import std.math
-import "./modules/leak2/lib/math.flk" as m2
-import "./modules/leak2/lib.flk"
+import "modules/leak2/lib/math" as m2
+import "modules/leak2/lib"
 show(m2.make().x)

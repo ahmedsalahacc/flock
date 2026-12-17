@@ -1461,7 +1461,7 @@ impl Interpreter {
         let def = &closure.def;
         if def.intrinsic {
             let name = def.name.clone().unwrap_or_default();
-            return self.call_intrinsic(&name, frame, span);
+            return self.call_intrinsic(stdlib::intrinsic_name(&name), frame, span);
         }
         if self.frames.len() >= MAX_DEPTH {
             return Err(rt(

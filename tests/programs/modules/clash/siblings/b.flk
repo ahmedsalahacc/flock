@@ -1,0 +1,3 @@
+// For err_import_same_last_part_siblings.flk: the other file.
+import "modules/clash/ui/util"
+pub fn b() -> str { return util.name() }

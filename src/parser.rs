@@ -25,6 +25,54 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
     p.program()
 }
 
+/// An import path, like Go's: `geometry` or `game/enemies`, from the
+/// project root. Each part is a name (so it can be used in code).
+fn check_import_path(path: &str, span: Span) -> Result<String, FlockError> {
+    let bad = |why: &str, fix: String| {
+        Err(FlockError::syntax(
+            format!(
+                "{why}: write `import \"{fix}\"` (paths start at the project root, without `.flk`)"
+            ),
+            span,
+        ))
+    };
+    let trimmed = path.trim_start_matches("./");
+    let no_ext = trimmed.strip_suffix(".flk").unwrap_or(trimmed);
+    if path.starts_with("../")
+        || path.contains("/../")
+        || path.starts_with('/')
+        || path.contains('\\')
+    {
+        return Err(FlockError::syntax(
+            "an import path starts at the project root and can't go up or be absolute: move the module into the project, or put a `flock.mod` file in a folder above both",
+            span,
+        ));
+    }
+    if path.starts_with("./") || path.ends_with(".flk") {
+        return bad("an import names a module, not a file", no_ext.to_string());
+    }
+    if path == "std" || path.starts_with("std/") {
+        return Err(FlockError::syntax(
+            format!("`{path}`: `std` is the standard library's name, so a project folder can't use it: write `import std.<module>`, or rename the folder"),
+            span,
+        ));
+    }
+    for part in path.split('/') {
+        let ok = part
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !ok {
+            return Err(FlockError::syntax(
+                format!("`{path}`: each part of an import path must be a name (letters, digits and `_`), like `game/enemies`"),
+                span,
+            ));
+        }
+    }
+    Ok(path.to_string())
+}
+
 /// Parses the code inside `{...}` in a string, which starts at `line`,
 /// `col` of the file, as one expression.
 fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError> {
@@ -1468,12 +1516,13 @@ impl Parser {
         Ok(arms)
     }
 
-    /// After `import`: `std.math`, `"./x.flk"`, then `.{a, b}` and `as m`.
+    /// After `import`: `std.math` or `"game/enemies"`, then `.{a, b}` and
+    /// `as m`.
     fn import(&mut self, span: Span) -> Result<Import, FlockError> {
         let path = match self.peek_kind().clone() {
-            TokenKind::Str(file) => {
+            TokenKind::Str(path) => {
                 self.advance();
-                ImportPath::File(file.to_string())
+                ImportPath::Project(check_import_path(&path, span)?)
             }
             TokenKind::Ident(first) if first == "std" => {
                 self.advance();
@@ -1483,7 +1532,7 @@ impl Parser {
             }
             _ => {
                 return Err(self.error_here(
-                    "a module: `std.<name>` from the standard library, or a file like `\"./player.flk\"`",
+                    "a module: `std.<name>` from the standard library, or a path in the project like `\"geometry\"`",
                 ))
             }
         };
@@ -1514,25 +1563,16 @@ impl Parser {
         } else {
             match &path {
                 ImportPath::Std(name) => name.clone(),
-                ImportPath::File(f) => {
-                    let stem = std::path::Path::new(f)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("");
-                    let ok = stem
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_alphabetic() || c == '_')
-                        && stem.chars().all(|c| c.is_alphanumeric() || c == '_');
-                    if !ok {
+                ImportPath::Project(p) => {
+                    let last = p.rsplit('/').next().unwrap_or(p);
+                    // `import "x/match"`: `match.f()` could never be written.
+                    if crate::lexer::is_keyword(last) {
                         return Err(FlockError::syntax(
-                            format!(
-                                "`{stem}` can't be used as a name: write `as name` after the file"
-                            ),
+                            format!("the module's name would be `{last}`, which is a keyword, so it couldn't be used: give it another name with `as`, like `import \"{p}\" as {last}_mod`"),
                             span,
                         ));
                     }
-                    stem.to_string()
+                    last.to_string()
                 }
             }
         };

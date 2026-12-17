@@ -1,5 +1,5 @@
 // QA on #20: notes that print a line themselves showed a module's
 // internal line number (1048579): now the module's own line and file.
-import "./modules/scope_podfail.flk"
+import "modules/scope_podfail"
 let f = scope_podfail.start()
 show(await f)

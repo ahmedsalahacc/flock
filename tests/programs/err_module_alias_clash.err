@@ -1,5 +1,5 @@
-error[check]: `math` is already imported here (module `math`): give this one another name with `as`
+error[check]: `math` is already imported here (module `std.math`): give this one another name with `as`
  --> tests/programs/err_module_alias_clash.flk:3:1
   |
-3 | import "./modules/lib/math.flk" as math
+3 | import "modules/lib/math" as math
   | ^^^^^^

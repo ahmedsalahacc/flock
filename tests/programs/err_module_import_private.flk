@@ -1,2 +1,2 @@
 // `.{name}` imports only public names.
-import "./modules/geometry.flk".{sq}
+import "modules/geometry".{sq}

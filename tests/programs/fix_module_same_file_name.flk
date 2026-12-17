@@ -1,5 +1,5 @@
 // QA on #20: two modules with the same file name couldn't both be
 // imported, even with `as`.
 import std.math
-import "./modules/lib/math.flk" as mymath
+import "modules/lib/math" as mymath
 show(math.pi > 3.0, mymath.tau)

@@ -1,0 +1,2 @@
+// A path that is both a file and a folder is ambiguous.
+import "modules/both"

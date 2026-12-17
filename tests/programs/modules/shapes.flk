@@ -1,5 +1,5 @@
 // Imports geometry.flk too: it's loaded once.
-import "./geometry.flk" as g
+import "modules/geometry" as g
 
 pub fn ring_at(x: float, r: float) -> g.Shape {
   return g.Ring(g.Point { x: x, y: 0.0 }, r)

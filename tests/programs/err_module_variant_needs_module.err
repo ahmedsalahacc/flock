@@ -1,4 +1,4 @@
-error[check]: unknown name `Node` here (it's a variant of `scope_va.T`: write `scope_va.Node`)
+error[check]: unknown name `Node` here (it's a variant of `modules.scope_va.T`: write `scope_va.Node`)
  --> tests/programs/err_module_variant_needs_module.flk:3:6
   |
 3 | show(Node(1))

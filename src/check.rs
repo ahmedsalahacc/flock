@@ -162,6 +162,16 @@ enum Imported {
     Item(String),
 }
 
+/// A module as a program imports it: `std.math` for the standard library,
+/// `game/util` for a project module (whose key is `game.util`).
+fn shown_module(key: &str) -> String {
+    if key.starts_with("std.") {
+        key.to_string()
+    } else {
+        key.replace('.', "/")
+    }
+}
+
 impl Imported {
     /// The module key or stored name it stands for.
     fn target(&self) -> &str {
@@ -172,7 +182,7 @@ impl Imported {
 
     fn describe(&self) -> String {
         match self {
-            Imported::Module(k) => format!("module `{k}`"),
+            Imported::Module(k) => format!("module `{}`", shown_module(k)),
             Imported::Item(q) => format!("`{q}`"),
         }
     }
@@ -565,11 +575,17 @@ impl Checker {
         {
             return if self.defined(&q) {
                 err(
-                    format!("`{name}` in module `{key}` isn't public: mark it `pub` there to use it here"),
+                    format!(
+                        "`{name}` in module `{}` isn't public: mark it `pub` there to use it here",
+                        shown_module(key)
+                    ),
                     span,
                 )
             } else {
-                err(format!("module `{key}` has no `{name}`"), span)
+                err(
+                    format!("module `{}` has no `{name}`", shown_module(key)),
+                    span,
+                )
             };
         }
         Ok(Some(q))
@@ -642,7 +658,10 @@ impl Checker {
                         .is_some_and(|p| p.contains(n))
                     {
                         return err(
-                            format!("module `{}` has no public `{n}` (only names marked `pub` can be imported)", imp.key),
+                            format!(
+                                "module `{}` has no public `{n}` (only names marked `pub` can be imported)",
+                                shown_module(&imp.key)
+                            ),
                             *span,
                         );
                     }
@@ -726,7 +745,8 @@ impl Checker {
                 };
                 let msg = match imp {
                     Imported::Module(k) => format!(
-                        "`{bare}` is already the name of an imported module (`{k}`): pick another name, or import the module `as` something else"
+                        "`{bare}` is already the name of an imported module (`{}`): pick another name, or import the module `as` something else",
+                        shown_module(k)
                     ),
                     Imported::Item(q) => format!(
                         "`{bare}` is already imported (`{q}`, with `.{{{bare}}}`): pick another name, or leave it out of the import"
@@ -996,7 +1016,10 @@ impl Checker {
         else {
             return;
         };
-        if !matches!(self.global_name(name).as_str(), "list.sum" | "list.product") {
+        if !matches!(
+            self.global_name(name).as_str(),
+            "std.list.sum" | "std.list.product"
+        ) {
             return;
         }
         self.type_of_types.push(t.clone());
@@ -1025,7 +1048,7 @@ impl Checker {
             return;
         }
         let stored = self.global_name(name);
-        if !matches!(stored.as_str(), "list.sum" | "list.product")
+        if !matches!(stored.as_str(), "std.list.sum" | "std.list.product")
             || !self.globals.contains_key(&stored)
         {
             return;
@@ -1496,7 +1519,9 @@ impl Checker {
                         .collect();
                     self.fn_type_bounds.insert(self.global_count, kinds);
                 }
-                if def.intrinsic && !crate::interp::stdlib::exists(&name) {
+                if def.intrinsic
+                    && !crate::interp::stdlib::exists(crate::interp::stdlib::intrinsic_name(&name))
+                {
                     return err(
                         format!("`extern fn {name}`: there is no built-in implementation with that name"),
                         def.span,
@@ -1652,8 +1677,10 @@ impl Checker {
                 Res::Builtin(b) => Some((format!("`{b}`"), effect(b))),
                 Res::Global(g) => match self.fn_defs.get(&g) {
                     Some(f) if f.intrinsic => {
-                        let n = f.name.clone().unwrap_or_default();
-                        let e = effect(&n);
+                        let stored = f.name.clone().unwrap_or_default();
+                        // Shown as a program writes it: `fs.read_file`.
+                        let n = crate::interp::stdlib::intrinsic_name(&stored);
+                        let e = effect(n);
                         Some((format!("`{n}`"), e))
                     }
                     Some(_) => self
@@ -2047,8 +2074,10 @@ impl Checker {
                 });
                 let hint = match (public, alias) {
                     (true, Some(a)) => format!(": write `{a}.{name}`"),
-                    (true, None) => format!(": import module `{module}` to use it"),
-                    (false, _) => format!(", which is private to module `{module}`"),
+                    (true, None) => format!(": import module `{}` to use it", shown_module(module)),
+                    (false, _) => {
+                        format!(", which is private to module `{}`", shown_module(module))
+                    }
                 };
                 return err(
                     format!("unknown name `{name}` here (it's a variant of `{en}`{hint})"),

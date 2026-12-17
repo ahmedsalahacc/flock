@@ -1,2 +1,2 @@
 // Modules can not import each other in a circle.
-import "./modules/cycle_a.flk"
+import "modules/cycle_a"

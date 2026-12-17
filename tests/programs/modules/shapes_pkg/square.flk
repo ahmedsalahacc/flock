@@ -1,0 +1,7 @@
+// Another file of the same module: it shares the private names.
+fn square(x: float) -> float { return x * x }
+
+pub fn square_area(side: float) -> float { return square(side) }
+
+// Uses `Circle` from circle.flk without importing anything.
+pub fn unit() -> Circle { return Circle { r: 1.0 } }

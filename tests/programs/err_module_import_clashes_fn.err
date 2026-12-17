@@ -1,4 +1,4 @@
-error[check]: `dist` is already imported (`scope_dist.dist`, with `.{dist}`): pick another name, or leave it out of the import
+error[check]: `dist` is already imported (`modules.scope_dist.dist`, with `.{dist}`): pick another name, or leave it out of the import
  --> tests/programs/err_module_import_clashes_fn.flk:3:1
   |
 3 | fn dist() -> int { return 2 }

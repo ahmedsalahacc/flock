@@ -1,0 +1,4 @@
+// QA on #23: a module whose name would be a keyword loaded, but `match.h()`
+// could never be written. It needs `as` now.
+import "modules/match"
+show(1)

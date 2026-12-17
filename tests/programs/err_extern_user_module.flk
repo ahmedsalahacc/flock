@@ -1,4 +1,4 @@
 // QA on #21: a program's own module could declare `extern fn` and bind a
 // std intrinsic with any signature. Only the standard library may.
-import "./modules/fake/random.flk"
+import "modules/fake/random"
 show(len(random.mix("x")))
