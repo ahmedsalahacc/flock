@@ -53,10 +53,14 @@ static BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// index `i - 1`.
 static SOURCES: Mutex<Vec<(String, Arc<str>)>> = Mutex::new(Vec::new());
 
+/// The main program's file, so a folder module can't include it.
+static MAIN_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// Reads a program file and remembers its folder, where the search for the
 /// project root starts.
 pub fn read_program_file(path: &str) -> std::io::Result<String> {
     let text = std::fs::read_to_string(path)?;
+    *MAIN_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Path::new(path).canonicalize().ok();
     let dir = Path::new(path)
         .parent()
         .map(Path::to_path_buf)
@@ -68,6 +72,8 @@ pub fn read_program_file(path: &str) -> std::io::Result<String> {
 /// The project root for a program in `dir`: the nearest folder at or
 /// above it with a `flock.mod` file, or `dir` itself.
 pub fn project_root(dir: &Path) -> PathBuf {
+    // `a/../b` is `b`: walking up `a/../b` would look in `a` too.
+    let dir = &normalize(dir);
     let start = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -145,11 +151,17 @@ pub fn load(source: &str) -> Result<(Program, String), FlockError> {
     // an earlier entry still runs, and its errors still need the file.
     let mut main = crate::parser::parse(crate::lexer::lex(&main_text)?)?;
     no_extern(&main)?;
+    let main_file = match files {
+        Files::Disk(_) => MAIN_FILE.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        Files::Given(..) => None,
+    };
     let mut loader = Loader {
         files,
         modules: Vec::new(),
         keys: HashMap::new(),
         loading: Vec::new(),
+        owners: HashMap::new(),
+        main_file,
     };
     loader.visit(&mut main)?;
     if loader.modules.is_empty() {
@@ -233,11 +245,16 @@ impl Files {
                         Ok(Some(vec![(file, text)]))
                     }
                     (false, true) => {
+                        // Only real `.flk` files: not hidden ones (an
+                        // editor's `.#a.flk` lock link), folders named
+                        // `x.flk`, or links to nothing.
                         let mut names: Vec<String> = std::fs::read_dir(&as_dir)
                             .map_err(|e| format!("can't read the folder {}: {e}", shown(&as_dir)))?
                             .filter_map(|e| e.ok())
                             .map(|e| e.file_name().to_string_lossy().to_string())
-                            .filter(|n| n.ends_with(".flk"))
+                            .filter(|n| {
+                                n.ends_with(".flk") && !n.starts_with('.') && as_dir.join(n).is_file()
+                            })
                             .collect();
                         names.sort();
                         if names.is_empty() {
@@ -277,6 +294,10 @@ struct Loader {
     keys: HashMap<String, String>,
     /// Modules being loaded, to catch import cycles.
     loading: Vec<String>,
+    /// Each loaded file (path from the root) → the module it's part of.
+    owners: HashMap<String, String>,
+    /// The main program's file, when it's read from disk.
+    main_file: Option<PathBuf>,
 }
 
 /// `extern fn` binds a function the interpreter implements in Rust, by
@@ -305,9 +326,12 @@ impl Loader {
                 continue;
             };
             // The prefix is the whole path, so two `util` folders in
-            // different places are different modules.
+            // different places are different modules; the standard
+            // library's start with `std.`, which no project path can (see
+            // `check_import_path`), so a project's `list.flk` isn't
+            // `std.list`.
             let (key, shown) = match &imp.path {
-                ImportPath::Std(name) => (name.clone(), format!("std.{name}")),
+                ImportPath::Std(name) => (format!("std.{name}"), format!("std.{name}")),
                 ImportPath::Project(path) => (path.replace('/', "."), format!("\"{path}\"")),
             };
             if self.loading.contains(&key) {
@@ -353,6 +377,29 @@ impl Loader {
                     Err(msg) => return Err(FlockError::check(msg, imp.span)),
                 },
             };
+            for (rel, _) in &files {
+                // `import "app"` from app/main.flk would include the program
+                // itself.
+                if let (ImportPath::Project(_), Some(main)) = (&imp.path, &self.main_file) {
+                    if self.files.root().join(rel).canonicalize().ok().as_ref() == Some(main) {
+                        return Err(FlockError::check(
+                            format!("{shown} is the folder this program's own file is in ({rel}): a program can't import its own folder; move the code it needs into another folder"),
+                            imp.span,
+                        ));
+                    }
+                }
+                // `import "geometry"` and `import "geometry/point"`: the
+                // same file would be loaded twice, as two modules.
+                if let Some(other) = self.owners.get(rel) {
+                    return Err(FlockError::check(
+                        format!("{rel} is already part of module {other}, so it can't also be imported as {shown}: import one or the other"),
+                        imp.span,
+                    ));
+                }
+            }
+            for (rel, _) in &files {
+                self.owners.insert(rel.clone(), shown.clone());
+            }
             // Parse each file, then put them together as one module.
             let mut module = Program {
                 stmts: Vec::new(),

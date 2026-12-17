@@ -1159,3 +1159,121 @@ fn fix_fs_remove_dir_symlink() {
     assert!(ok, "{err}");
     assert_eq!(out, "Ok(()) false true\n");
 }
+
+/// Writes `files` (path → text) under a fresh project folder with a
+/// `flock.mod`, and returns the folder.
+fn project(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = temp_dir(name);
+    fs::write(dir.join("flock.mod"), "").unwrap();
+    for (path, text) in files {
+        let p = dir.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+// QA on #23: a project module named like a std module (`list`) got the
+// same prefix as `std.list`, so each hid the other: "module list has no
+// chunks" inside std/pods.flk, or a false circle error. The standard
+// library's prefixes now start with `std.`.
+#[test]
+fn fix_project_module_named_like_std() {
+    let dir = project(
+        "stdnames",
+        &[
+            (
+                "list.flk",
+                "import std.list\npub fn hello(xs: [int]) -> int { return list.sum(xs) }\n",
+            ),
+            (
+                "main.flk",
+                "import \"list\"\nimport std.pods\nimport std.list as sl\nshow(list.hello([1, 2]), pods.pmap([1, 2], (x) => x * 10), sl.sum([3]))\n",
+            ),
+            (
+                "swapped.flk",
+                "import std.pods\nimport \"list\"\nshow(list.hello([4]), len(pods.pmap([1], (x) => x)))\n",
+            ),
+        ],
+    );
+    let (_, ok, out, err) = flock_timed(&["run", "main.flk"], &dir, 60);
+    assert!(ok, "{err}");
+    assert_eq!(out, "3 [10, 20] 3\n");
+    let (_, ok, out, err) = flock_timed(&["run", "swapped.flk"], &dir, 60);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "4 1\n");
+}
+
+// QA on #23: a folder module failed because of an entry that isn't a real
+// `.flk` file: an editor's dangling `.#a.flk` lock link, or a folder named
+// `x.flk`.
+#[cfg(unix)]
+#[test]
+fn fix_folder_module_skips_odd_entries() {
+    let dir = project(
+        "oddentries",
+        &[
+            ("geo/a.flk", "pub fn one() -> int { return 1 }\n"),
+            ("geo/x.flk/readme.txt", "not a module file\n"),
+            ("main.flk", "import \"geo\"\nshow(geo.one())\n"),
+        ],
+    );
+    std::os::unix::fs::symlink("user@host.1234", dir.join("geo/.#a.flk")).unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "main.flk"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "1\n");
+}
+
+// QA on #23: `import "app"` from app/main.flk pulled in main.flk itself
+// and gave a misleading circle error; and `import "geometry"` with
+// `import "geometry/point"` loaded point.flk twice, as two modules.
+#[test]
+fn fix_folder_module_self_and_double_import() {
+    let dir = project(
+        "selfimport",
+        &[
+            ("app/main.flk", "import \"app\"\nshow(1)\n"),
+            ("app/util.flk", "pub fn two() -> int { return 2 }\n"),
+            (
+                "geometry/point.flk",
+                "show(\"loaded\")\npub fn p() -> int { return 3 }\n",
+            ),
+            ("geometry/line.flk", "pub fn l() -> int { return 4 }\n"),
+            (
+                "both.flk",
+                "import \"geometry\"\nimport \"geometry/point\"\nshow(geometry.p())\n",
+            ),
+        ],
+    );
+    let (_, ok, _, err) = flock_timed(&["run", "app/main.flk"], &dir, 30);
+    assert!(!ok);
+    assert!(
+        err.contains("is the folder this program's own file is in (app/main.flk)"),
+        "{err}"
+    );
+    let (_, ok, out, err) = flock_timed(&["run", "both.flk"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("geometry/point.flk is already part of module \"geometry\""),
+        "{err}"
+    );
+}
+
+// QA on #23: the search for `flock.mod` walked up `a/../b` through `a`, so
+// an `a/flock.mod` became the root of a program in `b`.
+#[test]
+fn fix_project_root_normalizes_path() {
+    let dir = temp_dir("rootdots");
+    fs::create_dir_all(dir.join("a")).unwrap();
+    fs::create_dir_all(dir.join("b")).unwrap();
+    fs::write(dir.join("a/flock.mod"), "").unwrap();
+    fs::write(dir.join("b/util.flk"), "pub fn n() -> int { return 7 }\n").unwrap();
+    fs::write(dir.join("b/main.flk"), "import \"util\"\nshow(util.n())\n").unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "a/../b/main.flk"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "7\n");
+}

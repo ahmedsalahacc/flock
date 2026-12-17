@@ -106,7 +106,7 @@ mygame/
     enemies.flk         // import "geometry" here means mygame/geometry/ too
 ```
 
-**A module is a file or a folder.** `import "geometry"` loads `geometry.flk`, or, if there's a folder `geometry/`, every `.flk` file directly in it, together as one module: they share their names (private ones too) without importing each other, so a big module can be split into files. Having both `geometry.flk` and `geometry/` is an error.
+**A module is a file or a folder.** `import "geometry"` loads `geometry.flk`, or, if there's a folder `geometry/`, every `.flk` file directly in it, together as one module: they share their names (private ones too) without importing each other, so a big module can be split into files. Hidden files (names starting with `.`, such as an editor's lock files) are left out. Having both `geometry.flk` and `geometry/` is an error, and so is importing a file that's already part of an imported folder module (`import "geometry"` with `import "geometry/point"`), or the folder the main file is in. A project folder can't be named `std`: that name is the standard library's.
 
 In a module, **`pub`** marks what other modules may use; everything else stays private to the module:
 
@@ -118,7 +118,7 @@ fn sq(x: float) -> float { return x * x }   // private to the module
 ```
 
 - **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` or `geometry.Shape.Ring(...)` (also `geometry.Rect { w: 1.0, h: 2.0 }` and `geometry.Shape.Rect { ... }` for a variant with named fields, and both forms in patterns). `.{a, b}` after the import lets you write `a` and `b` alone; `.{Shape}` also lets you write `Shape`'s variants alone.
-- **The module's name** is the last part of its path (`enemies` for `"game/enemies"`), or `std.<name>`'s `<name>` (`math`); `as` picks another one. Two modules with the same last part (`"game/util"`, `"ui/util"`, or `std.math` and `"lib/math"`) are different modules: import one of them `as` another name.
+- **The module's name** is the last part of its path (`enemies` for `"game/enemies"`), or `std.<name>`'s `<name>` (`math`); `as` picks another one, and is needed when that last part is a keyword (`import "x/match" as matching`). Two modules with the same last part (`"game/util"`, `"ui/util"`, or `std.math` and `"lib/math"`) are different modules: import one of them `as` another name.
 - **Each module has its own top-level names**, so two modules can both have a `sq` function, and so can your program. A module sees only its own names, what it imports, the built-ins and `Option`/`Result`: never the program's own top-level names, and never another module's private ones (including its enums' variants).
 - **No hidden clashes:** an import's name can't also be a top-level name of the same file (`import std.math` and `let math = ...`, or `.{dist}` and `fn dist`), and two imports can't have the same name: give one another name with `as`. Inside a function, a local variable may still hide a module's name.
 - **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.

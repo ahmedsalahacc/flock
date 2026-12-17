@@ -32,6 +32,11 @@ pub enum Keyword {
     As,
 }
 
+/// Is `word` one of Flock's keywords?
+pub fn is_keyword(word: &str) -> bool {
+    Keyword::from_str(word).is_some()
+}
+
 impl Keyword {
     fn from_str(s: &str) -> Option<Keyword> {
         Some(match s {
