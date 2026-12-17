@@ -51,6 +51,12 @@ fn check_import_path(path: &str, span: Span) -> Result<String, FlockError> {
     if path.starts_with("./") || path.ends_with(".flk") {
         return bad("an import names a module, not a file", no_ext.to_string());
     }
+    if path == "std" || path.starts_with("std/") {
+        return Err(FlockError::syntax(
+            format!("`{path}`: `std` is the standard library's name, so a project folder can't use it: write `import std.<module>`, or rename the folder"),
+            span,
+        ));
+    }
     for part in path.split('/') {
         let ok = part
             .chars()
@@ -1510,7 +1516,8 @@ impl Parser {
         Ok(arms)
     }
 
-    /// After `import`: `std.math`, `"./x.flk"`, then `.{a, b}` and `as m`.
+    /// After `import`: `std.math` or `"game/enemies"`, then `.{a, b}` and
+    /// `as m`.
     fn import(&mut self, span: Span) -> Result<Import, FlockError> {
         let path = match self.peek_kind().clone() {
             TokenKind::Str(path) => {
@@ -1556,7 +1563,17 @@ impl Parser {
         } else {
             match &path {
                 ImportPath::Std(name) => name.clone(),
-                ImportPath::Project(p) => p.rsplit('/').next().unwrap_or(p).to_string(),
+                ImportPath::Project(p) => {
+                    let last = p.rsplit('/').next().unwrap_or(p);
+                    // `import "x/match"`: `match.f()` could never be written.
+                    if crate::lexer::is_keyword(last) {
+                        return Err(FlockError::syntax(
+                            format!("the module's name would be `{last}`, which is a keyword, so it couldn't be used: give it another name with `as`, like `import \"{p}\" as {last}_mod`"),
+                            span,
+                        ));
+                    }
+                    last.to_string()
+                }
             }
         };
         Ok(Import {

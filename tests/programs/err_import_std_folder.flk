@@ -1,0 +1,4 @@
+// `std` is the standard library's name: a project path can't start with it
+// (its modules' prefixes would clash with the library's).
+import "std/math"
+show(1)

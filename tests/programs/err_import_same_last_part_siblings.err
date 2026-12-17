@@ -1,0 +1,5 @@
+error[check]: `util` is already imported here (module `modules/clash/game/util`): give this one another name with `as`
+ --> tests/programs/modules/clash/siblings/b.flk:2:1
+  |
+2 | import "modules/clash/ui/util"
+  | ^^^^^^

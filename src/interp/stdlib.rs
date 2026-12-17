@@ -101,6 +101,13 @@ const NAMES: &[&str] = &[
     "pods.cores",
 ];
 
+/// The Rust function an `extern fn` stands for: a standard library module's
+/// names are stored as `std.<module>.<name>`, and the table below leaves
+/// out the `std.`.
+pub fn intrinsic_name(stored: &str) -> &str {
+    stored.strip_prefix("std.").unwrap_or(stored)
+}
+
 pub fn exists(name: &str) -> bool {
     NAMES.contains(&name)
 }

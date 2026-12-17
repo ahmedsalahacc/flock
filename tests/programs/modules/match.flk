@@ -1,0 +1,2 @@
+// For err_import_keyword_name.flk: a module whose name is a keyword.
+pub fn h() -> int { return 1 }

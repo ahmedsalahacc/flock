@@ -1,0 +1,4 @@
+// QA on #23: and across the files of one folder module, which share their
+// imports.
+import "modules/clash/siblings"
+show(siblings.a())
