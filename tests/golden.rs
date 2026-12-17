@@ -1277,3 +1277,35 @@ fn fix_project_root_normalizes_path() {
     assert!(ok, "{err}");
     assert_eq!(out, "7\n");
 }
+
+// QA re-review of #23: the double-import check compared paths, so a folder
+// reached through a symlink (`lnk/geo2 -> ../geo`) loaded the same files as
+// a second module. It compares the files' real paths now.
+#[cfg(unix)]
+#[test]
+fn fix_folder_module_through_symlink() {
+    let dir = project(
+        "symlinkmod",
+        &[
+            (
+                "geo/a.flk",
+                "show(\"loaded\")\npub fn one() -> int { return 1 }\n",
+            ),
+            (
+                "main.flk",
+                "import \"geo\"\nimport \"lnk/geo2\"\nshow(geo.one(), geo2.one())\n",
+            ),
+        ],
+    );
+    fs::create_dir_all(dir.join("lnk")).unwrap();
+    std::os::unix::fs::symlink("../geo", dir.join("lnk/geo2")).unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "main.flk"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!ok, "loaded twice:\n{out}");
+    assert!(
+        err.contains(
+            "lnk/geo2/a.flk (the same file as geo/a.flk) is already part of module \"geo\""
+        ),
+        "{err}"
+    );
+}

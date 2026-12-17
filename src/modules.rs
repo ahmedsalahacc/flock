@@ -294,8 +294,9 @@ struct Loader {
     keys: HashMap<String, String>,
     /// Modules being loaded, to catch import cycles.
     loading: Vec<String>,
-    /// Each loaded file (path from the root) → the module it's part of.
-    owners: HashMap<String, String>,
+    /// Each loaded file (see `file_id`) → its path from the root, and the
+    /// module it's part of.
+    owners: HashMap<PathBuf, (String, String)>,
     /// The main program's file, when it's read from disk.
     main_file: Option<PathBuf>,
 }
@@ -318,6 +319,19 @@ fn no_extern(program: &Program) -> Result<(), FlockError> {
 }
 
 impl Loader {
+    /// A file's identity: its real path on disk (symlinks followed), or its
+    /// path from the root for an isolated pod's given files and the
+    /// standard library.
+    fn file_id(&self, rel: &str) -> PathBuf {
+        match &self.files {
+            Files::Disk(root) => root
+                .join(rel)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(rel)),
+            Files::Given(..) => PathBuf::from(rel),
+        }
+    }
+
     /// Loads the modules `program` imports (and theirs), and fills in each
     /// import's module prefix.
     fn visit(&mut self, program: &mut Program) -> Result<(), FlockError> {
@@ -389,16 +403,24 @@ impl Loader {
                     }
                 }
                 // `import "geometry"` and `import "geometry/point"`: the
-                // same file would be loaded twice, as two modules.
-                if let Some(other) = self.owners.get(rel) {
+                // same file would be loaded twice, as two modules. Compared
+                // by the file's real path, so a folder reached through a
+                // symlink is the same folder.
+                if let Some((first, other)) = self.owners.get(&self.file_id(rel)) {
+                    let same = if first == rel {
+                        rel.clone()
+                    } else {
+                        format!("{rel} (the same file as {first})")
+                    };
                     return Err(FlockError::check(
-                        format!("{rel} is already part of module {other}, so it can't also be imported as {shown}: import one or the other"),
+                        format!("{same} is already part of module {other}, so it can't also be imported as {shown}: import one or the other"),
                         imp.span,
                     ));
                 }
             }
             for (rel, _) in &files {
-                self.owners.insert(rel.clone(), shown.clone());
+                self.owners
+                    .insert(self.file_id(rel), (rel.clone(), shown.clone()));
             }
             // Parse each file, then put them together as one module.
             let mut module = Program {
