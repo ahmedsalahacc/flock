@@ -166,7 +166,7 @@ Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)
 |---|---|
 | `print(text)` | prints without a newline (`show` adds one) |
 | `eprint(text)` | prints a line to standard error |
-| `read_line()` | `Option[str]`: the next line of input without its line ending, or `None` at the end of the input |
+| `read_line()` | `Option[str]`: the next line of input without its line ending, or `None` at the end of the input. Inside `pod[isolated]` it's an error: read the input in the main program and pass it to the pod |
 
 ## `std.fs`
 
@@ -195,7 +195,7 @@ match fs.read_lines("todo.txt") {
 
 | Function | |
 |---|---|
-| `args()` | `[str]`: the words after the file name, `flock run main.flk a b` gives `["a", "b"]` (empty inside an isolated pod) |
+| `args()` | `[str]`: the words after the file name, `flock run main.flk a b` gives `["a", "b"]` (also inside an isolated pod). Every word after the file is the program's, `--trace` included: flock's `--trace` goes before the file |
 | `env(name)` | `Option[str]`: an environment variable |
 
 ## `std.time`
@@ -234,7 +234,7 @@ Every function has an **effect**, worked out by the checker from what it calls:
 | Effect | Means | Built-ins with it |
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
-| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `thread_id`, `pod_id` |
+| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `thread_id`, `pod_id` |
 | io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
@@ -260,7 +260,7 @@ tests/std/list_test.flk
 13 passed, 1 failed
 ```
 
-A test fails when it stops with an error, usually a failed `assert` or `assert_eq`. The file's top-level code runs first; `main` is not called. The exit code is non-zero when anything fails. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
+A test fails when it stops with an error, usually a failed `assert` or `assert_eq`; calling `exit()` while testing fails it too. The file's top-level code runs first; `main` is not called. In a folder, every `.flk` file is tested, in the folders inside it too (but not through a symlinked folder). The exit code is non-zero when anything fails, and 2 when a folder can't be read. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
 
 ---
 

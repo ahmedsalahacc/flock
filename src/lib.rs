@@ -172,6 +172,7 @@ impl Session {
     /// A test fails when it stops with an error (like a failed `assert`).
     pub fn run_tests(&mut self, source: &str) -> Result<Vec<TestResult>, FlockError> {
         self.test_mode = true;
+        self.interp.runtime().set_testing();
         self.run(source)?;
         let mut results = Vec::new();
         for (name, slot, span) in std::mem::take(&mut self.tests) {
@@ -251,6 +252,8 @@ pub fn run_worker() -> std::process::ExitCode {
         }
     };
 
+    interp::stdlib::set_in_worker();
+    interp::stdlib::set_args(req.program_args.clone());
     // Check the same program, in the same order, as the parent did.
     let rt = Runtime::new(Box::new(wire::LineFramer::new(stdout.clone())), req.trace);
     let mut checker = Checker::new(req.repl);

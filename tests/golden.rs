@@ -944,3 +944,189 @@ fn read_line_from_stdin() {
     assert!(ok, "{err}");
     assert_eq!(out, "name? Some(\"Ada\") Some(\"Bob\") None\n");
 }
+
+/// Runs `flock` with `args` in `dir`, killing it after `secs` seconds.
+/// Returns (finished in time, success, stdout, stderr).
+fn flock_timed(args: &[&str], dir: &Path, secs: u64) -> (bool, bool, String, String) {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run flock");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().expect("wait") {
+            break Some(s);
+        }
+        if start.elapsed().as_secs() >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    let _ = child.stdout.take().unwrap().read_to_string(&mut out);
+    let _ = child.stderr.take().unwrap().read_to_string(&mut err);
+    (
+        status.is_some(),
+        status.is_some_and(|s| s.success()),
+        normalize(&out),
+        normalize(&err),
+    )
+}
+
+/// A fresh temporary folder for one test.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("flock-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+// QA on #22: `io.read_line()` in `pod[isolated]` hung forever: the worker's
+// stdin is the pipe its request came in on. It's an error at the call now.
+#[test]
+fn fix_isolated_read_line_doesnt_hang() {
+    let dir = temp_dir("isoread");
+    fs::write(
+        dir.join("r.flk"),
+        "import std.io\nfn ask() -> Option[str] { return io.read_line() }\nshow(await pod[isolated] ask())\n",
+    )
+    .unwrap();
+    let (done, ok, out, err) = flock_timed(&["run", "r.flk"], &dir, 20);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(done, "it hung:\n{out}{err}");
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("an isolated pod has no input to read"),
+        "{err}"
+    );
+}
+
+// QA on #22: `flock run tool.flk --trace x` removed `--trace` from the
+// program's arguments and turned tracing on. Only before the file is it
+// flock's option.
+#[test]
+fn fix_trace_after_file_is_the_programs() {
+    let dir = temp_dir("tracearg");
+    fs::write(
+        dir.join("a.flk"),
+        "import std.env\nfn one() -> int { return 1 }\nshow(env.args(), await pod[thread] one())\n",
+    )
+    .unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "a.flk", "--trace", "x"], &dir, 30);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[\"--trace\", \"x\"] 1\n");
+    assert!(!err.contains("pod #"), "traced:\n{err}");
+    // Before the file it's still flock's.
+    let (_, ok, out, err) = flock_timed(&["run", "--trace", "a.flk", "y"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[\"y\"] 1\n");
+    assert!(err.contains("pod #"), "not traced:\n{err}");
+}
+
+// QA on #22: `env.args()` was `[]` inside `pod[isolated]`.
+#[test]
+fn fix_isolated_pod_sees_args() {
+    let dir = temp_dir("isoargs");
+    fs::write(
+        dir.join("p.flk"),
+        "import std.env\nfn args() -> [str] { return env.args() }\nshow(await pod[isolated] args(), env.args())\n",
+    )
+    .unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "p.flk", "a", "b"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[\"a\", \"b\"] [\"a\", \"b\"]\n");
+}
+
+// QA on #22: an `exit()` in `flock test` ended the whole run early, with no
+// summary and exit code 0. It now fails that test (or that file) only.
+#[test]
+fn fix_exit_in_flock_test() {
+    let dir = temp_dir("testexit");
+    fs::write(
+        dir.join("a_top.flk"),
+        "exit(0)\nfn test_never() { assert(true) }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b_test.flk"),
+        "fn test_exits() { exit(0) }\nfn test_fine() { assert(true) }\n",
+    )
+    .unwrap();
+    fs::write(dir.join("c_ok.flk"), "fn test_last() { assert(true) }\n").unwrap();
+    let (done, ok, out, err) = flock_timed(&["test", "."], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(done, "{out}{err}");
+    assert!(!ok, "a run with failures must fail:\n{out}{err}");
+    assert!(out.contains("  FAIL  test_exits"), "{out}");
+    assert!(
+        out.contains("`exit(0)` was called while testing"),
+        "{out}{err}"
+    );
+    assert!(out.contains("  ok    test_fine"), "{out}");
+    assert!(out.contains("  ok    test_last"), "{out}");
+    assert_eq!(out.lines().last(), Some("2 passed, 2 failed"), "{out}");
+}
+
+// QA on #22: `flock test` followed symlinked folders (`loop -> ..` recursed
+// until the stack overflowed) and ignored folders it couldn't read.
+#[cfg(unix)]
+#[test]
+fn fix_flock_test_folder_errors() {
+    let dir = temp_dir("testloop");
+    fs::create_dir_all(dir.join("t")).unwrap();
+    fs::write(dir.join("t/a.flk"), "fn test_a() { assert(true) }\n").unwrap();
+    std::os::unix::fs::symlink("..", dir.join("t/loop")).unwrap();
+    let (done, ok, out, err) = flock_timed(&["test", "t"], &dir, 30);
+    assert!(done && ok, "{out}{err}");
+    // Exactly once: following the link found the same file again and again.
+    assert_eq!(out.lines().last(), Some("1 passed, 0 failed"), "{out}");
+    // A folder it can't read is an error (exit code 2), not "0 passed".
+    // (Root can read anything, so this part needs another user.)
+    let root = Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| o.stdout == b"0\n")
+        .unwrap_or(true);
+    if !root {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(dir.join("secret")).unwrap();
+        fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o000)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_flock"))
+            .args(["test", "secret"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// QA on #22: `fs.remove` on a symlink to a folder failed ("Not a
+// directory"): it removes the link now, and leaves the folder.
+#[cfg(unix)]
+#[test]
+fn fix_fs_remove_dir_symlink() {
+    let dir = temp_dir("rmlink");
+    fs::create_dir_all(dir.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
+    fs::write(
+        dir.join("r.flk"),
+        "import std.fs\nshow(fs.remove(\"link\"), fs.exists(\"link\"), fs.exists(\"real\"))\n",
+    )
+    .unwrap();
+    let (_, ok, out, err) = flock_timed(&["run", "r.flk"], &dir, 30);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Ok(()) false true\n");
+}

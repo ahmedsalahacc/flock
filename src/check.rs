@@ -1642,7 +1642,10 @@ impl Checker {
             return None;
         }
         let def = self.fn_defs.get(&slot)?;
-        let mut d = Defs::default();
+        let mut d = Defs {
+            collect_calls: true,
+            ..Defs::default()
+        };
         d.add_body(&def.body);
         for (res, name, span) in d.calls {
             let found = match res {

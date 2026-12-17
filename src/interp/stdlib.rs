@@ -112,6 +112,8 @@ pub fn effect(name: &str) -> Effect {
         // or which thread runs: a different answer on different runs.
         "time.now" | "time.clock" | "random.random_seed" | "env.args" | "env.env"
         | "pods.cores" | "clock" | "thread_id" | "pod_id" => Effect::Nondet,
+        // Which pod finishes first, or in time, depends on timing.
+        "pods.await_any" | "pods.await_timeout" => Effect::Nondet,
         _ if name.starts_with("io.") || name.starts_with("fs.") => Effect::Io,
         "time.sleep" | "show" | "exit" => Effect::Io,
         _ => Effect::Pure,
@@ -145,6 +147,18 @@ static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn set_args(args: Vec<String>) {
     *ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
+}
+
+pub fn program_args() -> Vec<String> {
+    ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Set in `flock __worker`: this process runs one isolated pod, and its
+/// stdin is the pipe its request came in on, not the program's input.
+static IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_in_worker() {
+    IN_WORKER.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A Result for a file operation: `Ok(v)`, or `Err` with a message that
@@ -599,6 +613,12 @@ impl Interpreter {
                 Value::Unit
             }
             "io.read_line" => {
+                if IN_WORKER.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(rt(
+                        "an isolated pod has no input to read: read it in the main program and pass it to the pod",
+                        span,
+                    ));
+                }
                 self.rt.flush();
                 let mut line = String::new();
                 match std::io::stdin().read_line(&mut line) {
@@ -647,7 +667,10 @@ impl Interpreter {
             },
             "fs.remove" => {
                 let path = std::path::Path::new(text(&a[0]));
-                let r = if path.is_dir() {
+                // `symlink_metadata`: a link to a folder is removed as a
+                // link (the folder stays), not as a folder.
+                let is_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+                let r = if is_dir {
                     std::fs::remove_dir(path)
                 } else {
                     std::fs::remove_file(path)
@@ -660,7 +683,7 @@ impl Interpreter {
 
             // ---------- std.env ----------
             "env.args" => {
-                let args = ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let args = program_args();
                 strs(args.iter().map(String::as_str))
             }
             "env.env" => match std::env::var(text(&a[0])) {
