@@ -1,0 +1,33 @@
+import std.math
+import std.random
+import std.json
+import std.vec
+
+fn test_math() {
+  assert_eq(math.floor(-1.5), -2.0)
+  assert_eq(math.div(-7, 2), -4)
+  assert_eq(math.mod(-7, 2), 1)
+  assert_eq(math.clamp(15, 0, 10), 10)
+  assert_eq(math.sign(-0.5), -1.0)
+  assert(abs(math.sin(math.pi)) < 1e-12)
+}
+
+fn test_random_is_repeatable() {
+  let (a, _) = random.next_int(random.new(7), 1, 100)
+  let (b, _) = random.next_int(random.new(7), 1, 100)
+  assert_eq(a, b)
+  let (xs, _) = random.shuffle(random.new(1), [1, 2, 3, 4])
+  assert_eq(len(xs), 4)
+}
+
+fn test_json_round_trip() {
+  let text = "{{\"a\":[1,2.5,true,null],\"b\":\"x\\ny\"}}"
+  let v = match json.parse(text) { Ok(v) => v, Err(e) => json.Str(e) }
+  assert_eq(json.stringify(v), text)
+  assert_eq(json.field(v, "b"), Some(json.Str("x\ny")))
+}
+
+fn test_vec() {
+  assert_eq(vec.length(vec.vec2(3.0, 4.0)), 5.0)
+  assert_eq(vec.cross(vec.vec3(1.0, 0.0, 0.0), vec.vec3(0.0, 1.0, 0.0)), vec.vec3(0.0, 0.0, 1.0))
+}

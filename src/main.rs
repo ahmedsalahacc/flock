@@ -12,9 +12,10 @@ const HELP: &str = "\
 Flock — a small functional language
 
 USAGE:
-    flock run <file.flk>    Check and run a program
+    flock run <file.flk> [args]  Check and run a program (args: see std.env)
     flock run --trace <f>   ...and log when pods start, finish and are awaited
     flock check <file.flk>  Check a program for errors without running it
+    flock test <file|dir>   Run every test_* function in the file(s)
     flock gpus              List the GPUs Flock can use for pod[gpu]
     flock gpu-plan <f> [--wgsl]  Show how pod[gpu] functions become GPU kernels
     flock bench <file.flk>  Run a program with every pod call inline, on threads,
@@ -37,11 +38,14 @@ fn main() -> ExitCode {
 
 fn cli() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // `--trace` is an option of `flock run` only.
+    // `--trace` is an option of `flock run` only, before the file: after
+    // the file, every word is the program's (`env.args()`).
     let mut trace = false;
     if args.first().map(String::as_str) == Some("run") {
-        trace = args.iter().any(|a| a == "--trace");
-        args.retain(|a| a != "--trace");
+        while args.get(1).map(String::as_str) == Some("--trace") {
+            trace = true;
+            args.remove(1);
+        }
     } else if args.iter().any(|a| a == "--trace") {
         eprintln!(
             "error: `--trace` only works with `flock run`, e.g. `flock run --trace main.flk`"
@@ -50,7 +54,11 @@ fn cli() -> ExitCode {
     }
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
-            Some(path) => run_file(path, trace),
+            Some(path) => {
+                // The words after the file are the program's (`env.args()`).
+                flock::interp::stdlib::set_args(args[2..].to_vec());
+                run_file(path, trace)
+            }
             None => {
                 eprintln!("error: `flock run` needs a file, e.g. `flock run main.flk`");
                 ExitCode::from(2)
@@ -60,6 +68,13 @@ fn cli() -> ExitCode {
             Some(path) => check_file(path),
             None => {
                 eprintln!("error: `flock check` needs a file, e.g. `flock check main.flk`");
+                ExitCode::from(2)
+            }
+        },
+        Some("test") => match args.get(1) {
+            Some(path) => test(path),
+            None => {
+                eprintln!("error: `flock test` needs a file or a folder, e.g. `flock test tests/`");
                 ExitCode::from(2)
             }
         },
@@ -186,6 +201,94 @@ fn run_file(path: &str, trace: bool) -> ExitCode {
             eprint!("{}", err.render(path, &source));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `flock test`: runs every `test_*` function in a file, or in every
+/// `.flk` file in a folder (and the folders inside it).
+fn test(path: &str) -> ExitCode {
+    // A folder it can't read is an error, not "0 passed". Symlinked
+    // folders are skipped: `loop -> ..` would recurse forever.
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| {
+            format!(
+                "could not read the folder `{}`: {e}",
+                dir.to_string_lossy().replace('\\', "/")
+            )
+        })?;
+        let mut paths = Vec::new();
+        for e in entries {
+            let e = e.map_err(|e| format!("could not read the folder `{}`: {e}", dir.display()))?;
+            let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+            paths.push((e.path(), is_link));
+        }
+        paths.sort();
+        for (p, is_link) in paths {
+            if p.is_dir() {
+                if !is_link {
+                    collect(&p, out)?;
+                }
+            } else if p.extension().is_some_and(|e| e == "flk") {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    let root = std::path::Path::new(path);
+    let mut files = Vec::new();
+    if root.is_dir() {
+        if let Err(msg) = collect(root, &mut files) {
+            eprintln!("error: {msg}");
+            return ExitCode::from(2);
+        }
+    } else {
+        files.push(root.to_path_buf());
+    }
+    let (mut passed, mut failed) = (0, 0);
+    for file in files {
+        let shown = file.to_string_lossy().replace('\\', "/");
+        let source = match flock::modules::read_program_file(&shown) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: could not read `{shown}`: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let mut session = Session::new(Box::new(io::stdout()), false, false);
+        let results = match session.run_tests(&source) {
+            Ok(r) => r,
+            Err(err) => {
+                eprint!("{}", err.render(&shown, &source));
+                failed += 1;
+                continue;
+            }
+        };
+        if results.is_empty() {
+            continue;
+        }
+        let _ = io::stdout().flush();
+        println!("{shown}");
+        for t in results {
+            match t.error {
+                None => {
+                    passed += 1;
+                    println!("  ok    {}", t.name);
+                }
+                Some(err) => {
+                    failed += 1;
+                    println!("  FAIL  {} (line {})", t.name, t.span.line);
+                    for line in err.render(&shown, &source).lines() {
+                        println!("        {line}");
+                    }
+                }
+            }
+        }
+    }
+    println!("{passed} passed, {failed} failed");
+    if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

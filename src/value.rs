@@ -182,6 +182,45 @@ impl FutureCell {
         self.ready.notify_all();
     }
 
+    /// Has the pod finished (its result, or its GPU work, is in)?
+    pub fn is_done(&self) -> bool {
+        self.result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+            || self
+                .on_gpu
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+    }
+
+    /// Waits up to `limit` for the pod to finish; true if it has.
+    pub fn wait_done_for(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if slot.is_some()
+                || self
+                    .on_gpu
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            slot = self
+                .ready
+                .wait_timeout(slot, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// Block until the pod is done; a `pod[gpu]` result stays on the GPU.
     pub fn wait_ready(&self) -> Ready {
         self.awaited.store(true, Ordering::Relaxed);

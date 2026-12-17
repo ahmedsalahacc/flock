@@ -99,6 +99,30 @@ What the checker guarantees before anything runs:
 
 These are the rules `pod[...]` calls rely on: a pod always gets a snapshot, so moving a call to a thread (and later a process or the GPU) can't change its result.
 
+### The standard library
+
+```
+import std.fs
+import std.string
+import std.map
+
+fn count_words(path: str) -> Result[{str: int}, str] {
+  let text = fs.read_file(path)?            // `?` passes an Err on
+  var counts: {str: int} = {:}
+  for w in string.split(string.lower(text), " ") {
+    counts[w] = map.get_or(counts, w, 0) + 1
+  }
+  return Ok(counts)
+}
+
+match count_words("notes.txt") {
+  Ok(c) => show("{len(c)} different words"),
+  Err(e) => show("can't count: {e}"),
+}
+```
+
+Modules (`import`, `pub`), string interpolation, maps, sets, tuples, seeded random numbers, JSON and files: see [docs/STDLIB.md](docs/STDLIB.md). `flock test tests/std/` runs the library's own tests.
+
 ## Pods
 
 ```

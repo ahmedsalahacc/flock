@@ -1,0 +1,6 @@
+error[check]: `time.now` is not allowed in pod[gpu]: it's nondet (it can give a different answer on each run), and GPU code can only compute
+ --> tests/programs/err_gpu_effect_nondet.flk:4:19
+  |
+4 |   let t = time.now()
+  |                   ^
+  = note: `kernel` runs on the GPU because of `pod[gpu]` at line 7

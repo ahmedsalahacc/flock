@@ -1,0 +1,32 @@
+// std.pods: working with many pods at once. (`pod` is a keyword, hence `pods`.)
+
+import std.list
+
+// Waits for every future, and gives their values in the same order.
+pub fn await_all[T](fs: [Future[T]]) -> [T] {
+  return map(fs, (f) => await f)
+}
+
+// Waits for the first future to finish: its position and value.
+pub extern fn await_any[T](fs: [Future[T]]) -> (int, T)
+
+// The future's value, or None if it isn't done within `seconds`
+// (the pod keeps running; you can await it again later).
+pub extern fn await_timeout[T](f: Future[T], seconds: float) -> Option[T]
+
+// How many threads this computer can run at once.
+pub extern fn cores() -> int
+
+fn map_part[A, B](xs: [A], f: fn(A) -> B) -> [B] {
+  return map(xs, f)
+}
+
+// Like `map`, with the work split across thread pods, one part per core.
+// The results are in the same order as `xs`.
+pub fn pmap[A, B](xs: [A], f: fn(A) -> B) -> [B] {
+  if len(xs) == 0 { return [] }
+  let size = max(1, (len(xs) + cores() - 1) / cores())
+  let parts = list.chunks(xs, int(size))
+  let running = map(parts, (part) => pod[thread] map_part(part, f))
+  return list.flatten(await_all(running))
+}

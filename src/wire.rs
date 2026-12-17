@@ -435,6 +435,8 @@ pub struct Request {
     pub callee: Vec<u8>,
     pub args: Vec<u8>,
     pub span: Span,
+    /// `env.args()`: the words after the file in `flock run`.
+    pub program_args: Vec<String>,
 }
 
 impl Request {
@@ -453,6 +455,10 @@ impl Request {
             e.buf.extend_from_slice(part);
         }
         e.span(self.span);
+        e.u32(self.program_args.len() as u32);
+        for a in &self.program_args {
+            e.str(a);
+        }
         e.buf
     }
 
@@ -477,6 +483,11 @@ impl Request {
         let callee = part()?;
         let args = part()?;
         let span = d.span()?;
+        let n = d.u32()? as usize;
+        let mut program_args = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            program_args.push(d.str()?);
+        }
         Ok(Request {
             pod_id,
             trace,
@@ -486,6 +497,7 @@ impl Request {
             callee,
             args,
             span,
+            program_args,
         })
     }
 }
@@ -519,6 +531,8 @@ pub fn decode_values(buf: &[u8], defs: &Defs) -> DResult<Vec<Value>> {
 // ---------- frames ----------
 
 pub const F_OUTPUT: u8 = b'O';
+/// Output that isn't a whole line yet (`io.print("a")`): written as it is.
+pub const F_PARTIAL: u8 = b'P';
 pub const F_RESULT: u8 = b'R';
 
 pub fn write_frame(w: &mut dyn Write, tag: u8, payload: &[u8]) -> io::Result<()> {
@@ -607,7 +621,7 @@ impl<W: Write + Send> Write for LineFramer<W> {
         if !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-            write_frame(&mut *out, F_OUTPUT, &line)?;
+            write_frame(&mut *out, F_PARTIAL, &line)?;
         }
         Ok(())
     }
@@ -669,9 +683,11 @@ mod tests {
             callee: vec![3],
             args: vec![],
             span: Span::new(2, 5, 3),
+            program_args: vec!["a".into(), "b c".into()],
         };
         let back = Request::decode(&req.encode()).unwrap();
         assert_eq!(back.pod_id, 4);
+        assert_eq!(back.program_args, req.program_args);
         assert_eq!(back.sources, req.sources);
         assert_eq!(back.globals, vec![1, 2]);
         assert_eq!(back.span, Span::new(2, 5, 3));

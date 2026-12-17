@@ -34,6 +34,11 @@ const STD: &[(&str, &str)] = &[
     ("vec", include_str!("../std/vec.flk")),
     ("random", include_str!("../std/random.flk")),
     ("json", include_str!("../std/json.flk")),
+    ("io", include_str!("../std/io.flk")),
+    ("fs", include_str!("../std/fs.flk")),
+    ("env", include_str!("../std/env.flk")),
+    ("time", include_str!("../std/time.flk")),
+    ("pods", include_str!("../std/pods.flk")),
 ];
 
 /// The directory relative imports in the main program start from.

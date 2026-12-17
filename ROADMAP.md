@@ -38,7 +38,7 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 | REPL | `rustyline` |
 | Pod serialization | `serde` + `postcard` (or `bincode`) |
 | GPU | `wgpu`, `pollster`, `bytemuck` |
-| Maps and sets (Phase 7) | `im` (persistent collections) |
+| Maps and sets (Phase 7) | `imbl` (persistent sorted collections) |
 | Games (Phase 9) | `winit` (window, input), `wgpu` (2D drawing), `image`, `ab_glyph` (text), `rodio` (audio) |
 | Tests | `cargo test` + golden-file runner (`tests/programs/*.flk` + `*.out`) |
 
@@ -197,7 +197,7 @@ flock run   examples/phase6/train.flk        # chained GPU steps vs awaiting eve
 flock gpu-plan tests/gpu/fusion.flk          # which kernels were fused
 ```
 
-### Phase 7 — Standard library  *(~4–6 weekends, in four steps)*
+### Phase 7 — Standard library  *(~4–6 weekends, in four steps)*  ✅ done
 Today Flock has ~20 built-ins and no I/O except `show`, so it can't be used for real programs. This phase makes it a usable general-purpose language. It comes before the remaining GPU and compiler work because every later phase (games, demos, the native compiler's test suite) needs it.
 
 **Step 0: speed prep (~2–3 evenings, before anything else in this phase)**  ✅ done (PR #12)
@@ -238,7 +238,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 | `std.random` | **Seeded generator as a value**: `let (n, rng) = next_int(rng, 1, 6)`. Deterministic, so it's `pure` and the same seed gives the same result in any pod. `random_seed()` (OS randomness) is the only `nondet` part. |
 | `std.json` | `parse` → `Result`, `stringify` (config files, save games) |
 
-**Step C: effects** (tagged `io`/`nondet`)
+**Step C: effects** (tagged `io`/`nondet`)  ✅ done: inferred effects, `pod[gpu]` rejects io/nondet; `std.io`, `fs`, `env`, `time`, `pods` (`pod` is a keyword); `flock test`
 
 | Module | Contents |
 |---|---|
@@ -252,11 +252,11 @@ Plus `flock test <dir>` that runs every `test_*` function and reports failures w
 
 **Done when / try it yourself**
 ```
-flock run  examples/phase7/word_count.flk book.txt   # fs + string + map: top 10 words
+flock run  examples/phase7/word_count.flk examples/phase7/book.txt   # fs + string + map: top 10 words
 flock run  examples/phase7/dice.flk                   # seeded random: same output every run
-flock run  examples/phase7/config.flk                 # json + Result + match on a bad file
+flock run  examples/phase7/config.flk examples/phase7/broken.json   # json + Result + ? on a bad file
 flock check examples/phase7/bad_effect.flk           # "read_file is not allowed in pod[gpu]"
-flock test std/                                       # the library's own tests
+flock test tests/std/                                 # the library's own tests
 ```
 
 ### Phase 8 — Performance  *(~3–4 weekends, after Phase 7)*

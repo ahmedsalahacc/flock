@@ -1,0 +1,10 @@
+// `flock check examples/phase7/bad_effect.flk`: a GPU kernel can only
+// compute, so reading a file inside pod[gpu] is a check error.
+import std.fs
+
+fn scale(xs: [f32]) -> [f32] {
+  let config = fs.read_file("scale.txt")
+  return map(xs, (x) => x * 2.0)
+}
+
+show(await pod[gpu] scale([f32(1), f32(2)]))
