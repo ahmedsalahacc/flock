@@ -38,11 +38,14 @@ fn main() -> ExitCode {
 
 fn cli() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // `--trace` is an option of `flock run` only.
+    // `--trace` is an option of `flock run` only, before the file: after
+    // the file, every word is the program's (`env.args()`).
     let mut trace = false;
     if args.first().map(String::as_str) == Some("run") {
-        trace = args.iter().any(|a| a == "--trace");
-        args.retain(|a| a != "--trace");
+        while args.get(1).map(String::as_str) == Some("--trace") {
+            trace = true;
+            args.remove(1);
+        }
     } else if args.iter().any(|a| a == "--trace") {
         eprintln!(
             "error: `--trace` only works with `flock run`, e.g. `flock run --trace main.flk`"
@@ -204,24 +207,40 @@ fn run_file(path: &str, trace: bool) -> ExitCode {
 /// `flock test`: runs every `test_*` function in a file, or in every
 /// `.flk` file in a folder (and the folders inside it).
 fn test(path: &str) -> ExitCode {
-    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    // A folder it can't read is an error, not "0 passed". Symlinked
+    // folders are skipped: `loop -> ..` would recurse forever.
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| {
+            format!(
+                "could not read the folder `{}`: {e}",
+                dir.to_string_lossy().replace('\\', "/")
+            )
+        })?;
+        let mut paths = Vec::new();
+        for e in entries {
+            let e = e.map_err(|e| format!("could not read the folder `{}`: {e}", dir.display()))?;
+            let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+            paths.push((e.path(), is_link));
+        }
         paths.sort();
-        for p in paths {
+        for (p, is_link) in paths {
             if p.is_dir() {
-                collect(&p, out);
+                if !is_link {
+                    collect(&p, out)?;
+                }
             } else if p.extension().is_some_and(|e| e == "flk") {
                 out.push(p);
             }
         }
+        Ok(())
     }
     let root = std::path::Path::new(path);
     let mut files = Vec::new();
     if root.is_dir() {
-        collect(root, &mut files);
+        if let Err(msg) = collect(root, &mut files) {
+            eprintln!("error: {msg}");
+            return ExitCode::from(2);
+        }
     } else {
         files.push(root.to_path_buf());
     }
