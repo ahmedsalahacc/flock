@@ -1,0 +1,5 @@
+error[check]: expected int, found ()
+ --> tests/programs/fix_unit_literal_type.flk:2:14
+  |
+2 | let x: int = ()
+  |              ^

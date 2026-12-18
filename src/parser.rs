@@ -1217,6 +1217,18 @@ impl Parser {
                 }
                 self.advance();
                 self.skip_newlines();
+                if self.at(&TokenKind::RParen) {
+                    // `()`: the unit value. It means the same as an empty
+                    // block, which the checker types as unit.
+                    self.advance();
+                    return Ok(Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts: Vec::new(),
+                            span,
+                        }),
+                        span,
+                    });
+                }
                 let inner = self.nested(|p| p.expr(0))?;
                 self.skip_newlines();
                 if self.at(&TokenKind::Comma) {
