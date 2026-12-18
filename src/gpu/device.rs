@@ -114,7 +114,7 @@ pub fn disabled() -> bool {
 }
 
 fn instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default())
+    wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
 }
 
 fn rank(t: wgpu::DeviceType) -> u8 {
@@ -225,7 +225,7 @@ pub fn arrange(infos: &[wgpu::AdapterInfo]) -> (Vec<usize>, Vec<Card>) {
 
 /// Every adapter `wgpu` can see, in `flock gpus` order, and the cards.
 fn listed(inst: &wgpu::Instance) -> (Vec<wgpu::Adapter>, Vec<Card>) {
-    let adapters = inst.enumerate_adapters(wgpu::Backends::all());
+    let adapters = pollster::block_on(inst.enumerate_adapters(wgpu::Backends::all()));
     let infos: Vec<wgpu::AdapterInfo> = adapters.iter().map(|a| a.get_info()).collect();
     let (order, cards) = arrange(&infos);
     let mut slots: Vec<Option<wgpu::Adapter>> = adapters.into_iter().map(Some).collect();
@@ -397,13 +397,15 @@ impl Gpu {
             wgpu::ErrorFilter::OutOfMemory,
             wgpu::ErrorFilter::Internal,
         ];
-        for filter in filters {
-            self.device.push_error_scope(filter);
-        }
+        let scopes: Vec<wgpu::ErrorScopeGuard> = filters
+            .iter()
+            .map(|&filter| self.device.push_error_scope(filter))
+            .collect();
         let result = f();
         let mut error = None;
-        for _ in filters {
-            if let Some(e) = pollster::block_on(self.device.pop_error_scope()) {
+        // Scopes are a stack: pop the last one pushed first.
+        for scope in scopes.into_iter().rev() {
+            if let Some(e) = pollster::block_on(scope.pop()) {
                 error = Some(e);
             }
         }
@@ -448,7 +450,9 @@ impl Gpu {
             Ok(Err(e)) => return Err(format!("reading the result back from the GPU failed: {e}")),
             Err(_) => return Err("reading the result back from the GPU failed".into()),
         }
-        let data = slice.get_mapped_range();
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| format!("reading the result back from the GPU failed: {e}"))?;
         let (words, _) = data.as_chunks::<4>();
         Ok(words
             .iter()
@@ -857,7 +861,11 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
             })
             .map_err(|e| format!("the GPU stopped responding: {e}"))?;
     }
-    queued.push_back(gpu.queue.submit([enc.finish()]));
+    // `None` only on the WebGPU backend, which can't wait for one
+    // submission: there's nothing to keep in flight then.
+    if let Some(index) = gpu.queue.submit([enc.finish()]) {
+        queued.push_back(index);
+    }
     gpu.peak_in_flight
         .fetch_max(queued.len(), Ordering::Relaxed);
     drop(temps);
@@ -872,12 +880,7 @@ mod tests {
     fn info(name: &str, kind: DeviceType, backend: Backend) -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
             name: name.into(),
-            vendor: 0,
-            device: 0,
-            device_type: kind,
-            driver: String::new(),
-            driver_info: String::new(),
-            backend,
+            ..wgpu::AdapterInfo::new(kind, backend)
         }
     }
 
