@@ -1,0 +1,5 @@
+// A function imported by name (`import std.list.{sum}`) is in scope, so it
+// works as a method too.
+import std.list.{sum, reverse}
+let xs = [1, 2, 3]
+show(xs.sum(), xs.reverse())

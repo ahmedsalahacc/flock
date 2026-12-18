@@ -1,0 +1,5 @@
+// The element a method call changes must be picked by a variable or a literal.
+fn row(i: int) -> int { return i }
+var grid = [[1], [2]]
+grid[row(1)].push(3)
+show(grid)

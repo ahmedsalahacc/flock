@@ -1,0 +1,41 @@
+// Method syntax: `x.f(a, b)` calls `f(x, a, b)`.
+import std.list
+import std.string
+import "modules/geometry"
+
+struct Counter { n: int, step: fn(int) -> int }
+fn bumped(c: Counter, times: int) -> Counter {
+  var n = c.n
+  for _ in 0..times { n = c.step(n) }
+  return Counter { n: n, step: c.step }
+}
+
+let xs = [3, 1, 2]
+// Built-ins, and chains.
+show(xs.len(), xs.push(4), xs.map((x) => x * 10).filter((x) => x > 10))
+show(xs.fold(0, (a, x) => a + x), xs.reduce((a, b) => max(a, b)))
+// `std.list` for arrays, `std.string` for strings: the same name picks the
+// function for the value's type.
+show(xs.sort(), xs.slice(0, 2), "hello".slice(1, 3), xs.sum())
+let none: [float] = []
+show(none.sum(), [1.5, 2.0].product())
+show("a, b ,c".split(",").map((s) => s.trim().upper()).join("-"))
+show({"k": 1}.len())
+// A field holding a function is called, not looked up as a function.
+let c = Counter { n: 1, step: (n) => n * 2 }
+show(c.step(5), c.bumped(3).n)
+// A module's functions for its own structs and enums.
+let p = geometry.Point { x: 3.0, y: 4.0 }
+show(p.dist(geometry.origin), geometry.Ring(p, 1.0).area(), p.far())
+// Plain functions, and numbers.
+fn inc(n: int) -> int { return n + 1 }
+show(5.inc().inc(), (2 + 3).inc())
+// In a lambda, and run in a pod.
+show([[1, 2], [3]].map((ys) => ys.sum()))
+show(await pod[thread] xs.sum())
+// The value before the dot is computed once, before the arguments.
+fn noisy(ys: [int]) -> [int] {
+  show("before")
+  return ys
+}
+show(noisy(xs).push(len(xs)))

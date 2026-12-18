@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// A position in the source: 1-based line and column, plus byte offset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub line: usize,
     pub col: usize,

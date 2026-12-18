@@ -1,0 +1,3 @@
+// `xs.sum()` needs `import std.list`, which has `sum`.
+let xs = [1, 2]
+show(xs.sum())

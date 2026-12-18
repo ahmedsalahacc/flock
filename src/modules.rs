@@ -45,6 +45,25 @@ const STD: &[(&str, &str)] = &[
     ("pods", include_str!("../std/pods.flk")),
 ];
 
+/// Does standard-library module `key` (`std.list`) export a function
+/// `name`? Used for the hint when a method call needs a module that isn't
+/// imported.
+pub fn exports(key: &str, name: &str) -> bool {
+    let Some(module) = key.strip_prefix("std.") else {
+        return false;
+    };
+    let Some((_, text)) = STD.iter().find(|(n, _)| *n == module) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let rest = line
+            .strip_prefix("pub extern fn ")
+            .or_else(|| line.strip_prefix("pub fn "));
+        rest.and_then(|r| r.strip_prefix(name))
+            .is_some_and(|r| r.starts_with('(') || r.starts_with('['))
+    })
+}
+
 /// The folder the main program's file is in (where the search for
 /// `flock.mod` starts).
 static BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -561,6 +580,19 @@ fn decode_bundle(rest: &str) -> (String, HashMap<String, String>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The "add `import std.list`" hint for a method call: whole names only,
+    // `pub` functions only, standard-library modules only.
+    #[test]
+    fn exports_finds_public_std_functions() {
+        assert!(exports("std.list", "sum"));
+        assert!(exports("std.list", "first"));
+        assert!(exports("std.string", "join"));
+        assert!(!exports("std.list", "su"));
+        assert!(!exports("std.list", "join"));
+        assert!(!exports("std.nope", "sum"));
+        assert!(!exports("geo", "sum"));
+    }
 
     #[test]
     fn normalize_is_lexical() {

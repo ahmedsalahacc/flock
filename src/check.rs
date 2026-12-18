@@ -256,6 +256,16 @@ pub struct Checker {
     pod_fns: Vec<u32>,
     /// Functions compiled for the GPU, by global slot.
     gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
+    /// The value before the dot of a method call (`xs` in `xs.len()`),
+    /// already checked when the call was rewritten to `len(xs)`: its span
+    /// and type. The call's first `check_expr` of it returns this type
+    /// instead of checking it again.
+    prechecked: Option<(Span, Ty)>,
+    /// The method's name while the call just rewritten from method syntax
+    /// is checked, so its argument count leaves out the value before the dot.
+    method_arity: Option<String>,
+    /// Each method call (by its span): the type of the value before the dot.
+    method_calls: HashMap<Span, Ty>,
 }
 
 /// See `Checker::pending_elems`.
@@ -311,6 +321,9 @@ impl Checker {
             gpu_calls: Vec::new(),
             pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
+            prechecked: None,
+            method_arity: None,
+            method_calls: HashMap::new(),
         }
         .with_prelude()
     }
@@ -890,6 +903,179 @@ impl Checker {
             res: Res::Variant(en, v),
         };
         Ok(())
+    }
+
+    /// Method syntax: `x.f(a, b)` is the call `f(x, a, b)`. Rewrites the
+    /// call in place, unless `x` is a struct with a field `f` (then it calls
+    /// the function stored there) or `x.f` names a module's function or an
+    /// enum's variant. `f` is looked for in the module that defines `x`'s
+    /// type, if this file imports it (`std.list` for arrays, `std.string`
+    /// for strings, `std.map` for maps, a module's own structs and enums),
+    /// then among the names in scope.
+    fn method_call(&mut self, callee: &mut Expr, args: &mut Vec<Expr>, span: Span) -> CResult<()> {
+        self.resolve_qualified(callee)?;
+        let ExprKind::Field { target, name, .. } = &mut callee.kind else {
+            return Ok(());
+        };
+        if name.parse::<usize>().is_ok() {
+            return Ok(());
+        }
+        let name = name.clone();
+        let tt = self.check_expr(target, None)?;
+        let resolved = self.tt.resolve(&tt);
+        if let Ty::Struct(id, _) = &resolved {
+            if self.tt.structs[*id as usize]
+                .fields
+                .iter()
+                .any(|(n, _)| *n == name)
+            {
+                // A field holding a function: checked as a field below.
+                self.prechecked = Some((target.span, tt));
+                return Ok(());
+            }
+        }
+        let home = self.home_module(&resolved);
+        let imported = home.as_ref().and_then(|key| {
+            self.imports.get(&self.module).and_then(|i| {
+                i.values()
+                    .any(|imp| matches!(imp, Imported::Module(k) if k == key))
+                    .then_some(key)
+            })
+        });
+        let from_home = imported.filter(|key| {
+            self.module_pubs
+                .get(*key)
+                .is_some_and(|p| p.contains(&name))
+        });
+        let qname = if let Some(key) = from_home {
+            format!("{key}.{name}")
+        } else if self.is_local(&name)
+            || self.globals.contains_key(&self.global_name(&name))
+            || BUILTINS.contains(&name.as_str())
+        {
+            name.clone()
+        } else if let [key] = &self.importers_of(&name)[..] {
+            // E.g. `parts.join(",")`: `std.string`'s function on an array.
+            format!("{key}.{name}")
+        } else if let [a, b, ..] = &self.importers_of(&name)[..] {
+            return err(
+                format!(
+                    "`{name}` is in both `{}` and `{}`, so `x.{name}(...)` doesn't say which: write `{}.{name}(x, ...)` or `{}.{name}(x, ...)`",
+                    shown_module(a),
+                    shown_module(b),
+                    self.alias_of(a).unwrap_or_default(),
+                    self.alias_of(b).unwrap_or_default()
+                ),
+                callee.span,
+            );
+        } else {
+            let modules: Vec<String> = self
+                .imports
+                .get(&self.module)
+                .into_iter()
+                .flat_map(|i| i.values())
+                .filter_map(|imp| match imp {
+                    Imported::Module(k) => Some(k.clone()),
+                    Imported::Item(_) => None,
+                })
+                .collect();
+            if let Some(key) = modules
+                .iter()
+                .find(|k| self.defined(&format!("{k}.{name}")))
+            {
+                return err(
+                    format!(
+                        "`{name}` in module `{}` isn't public: mark it `pub` there to call it here",
+                        shown_module(key)
+                    ),
+                    callee.span,
+                );
+            }
+            let hint = match &home {
+                Some(key) if imported.is_none() && crate::modules::exports(key, &name) => {
+                    format!(
+                        ": it's in `{}`, so add `import {}`",
+                        shown_module(key),
+                        shown_module(key)
+                    )
+                }
+                _ => String::new(),
+            };
+            let msg = match &resolved {
+                Ty::Struct(id, _) => format!(
+                    "`{}` has no field `{name}`, and there's no function `{name}` to call on it{hint} (`x.{name}(...)` calls `{name}(x, ...)`)",
+                    self.tt.structs[*id as usize].name
+                ),
+                other => format!(
+                    "there's no function `{name}` to call on {}{hint} (`x.{name}(...)` calls `{name}(x, ...)`)",
+                    self.an(other)
+                ),
+            };
+            return err(msg, callee.span);
+        };
+        let ExprKind::Field { target, .. } = std::mem::replace(
+            &mut callee.kind,
+            ExprKind::Var {
+                name: qname,
+                res: Res::Unresolved,
+            },
+        ) else {
+            unreachable!()
+        };
+        self.prechecked = Some((target.span, tt.clone()));
+        self.method_arity = Some(name);
+        self.method_calls.insert(span, tt);
+        args.insert(0, *target);
+        Ok(())
+    }
+
+    /// The modules this file imports (by module name) that export `name`,
+    /// sorted.
+    fn importers_of(&self, name: &str) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .imports
+            .get(&self.module)
+            .into_iter()
+            .flat_map(|i| i.values())
+            .filter_map(|imp| match imp {
+                Imported::Module(k) => Some(k.clone()),
+                Imported::Item(_) => None,
+            })
+            .filter(|k| {
+                self.module_pubs
+                    .get(k)
+                    .is_some_and(|p| p.iter().any(|n| n == name))
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// The name this file imports module `key` by.
+    fn alias_of(&self, key: &str) -> Option<String> {
+        self.imports
+            .get(&self.module)?
+            .iter()
+            .find_map(|(a, imp)| match imp {
+                Imported::Module(k) if k == key => Some(a.clone()),
+                _ => None,
+            })
+    }
+
+    /// The module whose functions are methods of values of type `t`:
+    /// `std.list` for arrays, `std.string` for strings, `std.map` for maps,
+    /// and the module that declares a struct or enum.
+    fn home_module(&self, t: &Ty) -> Option<String> {
+        let declared = |name: &str| name.rsplit_once('.').map(|(m, _)| m.to_string());
+        match t {
+            Ty::Array(_) => Some("std.list".into()),
+            Ty::Str => Some("std.string".into()),
+            Ty::Coll(crate::types::Coll::Map, _) => Some("std.map".into()),
+            Ty::Struct(id, _) => declared(&self.tt.structs[*id as usize].name),
+            Ty::Enum(id, _) => declared(&self.tt.enums[*id as usize].name),
+            _ => None,
+        }
     }
 
     /// The exact type name for each `type_of(...)` call, e.g. `"[int]"` or
@@ -2095,6 +2281,10 @@ impl Checker {
 
     fn check_stmt(&mut self, stmt: &mut Stmt, discard: bool) -> CResult<()> {
         let span = stmt.span;
+        let repl = self.repl && self.at_top_scope();
+        if (discard || repl) && self.method_statement(stmt, None, !discard || repl)? {
+            return Ok(());
+        }
         match &mut stmt.kind {
             StmtKind::Let {
                 name,
@@ -2255,31 +2445,144 @@ impl Checker {
                 self.check_match(value, arms, span, None, Some(fn_name))
                     .map(|_| ())
             }
+            // `Some(v) => xs.push(v)`: a statement, as in a block.
+            ExprKind::Call { callee, .. } if is_method_syntax(callee) => {
+                let span = e.span;
+                let call = std::mem::replace(
+                    e,
+                    Expr {
+                        kind: ExprKind::Bool(false),
+                        span,
+                    },
+                );
+                e.kind = ExprKind::Block(Block {
+                    stmts: vec![Stmt {
+                        kind: StmtKind::Expr(call),
+                        span,
+                    }],
+                    span,
+                });
+                let ExprKind::Block(b) = &mut e.kind else {
+                    unreachable!()
+                };
+                self.check_block(b, false, None, fn_name).map(|_| ())
+            }
             _ => {
                 let t = self.check_expr(e, None)?;
-                if self.tt.is_unit(&t) {
-                    return Ok(());
-                }
-                if let Ty::Var(_) = self.tt.resolve(&t) {
-                    // E.g. a call to a function checked later: decide at the end.
-                    let callee = match &e.kind {
-                        ExprKind::Call { callee, .. } => match &callee.kind {
-                            ExprKind::Var { name, .. } => Some(name.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    self.deferred_unused.push(DeferredUnused {
-                        ty: t,
-                        span: e.span,
-                        fn_name: fn_name.map(str::to_string),
-                        callee,
-                    });
-                    return Ok(());
-                }
-                Err(self.unused_error(e, &t, fn_name))
+                self.discarded_value(e, &t, fn_name)
             }
         }
+    }
+
+    /// `e`, already checked as type `t`, is a statement: only `()` may be
+    /// thrown away.
+    fn discarded_value(&mut self, e: &Expr, t: &Ty, fn_name: Option<&str>) -> CResult<()> {
+        if self.tt.is_unit(t) {
+            return Ok(());
+        }
+        if let Ty::Var(_) = self.tt.resolve(t) {
+            // E.g. a call to a function checked later: decide at the end.
+            let callee = match &e.kind {
+                ExprKind::Call { callee, .. } => match &callee.kind {
+                    ExprKind::Var { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.deferred_unused.push(DeferredUnused {
+                ty: t.clone(),
+                span: e.span,
+                fn_name: fn_name.map(str::to_string),
+                callee,
+            });
+            return Ok(());
+        }
+        Err(self.unused_error(e, t, fn_name))
+    }
+
+    /// A method call on its own line, `place.f(args)`, changes the value
+    /// it's called on: it means `place = f(place, args)`, so `xs.push(x)`
+    /// and `p.items.push(x)` add to the array in place. (Its result would
+    /// otherwise be unused, which is an error.) Returns `false` if `stmt`
+    /// isn't a method call; otherwise checks it, rewriting it to that
+    /// assignment when the function returns a value. `repl`: a line typed
+    /// at the REPL's top level, whose value is shown when it isn't an
+    /// update.
+    fn method_statement(
+        &mut self,
+        stmt: &mut Stmt,
+        fn_name: Option<&str>,
+        repl: bool,
+    ) -> CResult<bool> {
+        let StmtKind::Expr(e) = &mut stmt.kind else {
+            return Ok(false);
+        };
+        let ExprKind::Call { callee, .. } = &e.kind else {
+            return Ok(false);
+        };
+        let ExprKind::Field { name, .. } = &callee.kind else {
+            return Ok(false);
+        };
+        if !is_method_syntax(callee) {
+            return Ok(false);
+        }
+        let method = name.clone();
+        let t = self.check_expr(e, None)?;
+        let Some(tt) = self.method_calls.get(&e.span).cloned() else {
+            // A function stored in a field, or a module's function.
+            if !repl {
+                self.discarded_value(e, &t, fn_name)?;
+            }
+            return Ok(true);
+        };
+        if self.tt.is_unit(&t) {
+            return Ok(true);
+        }
+        let ExprKind::Call { args, .. } = &e.kind else {
+            unreachable!("still a call")
+        };
+        match update_place(&args[0]) {
+            Some(true) => {}
+            _ if repl => return Ok(true),
+            None => return Err(self.unused_error(e, &t, fn_name)),
+            Some(false) => {
+                return err(
+                    format!("`.{method}(...)` on its own line changes the value it's called on, but that's picked by a computed index here: put the index in a variable first (`let i = ...`)"),
+                    args[0].span,
+                )
+            }
+        }
+        if self.tt.unify(&t, &tt).is_err() {
+            if repl {
+                return Ok(true);
+            }
+            let (got, want) = (self.show(&t), self.show(&tt));
+            return err(
+                format!("the result of `.{method}(...)` ({got}) is unused: use it, or discard it with `let _ = ...` (on its own line, a method call changes the value it's called on only when it returns the same type, here {want})"),
+                e.span,
+            );
+        }
+        let target = args[0].clone();
+        let span = e.span;
+        let value = std::mem::replace(
+            e,
+            Expr {
+                kind: ExprKind::Bool(false),
+                span,
+            },
+        );
+        stmt.kind = StmtKind::Assign { target, value };
+        let StmtKind::Assign { target, value } = &mut stmt.kind else {
+            unreachable!()
+        };
+        let pt = self.check_assign_target(target).map_err(|mut err| {
+            err.notes.push(format!(
+                "on its own line, `.{method}(...)` changes the value it's called on: it's the same as `x = {method}(x, ...)`"
+            ));
+            err
+        })?;
+        self.fit(value, &t, &pt)?;
+        Ok(true)
     }
 
     fn unused_error(&self, e: &Expr, t: &Ty, fn_name: Option<&str>) -> FlockError {
@@ -2571,8 +2874,13 @@ impl Checker {
                 StmtKind::Expr(e) if last && used => {
                     ty = self.check_expr(e, expected)?;
                 }
-                StmtKind::Expr(e) if last => {
-                    self.check_discarded(e, fn_name)?;
+                StmtKind::Expr(_) if last => {
+                    if !self.method_statement(stmt, fn_name, false)? {
+                        let StmtKind::Expr(e) = &mut stmt.kind else {
+                            unreachable!()
+                        };
+                        self.check_discarded(e, fn_name)?;
+                    }
                 }
                 _ => {
                     self.check_stmt(stmt, true)?;
@@ -2734,6 +3042,9 @@ impl Checker {
     // ---------- expressions ----------
 
     fn check_expr(&mut self, e: &mut Expr, expected: Option<&Ty>) -> CResult<Ty> {
+        if self.prechecked.as_ref().is_some_and(|(s, _)| *s == e.span) {
+            return Ok(self.prechecked.take().expect("checked above").1);
+        }
         if self.is_builtin_call(e, "type_of") {
             return self.check_type_of(e);
         }
@@ -3071,11 +3382,17 @@ impl Checker {
                 Ok(t)
             }
             ExprKind::Call { callee, args } => {
-                let t = self.check_call(callee, args, expected, span)?;
+                self.method_call(callee, args, span)?;
+                let t = self.check_call(callee, args, expected, span);
+                self.prechecked = None;
+                self.method_arity = None;
+                let t = t?;
                 self.add_zero_type(callee, args, &t, span);
                 Ok(t)
             }
             ExprKind::Pod { kind, callee, args } => {
+                // `pod[thread] xs.sum()`: the method's function.
+                self.method_call(callee, args, span)?;
                 // `pod[gpu] geo.f(x)`: find the module's function first.
                 self.resolve_qualified(callee)?;
                 if let ExprKind::Var { name, .. } = &callee.kind {
@@ -3157,7 +3474,10 @@ impl Checker {
                     }
                     _ => false,
                 };
-                let t = self.check_call_in(callee, args, None, span, true).map_err(|mut e| {
+                let t = self.check_call_in(callee, args, None, span, true);
+                self.prechecked = None;
+                self.method_arity = None;
+                let t = t.map_err(|mut e| {
                     // Only calls of functions wait for future arguments.
                     if builtin && e.message.contains("Future[") {
                         e.notes.push(
@@ -4391,6 +4711,7 @@ impl Checker {
         what: &str,
         pod: bool,
     ) -> CResult<Ty> {
+        let method = std::mem::take(&mut self.method_arity);
         let ft = match self.tt.resolve(t) {
             Ty::Fn(ps, r) => Ty::Fn(ps, r),
             Ty::Var(_) => {
@@ -4410,13 +4731,7 @@ impl Checker {
         }
         if ps.len() != args.len() {
             return err(
-                format!(
-                    "{what} takes {} argument{}, but {} {} given",
-                    ps.len(),
-                    plural(ps.len()),
-                    args.len(),
-                    if args.len() == 1 { "was" } else { "were" }
-                ),
+                arity_message(what, ps.len(), args.len(), method.as_deref()),
                 span,
             );
         }
@@ -4666,17 +4981,13 @@ impl Checker {
             Some(Ty::Array(el)) => self.tt.resolve(&el) == Ty::F32,
             _ => false,
         };
+        let method = std::mem::take(&mut self.method_arity);
         let arity = |n: usize| -> CResult<()> {
             if args.len() == n {
                 Ok(())
             } else {
                 err(
-                    format!(
-                        "`{name}` takes {n} argument{}, but {} {} given",
-                        plural(n),
-                        args.len(),
-                        if args.len() == 1 { "was" } else { "were" }
-                    ),
+                    arity_message(&format!("`{name}`"), n, args.len(), method.as_deref()),
                     span,
                 )
             }
@@ -5052,6 +5363,54 @@ fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
         },
         _ => {}
     }
+}
+
+/// Is `callee` written as `x.f`? (It may still turn out to be a module's
+/// function or a field holding one; `t.0` is a tuple element.)
+fn is_method_syntax(callee: &Expr) -> bool {
+    matches!(&callee.kind, ExprKind::Field { name, .. } if name.parse::<usize>().is_err())
+}
+
+/// Can `e` be updated by a method call on its own line? `Some(true)` for
+/// a variable, or a field or element of one whose indexes are variables or
+/// literals (`grid[i]`, `m["k"]`), so the place is found the same way
+/// before and after the call; `Some(false)` for a place with a computed
+/// index (`grid[f(i)]`); `None` if it isn't a place at all.
+fn update_place(e: &Expr) -> Option<bool> {
+    match &e.kind {
+        ExprKind::Var { .. } => Some(true),
+        ExprKind::Field { target, .. } => update_place(target),
+        ExprKind::Index { target, index } => {
+            let inner = update_place(target)?;
+            let simple = matches!(
+                index.kind,
+                ExprKind::Var { .. } | ExprKind::Int(_) | ExprKind::Str(_)
+            );
+            Some(inner && simple)
+        }
+        _ => None,
+    }
+}
+
+/// "`f` takes 2 arguments, but 1 was given". For a method call
+/// (`method`: its name) the value before the dot isn't counted:
+/// "`.push(...)` takes 1 argument, but 2 were given".
+fn arity_message(what: &str, want: usize, given: usize, method: Option<&str>) -> String {
+    let (what, want, given) = match method {
+        Some(m) if want > 0 && given > 0 => (format!("`.{m}(...)`"), want - 1, given - 1),
+        _ => (what.to_string(), want, given),
+    };
+    if want == 0 && method.is_some() {
+        return format!(
+            "{what} takes no arguments, but {given} {} given",
+            if given == 1 { "was" } else { "were" }
+        );
+    }
+    format!(
+        "{what} takes {want} argument{}, but {given} {} given",
+        plural(want),
+        if given == 1 { "was" } else { "were" }
+    )
 }
 
 fn plural(n: usize) -> &'static str {

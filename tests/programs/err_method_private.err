@@ -1,0 +1,5 @@
+error[check]: `sq` in module `modules/geometry` isn't public: mark it `pub` there to call it here
+ --> tests/programs/err_method_private.flk:4:9
+  |
+4 | show(p.x.sq())
+  |         ^
