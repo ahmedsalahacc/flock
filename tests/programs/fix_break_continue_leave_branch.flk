@@ -1,0 +1,19 @@
+// Issue #33: `break` and `continue` leave an `if` / `match` branch the same
+// way `return` does, so that branch doesn't need a value.
+var i = 0
+while true {
+  let x = match i { 3 => { break }, n => n }
+  show(x)
+  i = i + 1
+}
+
+for j in 0..5 {
+  let y = if j == 2 { continue } else { j * 10 }
+  show(y)
+}
+
+// Nested: the whole `else` leaves.
+for k in 0..4 {
+  let z = if k < 2 { k } else { if k == 2 { continue } else { break } }
+  show(z)
+}

@@ -1,0 +1,5 @@
+error[check]: `break` outside a loop
+ --> tests/programs/err_bare_break_arm_outside_loop.flk:3:41
+  |
+3 | let v = match o { Some(x) => x, None => break }
+  |                                         ^^^^^

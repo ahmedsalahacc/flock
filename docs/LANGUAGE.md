@@ -299,7 +299,7 @@ if ready { show("go") }            // used as a statement
 ```
 
 - The condition must be a `bool`. Braces are required; no parentheses around the condition.
-- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always `return`s doesn't count: `if x > 10 { return 10 } else { x }` is fine.
+- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always leaves with `return`, `break` or `continue` doesn't count: `if x > 10 { return 10 } else { x }` is fine, and so is `let y = if j == 2 { continue } else { j }` inside a loop.
 - A bare block can also be an expression:
   ```
   let area = {
@@ -608,6 +608,17 @@ fn floor_area(room: Room) -> float {
 ```
 
 Each arm is `pattern => result`. The result is any expression, or a `{ ... }` block whose last line is the result (like an `if` branch). Arms are separated by commas or new lines.
+
+An arm can also leave instead of giving a result: `break`, `continue` or `return` (with or without a value) can be written as the arm, without braces. Such an arm doesn't count when the arms' types are compared, which makes it easy to unwrap an `Option` or loop over input:
+
+```
+import std.io
+
+while true {
+  let line = match io.read_line() { Some(l) => l, None => break }
+  show(line)
+}
+```
 
 When the `match` is used as a value, **every arm must give the same type**. As with `if`, int arms next to a float arm (or where a float is expected) become floats: `match b { true => 1, false => 2.5 }` is a float.
 
