@@ -1,0 +1,20 @@
+import std.string
+import "board".{Board}
+import "game"
+import "render"
+
+fn test_frame_has_every_row() {
+  let g = game.new_game(Board { width: 6, height: 4 }, 1)
+  let lines = string.split(render.frame(g, render.BLOCKS), "\n")
+  // title, top edge, 4 rows, bottom edge, help, then the prompt line
+  assert_eq(len(lines), 4 + 5)
+}
+
+fn test_frame_draws_snake_and_food() {
+  let plain = render.Theme { head: "@@", body: "oo", food: "**", empty: ".." }
+  let g = game.new_game(Board { width: 6, height: 4 }, 1)
+  let f = render.frame(g, plain)
+  assert(string.contains(f, "@@"))
+  assert_eq(len(string.split(f, "oo")) - 1, 2)
+  assert(string.contains(f, "**"))
+}

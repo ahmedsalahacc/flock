@@ -1,0 +1,75 @@
+// The rules of snake. Everything here is pure: the same game and the same
+// commands always give the same next game, so the rules are easy to test.
+import std.random
+import std.list
+import std.math
+import "board".{Board}
+import "direction".{Dir}
+import "food"
+
+pub enum Status { Playing, Won, Lost }
+
+pub struct Game {
+  board: Board,
+  snake: [(int, int)],   // head first
+  dir: Dir,
+  food: (int, int),
+  rng: random.Rng,
+  score: int,
+  status: Status,
+}
+
+// A new game: a snake of 3 on the left of the middle row, heading right.
+// The board must be at least 3 cells wide.
+pub fn new_game(b: Board, seed: int) -> Game {
+  let y = math.div(b.height, 2)
+  let snake = [(2, y), (1, y), (0, y)]
+  let (spot, rng) = food.place(b, snake, random.new(seed))
+  return Game {
+    board: b,
+    snake: snake,
+    dir: Right,
+    food: match spot { Some(f) => f, None => snake[0] },
+    rng: rng,
+    score: 0,
+    status: match spot { Some(_) => Playing, None => Won },
+  }
+}
+
+pub fn head(g: Game) -> (int, int) {
+  return g.snake[0]
+}
+
+// Faces the snake in `d`, unless that would turn it back into itself.
+pub fn turn(g: Game, d: Dir) -> Game {
+  if d == direction.opposite(g.dir) { return g }
+  var n = g
+  n.dir = d
+  return n
+}
+
+// One tick: the head moves; the snake grows if it eats, and dies if it hits
+// a wall or its own body.
+pub fn step(g: Game) -> Game {
+  if g.status != Playing { return g }
+  var n = g
+  let next = direction.move(head(g), g.dir)
+  let eats = next == g.food
+  // Unless the snake eats, its tail moves away this tick, so that cell is free.
+  let body = if eats { g.snake } else { list.take(g.snake, len(g.snake) - 1) }
+  if not board.inside(g.board, next) or contains(body, next) {
+    n.status = Lost
+    return n
+  }
+  n.snake = list.concat([next], body)
+  if eats {
+    n.score = g.score + 1
+    let (spot, rng) = food.place(g.board, n.snake, g.rng)
+    n.rng = rng
+    match spot {
+      Some(f) => { n.food = f },
+      None => { n.status = Won },
+    }
+  }
+  return n
+}

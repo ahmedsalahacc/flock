@@ -1,0 +1,60 @@
+// Snake in the terminal.
+//   flock run examples/games/snake/main.flk
+//   flock test examples/games/snake/tests/
+//
+// Type w / a / s / d and press Enter to turn. Several keys at once ("wd")
+// are queued, one turn per tick. q quits.
+//
+// This file only runs the loop. The rules are in game.flk, the drawing in
+// render.flk and the keyboard in input.flk.
+import std.io
+import std.list
+import std.random
+import std.time
+import "board".{Board}
+import "direction".{Dir}
+import "game".{Game, Status}
+import "input".{Command}
+import "render"
+import "term"
+
+let BOARD = Board { width: 20, height: 12 }
+let TICK = 0.22       // seconds per move
+let THEME = render.EMOJI
+
+fn main() {
+  var g = game.new_game(BOARD, random.random_seed())
+  var inp = input.start()
+  var turns: [Dir] = []
+  var quit = false
+  io.print(term.clear_screen() + render.frame(g, THEME))
+
+  while g.status == Playing and not quit {
+    // Collect commands until this tick is due.
+    let deadline = time.clock() + TICK
+    while not quit {
+      let left = deadline - time.clock()
+      if left <= 0.0 { break }
+      let (next, cmds) = input.poll(inp, left)
+      inp = next
+      for c in cmds {
+        match c {
+          Turn(d) => { turns = push(turns, d) },
+          Quit => { quit = true },
+        }
+      }
+    }
+    if quit { break }
+
+    if len(turns) > 0 {
+      g = game.turn(g, turns[0])
+      turns = list.drop(turns, 1)
+    }
+    g = game.step(g)
+    io.print(render.frame(g, THEME))
+  }
+
+  io.print(render.summary(g, quit))
+  // The input pod is still waiting for a line; don't wait for it.
+  exit(0)
+}
