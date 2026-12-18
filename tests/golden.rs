@@ -167,7 +167,9 @@ fn fix_repl_method_call_span_reused() {
 // re-review).
 #[test]
 fn fix_repl_method_update_in_if_and_match() {
-    let input = "var xs = [1]\nif len(xs) > 0 { xs.push(5) } else { xs.push(6) }\nif true { xs.push(3) }\nmatch Some(9) {\n  Some(v) => xs.push(v),\n  None => {}\n}\nxs\nlet n = if true { 1 } else { 2 }\nif n > 0 { \"shown\" } else { \"no\" }\nexit\n";
+    let input = "import std.string\nvar xs = [1]\nif len(xs) > 0 { xs.push(5) } else { xs.push(6) }\nif true { xs.push(3) }\nmatch Some(9) {\n  Some(v) => xs.push(v),\n  None => {}\n}\nxs\nlet n = if true { 1 } else { 2 }\nif n > 0 { \"shown\" } else { \"no\" }\n\
+        if true { xs.len() } else { 0 }\nif true { \"ab\".upper() } else { \"x\" }\nmatch Some(-4) { Some(v) => v.abs(), None => 0 }\n\
+        var zs = [1, 2]\nif true { zs.push(3)\n zs.len() } else { 0 }\nzs\nlet ys = [1]\nif true { ys.push(2) } else { ys }\nys\nexit\n";
     let (_, out, err) = flock_with_input(&["repl"], input);
     assert!(err.is_empty(), "stderr: {err}");
     let lines: Vec<&str> = out
@@ -175,7 +177,23 @@ fn fix_repl_method_update_in_if_and_match() {
         .map(|l| l.trim_start_matches(['>', '.', ' ']).trim())
         .filter(|l| !l.is_empty() && !l.starts_with("flock "))
         .collect();
-    assert_eq!(lines, ["[1, 5, 3, 9]", "\"shown\""], "stdout:\n{out}");
+    // Branches that end in a method call that isn't an update (it returns
+    // another type, or the place can't change) show their value, as before.
+    assert_eq!(
+        lines,
+        [
+            "[1, 5, 3, 9]",
+            "\"shown\"",
+            "4",
+            "\"AB\"",
+            "4",
+            "3",
+            "[1, 2, 3]",
+            "[1, 2]",
+            "[1]"
+        ],
+        "stdout:\n{out}"
+    );
 }
 
 // In the REPL, a method call on a value that can't be changed (a `let`)

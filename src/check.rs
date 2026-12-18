@@ -2423,15 +2423,26 @@ impl Checker {
                 r.map(|_| ())
             }
             StmtKind::Expr(e) => {
-                // At the REPL's top level a line's value is shown, unless
-                // it's an `if` or `match` whose branches update with a
-                // method call: that's a statement, as in a file.
-                let shown = !discard
-                    || (self.repl
-                        && self.at_top_scope()
-                        && !(matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. })
-                            && ends_in_method(e)));
-                if shown {
+                let repl = self.repl && self.at_top_scope();
+                // At the REPL's top level, an `if` or `match` with a branch
+                // ending in a method call may be an update, as in a file:
+                // try it as a statement. If it isn't one (the call returns
+                // another type, or its place can't change), go back and
+                // show its value.
+                if repl
+                    && discard
+                    && matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. })
+                    && ends_in_method(e)
+                {
+                    let (checker, line) = (self.clone(), e.clone());
+                    if self.check_discarded(e, None).is_ok() {
+                        return Ok(());
+                    }
+                    *self = checker;
+                    *e = line;
+                    return self.check_expr(e, None).map(|_| ());
+                }
+                if !discard || repl {
                     self.check_expr(e, None).map(|_| ())
                 } else {
                     self.check_discarded(e, None)
