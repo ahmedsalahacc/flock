@@ -96,7 +96,7 @@ Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place),
 | `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats) |
 | `sign(x)` | `-1`, `0` or `1`, of the same type |
 | `lerp(a, b, t)` | `a + (b - a) * t` |
-| `div(a, b)`, `mod(a, b)` | integer division and remainder rounding down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
+| `div(a, b)`, `mod(a, b)` | Euclidean integer division and remainder: `mod` is never negative and `a == div(a, b) * b + mod(a, b)`. With a positive divisor `div` rounds down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1`; with a negative divisor it rounds up: `div(7, -3)` is `-2`, `mod(7, -3)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
 
 ## `std.vec`
 

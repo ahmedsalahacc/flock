@@ -12,8 +12,11 @@ fn main() {
   show(math.div(9007199254740993, 1), int(9007199254740993 / 1))
   show(math.div(9007199254740993, 3), int(9007199254740993 / 3))
 
-  // math.div rounds down, int(a / b) rounds toward zero.
+  // math.div / math.mod are Euclidean: mod is never negative. With a
+  // positive divisor div rounds down; int(a / b) rounds toward zero.
   show(math.div(-7, 3), int(-7 / 3))
+  // With a negative divisor div rounds up, so mod stays nonnegative.
+  show(math.div(7, -3), math.mod(7, -3), math.div(-7, -3), math.mod(-7, -3))
   show(math.mod(-7, 3), math.mod(-7, -3), -7 % 3)
 
   // Tuples section example.
