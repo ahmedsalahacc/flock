@@ -1,0 +1,10 @@
+# Only Cargo.*, src/, std/ and examples/ go into the image.
+target
+.git
+.github
+.claude
+docs
+tests
+vscode-flock
+*.vsix
+**/*.rs.bk

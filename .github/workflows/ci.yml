@@ -68,3 +68,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --no-deps --locked
+
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t flock .
+      # An isolated pod (flock starting itself again) and a pod[gpu] on the image's software GPU.
+      - run: docker run --rm flock run /usr/share/flock/examples/phase7/dice.flk
+      - run: |
+          docker run --rm flock run /usr/share/flock/examples/phase5/saxpy.flk | tee out.txt
+          grep -q "same:   true" out.txt
+      - run: docker build -t flock:slim --target slim . && docker run --rm flock:slim --version

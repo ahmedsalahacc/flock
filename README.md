@@ -38,6 +38,19 @@ flock check examples/phase2/ok.flk
 flock run examples/phase2/fib.flk
 ```
 
+### With Docker
+
+No Rust needed: the image builds `flock` and runs it. It includes Mesa's software GPU, so `pod[gpu]` works on any machine (slowly: it runs on the CPU).
+
+```bash
+docker build -t flock .
+docker run --rm flock run /usr/share/flock/examples/phase7/dice.flk   # the examples are in the image
+docker run --rm -v "$PWD:/work" flock run main.flk                    # your own files: the folder is mounted at /work
+docker run --rm -it flock repl                                        # -it for the REPL and anything that reads input
+```
+
+`docker build -t flock:slim --target slim .` builds a smaller image (129 MB instead of 488 MB) without the software GPU. There, `pod[gpu]` reports that no GPU is available, unless you pass one in from the host.
+
 Syntax highlighting for `.flk` files: see [vscode-flock/README.md](vscode-flock/README.md).
 
 ## A quick tour
