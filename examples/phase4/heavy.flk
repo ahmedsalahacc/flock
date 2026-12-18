@@ -1,6 +1,8 @@
 // CPU-heavy work across 4 isolated pods (4 processes) vs 4 thread pods.
 // Processes cost a few milliseconds to start and copy their inputs, but
 // are fully separate: a crash in one can't affect the others.
+import std.math
+
 fn work(a: int, b: int) -> int {
   var s = 0
   for i in a..b {
@@ -11,7 +13,7 @@ fn work(a: int, b: int) -> int {
 
 fn main() {
   let n = 8_000_000
-  let size = int(n / 4)
+  let size = math.div(n, 4)
 
   let t0 = clock()
   let inline = work(0, n)

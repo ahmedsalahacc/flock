@@ -1,5 +1,7 @@
 // The same work, inline and split across pods. On a machine with N cores,
 // the pod version should be up to ~N times faster (try it on your CPU).
+import std.math
+
 fn work(a: int, b: int) -> int {
   var s = 0
   for i in a..b {
@@ -19,7 +21,7 @@ fn main() {
 
   // 2. pods: each pod sums one slice, then we await them all
   let t1 = clock()
-  let size = int(n / parts)          // `/` gives a float; int() makes it whole
+  let size = math.div(n, parts)      // exact whole-number division (`/` gives a float)
   let jobs = map(0..parts, (p) => pod[thread] work(p * size, (p + 1) * size))
   let total = fold(jobs, 0, (acc, job) => acc + await job)
   let t_pods = clock() - t1

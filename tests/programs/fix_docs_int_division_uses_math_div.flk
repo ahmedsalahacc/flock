@@ -1,0 +1,29 @@
+// Issue #36: the docs used to recommend int(a / b) for whole-number
+// division. `/` goes through a float, so that is wrong above 2^53.
+// The docs now point to math.div / math.mod; this runs their examples.
+import std.math
+
+fn divmod(a: int, b: int) -> (int, int) {
+  return (math.div(a, b), math.mod(a, b))
+}
+
+fn main() {
+  // Operators section: the float route loses precision, math.div does not.
+  show(math.div(9007199254740993, 1), int(9007199254740993 / 1))
+  show(math.div(9007199254740993, 3), int(9007199254740993 / 3))
+
+  // math.div rounds down, int(a / b) rounds toward zero.
+  show(math.div(-7, 3), int(-7 / 3))
+  show(math.mod(-7, 3), math.mod(-7, -3), -7 % 3)
+
+  // Tuples section example.
+  let (q, r) = divmod(17, 5)
+  show(q, r)
+  let (bq, br) = divmod(9007199254740995, 2)
+  show(bq, br)
+
+  // Pods section: splitting work into 4 equal slices.
+  let n = 36028797018963972
+  let size = math.div(n, 4)
+  show(size, size * 4 == n, int(n / 4) * 4 == n)
+}
