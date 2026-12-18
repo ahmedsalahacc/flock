@@ -162,6 +162,22 @@ fn fix_repl_method_call_span_reused() {
     assert_eq!(lines.last(), Some(&"1"), "`n` changed:\n{out}");
 }
 
+// At the REPL's top level, an `if` or `match` whose branches end in a
+// method call updates, as in a file, instead of showing a value (#44
+// re-review).
+#[test]
+fn fix_repl_method_update_in_if_and_match() {
+    let input = "var xs = [1]\nif len(xs) > 0 { xs.push(5) } else { xs.push(6) }\nif true { xs.push(3) }\nmatch Some(9) {\n  Some(v) => xs.push(v),\n  None => {}\n}\nxs\nlet n = if true { 1 } else { 2 }\nif n > 0 { \"shown\" } else { \"no\" }\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches(['>', '.', ' ']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("flock "))
+        .collect();
+    assert_eq!(lines, ["[1, 5, 3, 9]", "\"shown\""], "stdout:\n{out}");
+}
+
 // In the REPL, a method call on a value that can't be changed (a `let`)
 // shows its result, as `push(ys, 6)` does, instead of failing as an update.
 #[test]

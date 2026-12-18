@@ -2423,7 +2423,15 @@ impl Checker {
                 r.map(|_| ())
             }
             StmtKind::Expr(e) => {
-                if !discard || (self.repl && self.at_top_scope()) {
+                // At the REPL's top level a line's value is shown, unless
+                // it's an `if` or `match` whose branches update with a
+                // method call: that's a statement, as in a file.
+                let shown = !discard
+                    || (self.repl
+                        && self.at_top_scope()
+                        && !(matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. })
+                            && ends_in_method(e)));
+                if shown {
                     self.check_expr(e, None).map(|_| ())
                 } else {
                     self.check_discarded(e, None)
@@ -5377,6 +5385,24 @@ fn bound_names<'a>(p: &'a Pattern, out: &mut Vec<(&'a str, Span)>) {
             }
         },
         _ => {}
+    }
+}
+
+/// Does some branch of `e` end in a call written as `x.f(...)`? (For an
+/// `if` or `match` typed at the REPL: such a branch is an update.)
+fn ends_in_method(e: &Expr) -> bool {
+    let block = |b: &Block| match b.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Expr(x)) => ends_in_method(x),
+        _ => false,
+    };
+    match &e.kind {
+        ExprKind::Call { callee, .. } => is_method_syntax(callee),
+        ExprKind::Block(b) => block(b),
+        ExprKind::If {
+            then, otherwise, ..
+        } => block(then) || otherwise.as_deref().is_some_and(ends_in_method),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| ends_in_method(&a.body)),
+        _ => false,
     }
 }
 
