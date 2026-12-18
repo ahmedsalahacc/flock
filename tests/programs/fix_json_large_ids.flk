@@ -1,0 +1,12 @@
+// A JSON number is a float, so 64-bit IDs above 2^53 can't all be held:
+// 9007199254740993 reads as 9007199254740992 (as in JavaScript). IDs up to
+// 2^53 come back unchanged, and stringify writes them as plain integers,
+// not `9007199254740992.0`; anything bigger gets an exponent, so the
+// output never claims digits the number doesn't have.
+import std.json
+for t in ["{{\"id\": 4503599627370497}}", "{{\"id\": 9007199254740992}}", "{{\"id\": 9007199254740993}}", "{{\"id\": 18446744073709551615}}"] {
+  match json.parse(t) {
+    Ok(v) => show(json.stringify(v)),
+    Err(e) => show(e),
+  }
+}

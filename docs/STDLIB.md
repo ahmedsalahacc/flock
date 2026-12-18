@@ -158,10 +158,12 @@ enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj({str: Json}
 | Function | Result |
 |---|---|
 | `parse(text)` | `Result[Json, str]`: the error says what's wrong and where. Takes time in proportion to the text's length. Arrays and objects nested more than 500 deep are an `Err`, as are half of a `\uD83D\uDE00` surrogate pair on its own |
-| `stringify(j)` | compact JSON text (object keys in sorted order). Control characters are escaped; infinity and NaN, which JSON can't hold, are written as `null` |
+| `stringify(j)` | compact JSON text (object keys in sorted order). Control characters are escaped; infinity and NaN, which JSON can't hold, are written as `null`. Whole numbers are written as integers (`3`, `1000000000000000`) up to 2^53 (9007199254740992) and with an exponent above it (`1e16`) |
 | `field(j, key)` | `Option[Json]`: an object's value for `key` |
 
 Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)`.
+
+Numbers are floats, as in JavaScript, so integers are exact only up to 2^53. A larger integer, such as a 64-bit ID, is rounded to the nearest float when parsed: `9007199254740993` reads as `9007199254740992`. If you need such IDs exactly, have the service send them as strings.
 
 ## `std.io`
 

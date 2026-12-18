@@ -53,12 +53,22 @@ pub fn stringify(j: Json) -> str {
   }
 }
 
+// 2^53: above it a float can't hold every whole number, so an integer's
+// digits would claim more precision than the number has.
+let max_exact = 9007199254740992.0
+
 fn number_text(x: float) -> str {
   // JSON has no infinity or NaN: write them as `null`, as JavaScript does.
   if x != x or x - x != 0.0 { return "null" }
+  // One rule for whole numbers: digits while a float holds them exactly
+  // (up to 2^53), an exponent above that, never a trailing `.0`.
   // Size first: `int(x)` of a huge float is an error.
-  if abs(x) < 1e15 and x == float(int(x)) { return str(int(x)) }
-  return str(x)
+  if abs(x) <= max_exact {
+    if x == float(int(x)) { return str(int(x)) }
+    return str(x)
+  }
+  // Every float this big is whole.
+  return string.sci(x)
 }
 
 fn quote(s: str) -> str {
