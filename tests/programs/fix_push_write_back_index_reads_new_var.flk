@@ -1,0 +1,16 @@
+// QA on PR #56: the write-back place's index reads the new variable itself
+// (`m[s.name] = s`). The move-out ran before `s` was bound, so it read the
+// previous iteration's `s` and left a placeholder `()` under the old key.
+// Such a place is no longer a write-back; this prints what `main` did.
+struct R { name: str, n: int }
+fn run() -> {str: R} {
+  var m = {"p": R { name: "p", n: 1 }, "q": R { name: "q", n: 2 }}
+  let keys = ["p", "q"]
+  for i in 0..2 {
+    var s = m[keys[i]]
+    m[s.name] = s
+    if i == 0 { m["p"] = m["q"] }
+  }
+  return m
+}
+show(run())

@@ -300,6 +300,7 @@ fn pure_place(e: &Expr) -> Option<(u32, Vec<u32>)> {
 /// (see [`pure_place`]), and the statements in between:
 ///
 /// - never mention `m` (not even through a lambda capturing it),
+/// - (and `k` doesn't read `s`, which isn't bound yet at the move-out),
 /// - never write a variable `k` reads (so `P` names the same place before
 ///   and after them),
 /// - and can't `break` or `continue` past the write-back. (A `return` or a
@@ -328,7 +329,13 @@ pub fn mark_write_backs(stmts: &mut [Stmt]) {
                 {
                     if v == s {
                         if let Some((root, reads)) = pure_place(target) {
+                            // The move-out runs before the `let` binds
+                            // `s`, so an index reading `s` (`m[s.name] = s`)
+                            // would see its old value (QA on #56). Any other
+                            // variable an index reads is live at the
+                            // write-back, so it has its own slot.
                             let ok = root != s
+                                && !reads.contains(&s)
                                 && !reads.contains(&root)
                                 && !between.escapes
                                 && !between.touched.contains(&root)
