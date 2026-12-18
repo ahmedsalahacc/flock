@@ -253,7 +253,13 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `1 / 0`, `5 % 0` | runtime error | division by zero is always an error |
 | `9223372036854775807 + 1` | runtime error | integer overflow is an error |
 
-To get whole-number division, use `int(a / b)`.
+For exact integer division, import `std.math` and use `math.div(a, b)`.
+With a positive divisor it rounds down: `math.div(-7, 3)` is `-3`.
+In contrast, `int(a / b)`
+converts a floating-point quotient by truncating toward zero and can lose
+precision (for example, `int(9007199254740993 / 1)` gives `9007199254740992`).
+Use `math.mod(a, b)` for the matching nonnegative remainder: both
+`math.mod(-7, 3)` and `math.mod(-7, -3)` are `2`, while `-7 % 3` is `-1`.
 
 ### Joining
 
@@ -454,8 +460,10 @@ struct Line { from: Point, to: Point, label: str }
 A tuple groups a fixed number of values, each with its own type, without declaring a struct. It's the easy way for a function to return two things:
 
 ```
+import std.math
+
 fn divmod(a: int, b: int) -> (int, int) {
-  return (int(a / b), a % b)
+  return (math.div(a, b), math.mod(a, b))
 }
 
 let (q, r) = divmod(17, 5)       // unpacks: q = 3, r = 2
