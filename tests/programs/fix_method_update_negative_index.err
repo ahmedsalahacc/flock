@@ -1,0 +1,5 @@
+error[runtime]: index -1 is out of bounds (length is 2)
+ --> tests/programs/fix_method_update_negative_index.flk:3:5
+  |
+3 | grid[-1].push(3)
+  |     ^

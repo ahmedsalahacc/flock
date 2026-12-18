@@ -264,8 +264,12 @@ pub struct Checker {
     /// The method's name while the call just rewritten from method syntax
     /// is checked, so its argument count leaves out the value before the dot.
     method_arity: Option<String>,
-    /// Each method call (by its span): the type of the value before the dot.
-    method_calls: HashMap<Span, Ty>,
+    /// The call `method_statement` is checking: its span, and, once
+    /// `method_call` has rewritten that call from method syntax, the type of
+    /// the value before the dot. Only that one call fills it in, so a call
+    /// elsewhere with the same span (every REPL entry is on line 1) can't be
+    /// mistaken for it.
+    statement_call: Option<(Span, Option<Ty>)>,
 }
 
 /// See `Checker::pending_elems`.
@@ -323,7 +327,7 @@ impl Checker {
             gpu_fns: HashMap::new(),
             prechecked: None,
             method_arity: None,
-            method_calls: HashMap::new(),
+            statement_call: None,
         }
         .with_prelude()
     }
@@ -1024,7 +1028,11 @@ impl Checker {
         };
         self.prechecked = Some((target.span, tt.clone()));
         self.method_arity = Some(name);
-        self.method_calls.insert(span, tt);
+        if let Some((s, slot)) = &mut self.statement_call {
+            if *s == span {
+                *slot = Some(tt);
+            }
+        }
         args.insert(0, *target);
         Ok(())
     }
@@ -2527,8 +2535,13 @@ impl Checker {
             return Ok(false);
         }
         let method = name.clone();
-        let t = self.check_expr(e, None)?;
-        let Some(tt) = self.method_calls.get(&e.span).cloned() else {
+        // A statement inside the arguments (a lambda's block) saves and
+        // restores this, so nested statements don't mix up their calls.
+        let outer = self.statement_call.replace((e.span, None));
+        let t = self.check_expr(e, None);
+        let rewritten = std::mem::replace(&mut self.statement_call, outer).and_then(|(_, tt)| tt);
+        let t = t?;
+        let Some(tt) = rewritten else {
             // A function stored in a field, or a module's function.
             if !repl {
                 self.discarded_value(e, &t, fn_name)?;
@@ -2562,26 +2575,28 @@ impl Checker {
                 e.span,
             );
         }
-        let target = args[0].clone();
+        let mut target = args[0].clone();
+        let pt = match self.check_assign_target(&mut target) {
+            Ok(pt) => pt,
+            // At the REPL, a value that can't be changed (a `let`) is shown.
+            Err(_) if repl => return Ok(true),
+            Err(mut err) => {
+                err.notes.push(format!(
+                    "on its own line, `.{method}(...)` changes the value it's called on: it's the same as `x = {method}(x, ...)`"
+                ));
+                return Err(err);
+            }
+        };
         let span = e.span;
-        let value = std::mem::replace(
+        let mut value = std::mem::replace(
             e,
             Expr {
                 kind: ExprKind::Bool(false),
                 span,
             },
         );
+        self.fit(&mut value, &t, &pt)?;
         stmt.kind = StmtKind::Assign { target, value };
-        let StmtKind::Assign { target, value } = &mut stmt.kind else {
-            unreachable!()
-        };
-        let pt = self.check_assign_target(target).map_err(|mut err| {
-            err.notes.push(format!(
-                "on its own line, `.{method}(...)` changes the value it's called on: it's the same as `x = {method}(x, ...)`"
-            ));
-            err
-        })?;
-        self.fit(value, &t, &pt)?;
         Ok(true)
     }
 
@@ -5382,10 +5397,13 @@ fn update_place(e: &Expr) -> Option<bool> {
         ExprKind::Field { target, .. } => update_place(target),
         ExprKind::Index { target, index } => {
             let inner = update_place(target)?;
-            let simple = matches!(
-                index.kind,
-                ExprKind::Var { .. } | ExprKind::Int(_) | ExprKind::Str(_)
-            );
+            // A negative literal (`grid[-1]`) counts too: it fails the
+            // same way either way, with the normal index error.
+            let simple = match &index.kind {
+                ExprKind::Var { .. } | ExprKind::Int(_) | ExprKind::Str(_) => true,
+                ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_)),
+                _ => false,
+            };
             Some(inner && simple)
         }
         _ => None,

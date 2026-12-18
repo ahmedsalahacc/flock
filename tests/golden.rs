@@ -137,6 +137,41 @@ fn fix_repl_module_error_line() {
     );
 }
 
+// In the REPL every entry is on line 1, so two calls can have the same
+// span. A plain call must not be taken for an earlier line's method call
+// and turned into an update (#44 review).
+#[test]
+fn fix_repl_method_call_span_reused() {
+    let input = "import std.string\nvar qwert = \"  hi  \"\nvar s = \"  yo  \"\nqwert.upper()\nstring.trim(s)\ns\nstruct S { abc: fn(int) -> int }\nlet st = S { abc: (k) => k + 100 }\nvar n = 1\nshow(n.abs())\nst.abc(n)\nn\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches("> ").trim())
+        .filter(|l| !l.is_empty() && *l != ">" && !l.starts_with("flock "))
+        .collect();
+    for want in ["\"yo\"", "\"  yo  \"", "101", "1"] {
+        assert!(lines.contains(&want), "expected a line {want}, got:\n{out}");
+    }
+    let yo = lines.iter().position(|l| *l == "\"yo\"").unwrap();
+    assert_eq!(
+        lines.get(yo + 1),
+        Some(&"\"  yo  \""),
+        "`s` changed:\n{out}"
+    );
+    assert_eq!(lines.last(), Some(&"1"), "`n` changed:\n{out}");
+}
+
+// In the REPL, a method call on a value that can't be changed (a `let`)
+// shows its result, as `push(ys, 6)` does, instead of failing as an update.
+#[test]
+fn fix_repl_method_call_on_let_shows_value() {
+    let (_, out, err) = flock_with_input(&["repl"], "let ys = [5]\nys.push(6)\nys\nexit\n");
+    assert!(err.is_empty(), "stderr: {err}");
+    assert!(out.contains("[5, 6]"), "stdout: {out}");
+    assert!(out.contains("[5]"), "stdout: {out}");
+}
+
 #[test]
 fn unawaited_pod_failure_is_a_warning() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

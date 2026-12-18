@@ -68,3 +68,12 @@ ages.remove("ada")
 var seen = set([1, 2])
 seen.insert(3)
 show(ages, seen)
+
+// An update inside a lambda that is itself an argument of an update.
+var outer = [0]
+outer.push([1, 2].fold(0, (a, x) => {
+  var t = [a]
+  t.push(x)
+  len(t) + a
+}))
+show(outer)
