@@ -1,0 +1,6 @@
+// #37: a float can't be a map key or set value, not even through a type
+// parameter, so NaN (which isn't equal to itself) can't make a key that
+// can never be found again.
+fn one[K](k: K) -> {K: int} { return {k: 1} }
+let zero = 0.0
+show(one(zero / zero))

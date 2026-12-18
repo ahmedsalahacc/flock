@@ -75,6 +75,9 @@ const NAMES: &[&str] = &[
     "math.hypot",
     "math.clamp",
     "math.sign",
+    "math.is_nan",
+    "math.is_inf",
+    "math.is_finite",
     "math.div",
     "math.mod",
     // std.random
@@ -224,14 +227,28 @@ fn can_be_key(v: &Value) -> bool {
     }
 }
 
+fn is_nan(v: &Value) -> bool {
+    float(v).is_nan()
+}
+
 /// Orders two values of a `T: ord` type (ints, floats, f32s or strings).
 /// Ints compare as ints: as floats, ones above 2^53 that differ can look equal.
+///
+/// A total order, so sorting never gives an inconsistent result: -inf
+/// first, inf after every other number, and every NaN last (whatever its
+/// sign bit: `0.0 / 0.0` and `-float("nan")` are negative NaNs, which
+/// `total_cmp` alone would put first).
 fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => (**x).cmp(&**y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
-        (Value::F32(x), Value::F32(y)) => x.total_cmp(y),
-        _ => float(a).total_cmp(&float(b)),
+        _ => {
+            let (x, y) = (float(a), float(b));
+            match (x.is_nan(), y.is_nan()) {
+                (false, false) => x.total_cmp(&y),
+                (nx, ny) => nx.cmp(&ny),
+            }
+        }
     }
 }
 
@@ -582,14 +599,9 @@ impl Interpreter {
             "math.ceil" => Value::Float(float(&a[0]).ceil()),
             "math.round" => Value::Float(float(&a[0]).round()),
             "math.trunc" => Value::Float(float(&a[0]).trunc()),
+            // IEEE 754: the log of 0 is -inf, of a negative number NaN.
             "math.log" | "math.log2" | "math.log10" => {
                 let x = float(&a[0]);
-                if x <= 0.0 {
-                    return Err(rt(
-                        format!("the log of {} isn't defined (it must be above 0)", a[0]),
-                        span,
-                    ));
-                }
                 Value::Float(match name {
                     "math.log" => x.ln(),
                     "math.log2" => x.log2(),
@@ -614,7 +626,10 @@ impl Interpreter {
                         span,
                     ));
                 }
-                if compare(&a[0], &a[1]).is_lt() {
+                if is_nan(&a[0]) {
+                    // Like IEEE's operations: NaN in, NaN out.
+                    a[0].clone()
+                } else if compare(&a[0], &a[1]).is_lt() {
                     a[1].clone()
                 } else if compare(&a[0], &a[2]).is_gt() {
                     a[2].clone()
@@ -622,6 +637,9 @@ impl Interpreter {
                     a[0].clone()
                 }
             }
+            "math.is_nan" => Value::Bool(is_nan(&a[0])),
+            "math.is_inf" => Value::Bool(float(&a[0]).is_infinite()),
+            "math.is_finite" => Value::Bool(float(&a[0]).is_finite()),
             "math.sign" => match &a[0] {
                 Value::Int(n) => Value::Int(n.signum()),
                 Value::F32(x) => Value::F32(if *x == 0.0 { 0.0 } else { x.signum() }),

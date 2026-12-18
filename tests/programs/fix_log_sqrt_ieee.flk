@@ -1,0 +1,7 @@
+// #37: log and sqrt outside their domain give IEEE results, as on the GPU,
+// instead of a runtime error.
+import std.math
+show(math.log(0.0), math.log2(0.0), math.log10(0.0))
+show(math.log(-1.0), math.log2(-8.0), math.log10(-10.0))
+show(sqrt(-1.0), sqrt(-4), sqrt(f32(-1.0)))
+show(sqrt(4.0), math.log10(1000.0))

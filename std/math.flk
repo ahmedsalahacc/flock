@@ -24,6 +24,11 @@ pub extern fn hypot(x: float, y: float) -> float
 pub extern fn clamp[T: num](x: T, lo: T, hi: T) -> T
 // -1, 0 or 1 (of the same type as `x`).
 pub extern fn sign[T: num](x: T) -> T
+// Floats follow IEEE 754: 1.0 / 0.0 is inf, 0.0 / 0.0 and sqrt(-1.0) are NaN.
+// NaN is the only value not equal to itself. (An int is always finite.)
+pub extern fn is_nan[T: num](x: T) -> bool
+pub extern fn is_inf[T: num](x: T) -> bool
+pub extern fn is_finite[T: num](x: T) -> bool
 // Integer division and remainder that round down: div(-7, 2) is -4, mod(-7, 2) is 1.
 pub extern fn div(a: int, b: int) -> int
 pub extern fn mod(a: int, b: int) -> int
