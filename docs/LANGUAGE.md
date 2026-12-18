@@ -1254,7 +1254,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `filter(xs, f)` | iterable of `A`, `fn(A) -> bool` → `[A]` | New array of the elements where `f(x)` is `true`. |
 | `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. |
 | `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
-| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` on a variable is fast: when nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. |
+| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` is fast when both sides name the same place: a variable, or a field, index or map value of one (`p.items = push(p.items, v)`, `grid[i] = push(grid[i], v)`, with a variable or literal as the index). When nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. |
 | `zip_with(xs, ys, f)` | iterables of `A` and `B`, `fn(A, B) -> C` → `[C]` | New array of `f(x, y)` for each pair of elements. The two must have the same length (runtime error otherwise). |
 | `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |

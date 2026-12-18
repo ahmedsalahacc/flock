@@ -66,14 +66,14 @@ Every function returns a new array; the original is unchanged.
 | `count(xs, f)` | how many elements `f(x)` is true for |
 | `first(xs)`, `last(xs)` | `Option` |
 | `sum(xs)`, `product(xs)` | of an array of numbers (`0` / `1` when empty, or `0.0` / `1.0` for floats) |
-| `unique(xs)` | the first of each value, in order |
+| `unique(xs)` | the first of each value, in order (O(n log n) for ints, strings, bools and tuples of those; O(n²) for other types, such as floats) |
 | `flatten(xss)` | `[[A]]` → `[A]` |
 | `chunks(xs, n)` | `[[A]]`: pieces of `n` elements (the last can be shorter) |
 | `set_at(xs, i, x)` | a copy with element `i` replaced |
 | `repeat(x, n)` | `[x, x, ...]`, `n` times (up to 268,435,456 elements) |
 | `is_empty(xs)` | `bool` |
 
-Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place).
+Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place), also on a field or an element (`p.items = push(p.items, x)`).
 
 ## `std.map`
 

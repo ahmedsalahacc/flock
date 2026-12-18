@@ -1,0 +1,42 @@
+// Pushing in place onto a field, an index or a map value behaves exactly
+// like `push` (which returns a new array): other copies never change.
+struct Bag { items: [int], n: int }
+var p = Bag { items: [1], n: 0 }
+let q = p
+p.items = push(p.items, 2)
+show(p.items, q.items)
+
+// The array shared with another variable: copied, as `push` does.
+let saved = p.items
+p.items = push(p.items, 3)
+show(p.items, saved)
+
+// The item changes the place first: the push uses the array as read.
+p.items = push(p.items, {
+  p.items = [100]
+  4
+})
+show(p.items)
+
+// An index that the item changes.
+var grid = [[1], [2]]
+var i = 0
+grid[i] = push(grid[i], {
+  i = 1
+  9
+})
+show(grid, i)
+
+// A different place on each side isn't an in-place push.
+var a = Bag { items: [1], n: 0 }
+var b = Bag { items: [7], n: 0 }
+a.items = push(b.items, 8)
+show(a.items, b.items)
+
+// A tuple field and a map value.
+var t = ([1], 5)
+t.0 = push(t.0, 2)
+var m: {str: [int]} = {"k": [1]}
+let before = m
+m["k"] = push(m["k"], 2)
+show(t, m, before)

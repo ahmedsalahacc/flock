@@ -1,0 +1,3 @@
+// Reading a missing key is still an error, as with any `m[k]`.
+var m: {str: [int]} = {"k": [1]}
+m["nope"] = push(m["nope"], 2)

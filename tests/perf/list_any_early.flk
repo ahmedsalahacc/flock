@@ -1,0 +1,14 @@
+// limit: 20s
+// Phase 7 follow-up (S3): `list.any`, `all`, `find` and `index_of` copied
+// the whole array before looking, so an answer at the first element still
+// cost the array's length. They borrow it now.
+import std.list
+let xs = map(0..1_000_000, (i) => i)
+var hits = 0
+for i in 0..2_000 {
+  if list.any(xs, (x) => x == 0) { hits = hits + 1 }
+  if not list.all(xs, (x) => x > 0) { hits = hits + 1 }
+  hits = hits + match list.find(xs, (x) => x == 0) { Some(_) => 1, None => 0 }
+  hits = hits + match list.index_of(xs, (x) => x == 0) { Some(_) => 1, None => 0 }
+}
+show(hits)

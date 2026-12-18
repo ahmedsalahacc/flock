@@ -1,0 +1,12 @@
+// limit: 20s
+// Phase 7 follow-up (S4): `list.unique` compared each element with every
+// one kept so far: O(n²), minutes for 100k different ints. Elements that
+// can be map keys now go through a set: O(n log n).
+import std.list
+let xs = map(0..100_000, (i) => (i * 7919) % 100_003)
+let u = list.unique(xs)
+show(len(u), u[0], u[1], u[99_999])
+let words = map(0..100_000, (i) => "w{i % 50_000}")
+show(len(list.unique(words)))
+let pairs = map(0..100_000, (i) => (i % 1000, true))
+show(len(list.unique(pairs)))

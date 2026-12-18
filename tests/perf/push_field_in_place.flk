@@ -1,0 +1,19 @@
+// limit: 20s
+// Phase 7 follow-up (S5): only `xs = push(xs, x)` on a plain variable
+// pushed in place; `p.items = push(p.items, x)` copied the array every
+// time (O(n) per push). Fields, indexes and map values of a local now
+// push in place too, when nothing else holds the array.
+struct Bag { items: [int], n: int }
+struct World { bag: Bag }
+var p = Bag { items: [], n: 0 }
+var grid: [[int]] = [[], []]
+var w = World { bag: Bag { items: [], n: 0 } }
+var m: {str: [int]} = {"k": []}
+let i = 1
+for k in 0..80_000 {
+  p.items = push(p.items, k)
+  grid[i] = push(grid[i], k)
+  w.bag.items = push(w.bag.items, k)
+  m["k"] = push(m["k"], k)
+}
+show(len(p.items), len(grid[1]), len(grid[0]), len(w.bag.items), len(m["k"]), p.items[79_999])

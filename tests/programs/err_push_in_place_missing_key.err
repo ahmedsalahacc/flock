@@ -1,0 +1,5 @@
+error[runtime]: the key "nope" isn't in this map (use `get(m, k)` to get an Option instead)
+ --> tests/programs/err_push_in_place_missing_key.flk:3:19
+  |
+3 | m["nope"] = push(m["nope"], 2)
+  |                   ^
