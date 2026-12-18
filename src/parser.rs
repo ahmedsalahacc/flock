@@ -382,6 +382,7 @@ impl Parser {
                     ty,
                     value,
                     target: Res::Unresolved,
+                    write_back: None,
                 }
             }
             TokenKind::Kw(Keyword::Fn) => {
