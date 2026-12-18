@@ -1,0 +1,5 @@
+error[check]: `extern fn` is only for the standard library: write the function's body in Flock
+ --> tests/programs/err_extern_unknown.flk:2:1
+  |
+2 | extern fn nope(x: int) -> int
+  | ^^^^^^

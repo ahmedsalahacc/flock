@@ -1,0 +1,5 @@
+error[check]: `extern fn` is only for the standard library: write the function's body in Flock
+ --> tests/programs/modules/fake/random.flk:3:5
+  |
+3 | pub extern fn mix(state: str) -> str
+  |     ^^^^^^

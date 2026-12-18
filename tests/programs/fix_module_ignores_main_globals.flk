@@ -1,0 +1,8 @@
+// QA on #20: code in a module resolved names to the main program's own
+// top-level definitions, so this `min` took over `math.clamp`'s call to
+// the built-in `min` ("expected int, found float" in std/math.flk).
+import std.math
+
+fn min(a: int, b: int) -> int { return 100 }
+
+show(math.clamp(5.0, 0.0, 1.0), min(1, 2))

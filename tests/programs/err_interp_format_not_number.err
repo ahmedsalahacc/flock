@@ -1,0 +1,5 @@
+error[check]: a number format like `:.2` only works on a number, and this is a str
+ --> tests/programs/err_interp_format_not_number.flk:3:8
+  |
+3 | show("{name:.2}")
+  |        ^^^^

@@ -1,0 +1,5 @@
+error[syntax]: an import path starts at the project root and can't go up or be absolute: move the module into the project, or put a `flock.mod` file in a folder above both
+ --> tests/programs/err_import_parent.flk:2:1
+  |
+2 | import "../programs/modules/geometry"
+  | ^^^^^^

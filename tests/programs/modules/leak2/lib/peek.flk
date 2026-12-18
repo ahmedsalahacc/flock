@@ -1,0 +1,3 @@
+// For err_module_dotted_key_leak_type.flk: the folder module `modules/leak2/lib` (key
+// `modules.leak2.lib`) imports nothing, yet names `math.Secret`.
+pub fn size(s: math.Secret) -> int { return s.x }

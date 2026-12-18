@@ -1,0 +1,3 @@
+// A number format only works on numbers.
+let name = "Ada"
+show("{name:.2}")

@@ -1,0 +1,43 @@
+// std.list: working with arrays. Every function returns a new array.
+
+pub extern fn sort[T: ord](xs: [T]) -> [T]
+// Sorted by `key(x)`; equal keys keep their order.
+pub extern fn sort_by[T, K: ord](xs: [T], key: fn(T) -> K) -> [T]
+pub extern fn reverse[T](xs: [T]) -> [T]
+// The elements from `start` up to (not including) `end`, kept inside the array.
+pub extern fn slice[T](xs: [T], start: int, end: int) -> [T]
+pub extern fn concat[T](xs: [T], ys: [T]) -> [T]
+pub extern fn zip[A, B](xs: [A], ys: [B]) -> [(A, B)]
+pub extern fn enumerate[T](xs: [T]) -> [(int, T)]
+pub extern fn any[T](xs: [T], f: fn(T) -> bool) -> bool
+pub extern fn all[T](xs: [T], f: fn(T) -> bool) -> bool
+pub extern fn find[T](xs: [T], f: fn(T) -> bool) -> Option[T]
+pub extern fn index_of[T](xs: [T], f: fn(T) -> bool) -> Option[int]
+pub extern fn sum[T: num](xs: [T]) -> T
+pub extern fn product[T: num](xs: [T]) -> T
+// The first of each value, in order.
+pub extern fn unique[T](xs: [T]) -> [T]
+pub extern fn flatten[T](xss: [[T]]) -> [T]
+pub extern fn take[T](xs: [T], n: int) -> [T]
+pub extern fn drop[T](xs: [T], n: int) -> [T]
+pub extern fn chunks[T](xs: [T], size: int) -> [[T]]
+// A copy with element `i` replaced.
+pub extern fn set_at[T](xs: [T], i: int, x: T) -> [T]
+// `x`, `n` times.
+pub extern fn repeat[T](x: T, n: int) -> [T]
+
+pub fn first[T](xs: [T]) -> Option[T] {
+  if len(xs) == 0 { return None }
+  return Some(xs[0])
+}
+
+pub fn last[T](xs: [T]) -> Option[T] {
+  if len(xs) == 0 { return None }
+  return Some(xs[len(xs) - 1])
+}
+
+pub fn count[T](xs: [T], f: fn(T) -> bool) -> int {
+  return len(filter(xs, f))
+}
+
+pub fn is_empty[T](xs: [T]) -> bool { return len(xs) == 0 }

@@ -1,0 +1,43 @@
+// `flock test tests/std/` runs these: the standard library's own tests.
+import std.string
+
+fn test_split_and_join() {
+  assert_eq(string.split("a,b,,c", ","), ["a", "b", "", "c"])
+  assert_eq(string.join(["x", "y", "z"], "-"), "x-y-z")
+  assert_eq(string.split("abc", ""), ["a", "b", "c"])
+}
+
+fn test_trim_replace_case() {
+  assert_eq(string.trim("  hi \n"), "hi")
+  assert_eq(string.replace("a.b.c", ".", "/"), "a/b/c")
+  assert_eq(string.upper("ok"), "OK")
+  assert_eq(string.lower("OK"), "ok")
+}
+
+fn test_find_and_slice() {
+  assert_eq(string.find("hello", "ll"), Some(2))
+  assert_eq(string.find("hello", "z"), None)
+  assert_eq(string.slice("héllo", 1, 3), "él")
+  assert_eq(string.slice("abc", -5, 99), "abc")
+}
+
+fn test_parse() {
+  assert_eq(string.parse_int(" 42 "), Ok(42))
+  assert_eq(string.parse_float("2.5"), Ok(2.5))
+  assert(match string.parse_int("4x") { Ok(_) => false, Err(_) => true })
+}
+
+fn test_lines() {
+  assert_eq(string.lines("a\r\nb\nc"), ["a", "b", "c"])
+}
+
+fn test_number_formats() {
+  assert_eq(string.fixed(3.14159, 2), "3.14")
+  assert_eq(string.fixed(5, 2), "5.00")
+  assert_eq(string.fixed(2.5, 0), "2")
+  assert_eq(string.sci(1500.0), "1.5e3")
+  assert_eq(string.sci(12), "1.2e1")
+  assert_eq(string.full(1e20), "100000000000000000000.0")
+  assert_eq(string.full(7), "7")
+  assert_eq(string.full(f32(1e10)), "10000000000.0")
+}

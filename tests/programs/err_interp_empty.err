@@ -1,0 +1,5 @@
+error[syntax]: `{}` in a string needs a value inside, like `{score}` (write `{{` for a brace)
+ --> tests/programs/err_interp_empty.flk:2:9
+  |
+2 | show("a {} b")
+  |         ^^

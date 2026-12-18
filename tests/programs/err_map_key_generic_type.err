@@ -1,0 +1,5 @@
+error[check]: a float can't be a map key or set value: use an int, str, bool, or a tuple of those
+ --> tests/programs/err_map_key_generic_type.flk:3:34
+  |
+3 | let i: Index[float] = Index { m: {:} }
+  |                                  ^

@@ -1,0 +1,5 @@
+error[check]: expected a number, found str
+ --> tests/programs/err_bound_user_fn.flk:4:12
+  |
+4 | show(twice("a"))
+  |            ^^^

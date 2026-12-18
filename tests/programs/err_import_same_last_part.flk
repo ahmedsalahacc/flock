@@ -1,0 +1,5 @@
+// QA on #23: two imports with the same last path part silently replaced
+// each other: every `util.` call went to ui/util.
+import "modules/clash/game/util"
+import "modules/clash/ui/util"
+show(util.name())

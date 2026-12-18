@@ -1,0 +1,5 @@
+error[runtime]: repeating a value 4611686018427387904 times would be too large (the limit is 268435456 elements or characters)
+ --> tests/programs/err_list_repeat_huge.flk:3:21
+  |
+3 | show(len(list.repeat(0, 4611686018427387904)))
+  |                     ^

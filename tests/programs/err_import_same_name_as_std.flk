@@ -1,0 +1,4 @@
+// QA on #23: the same with a std module and a project one.
+import std.string
+import "modules/clash/text/string"
+show(string.up())

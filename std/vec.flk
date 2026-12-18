@@ -1,0 +1,45 @@
+// std.vec: 2D and 3D vectors, for games and simulations.
+
+pub struct Vec2 { x: float, y: float }
+pub struct Vec3 { x: float, y: float, z: float }
+
+pub fn vec2(x: float, y: float) -> Vec2 { return Vec2 { x: x, y: y } }
+pub fn add(a: Vec2, b: Vec2) -> Vec2 { return Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn sub(a: Vec2, b: Vec2) -> Vec2 { return Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn scale(a: Vec2, k: float) -> Vec2 { return Vec2 { x: a.x * k, y: a.y * k } }
+pub fn dot(a: Vec2, b: Vec2) -> float { return a.x * b.x + a.y * b.y }
+pub fn length(a: Vec2) -> float { return sqrt(dot(a, a)) }
+pub fn distance(a: Vec2, b: Vec2) -> float { return length(sub(a, b)) }
+
+// The same direction with length 1 (the zero vector stays zero).
+pub fn normalize(a: Vec2) -> Vec2 {
+  let l = length(a)
+  if l == 0.0 { return a }
+  return scale(a, 1.0 / l)
+}
+
+// Turned by `angle` radians, counterclockwise.
+pub fn rotate(a: Vec2, angle: float) -> Vec2 {
+  let c = cos(angle)
+  let s = sin(angle)
+  return Vec2 { x: a.x * c - a.y * s, y: a.x * s + a.y * c }
+}
+
+pub fn vec3(x: float, y: float, z: float) -> Vec3 { return Vec3 { x: x, y: y, z: z } }
+pub fn add3(a: Vec3, b: Vec3) -> Vec3 { return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn sub3(a: Vec3, b: Vec3) -> Vec3 { return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn scale3(a: Vec3, k: float) -> Vec3 { return Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+pub fn dot3(a: Vec3, b: Vec3) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+pub fn length3(a: Vec3) -> float { return sqrt(dot3(a, a)) }
+pub fn distance3(a: Vec3, b: Vec3) -> float { return length3(sub3(a, b)) }
+pub fn normalize3(a: Vec3) -> Vec3 {
+  let l = length3(a)
+  if l == 0.0 { return a }
+  return scale3(a, 1.0 / l)
+}
+
+// `sin` and `cos` for `rotate`, from std.math.
+import std.math.{sin, cos}

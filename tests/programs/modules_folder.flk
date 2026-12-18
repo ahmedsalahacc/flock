@@ -1,0 +1,8 @@
+// A folder is one module: every .flk file in it, sharing their private names.
+import "modules/shapes_pkg"
+import "modules/shapes_pkg" as sp
+
+show(shapes_pkg.circle_area(shapes_pkg.unit()), shapes_pkg.square_area(3.0))
+let c: sp.Circle = sp.Circle { r: 2.0 }
+show(sp.circle_area(c))
+show(await pod[isolated] shapes_pkg.square_area(4.0))

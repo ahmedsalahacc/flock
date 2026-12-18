@@ -1,0 +1,17 @@
+// QA on #22: inside `pod[isolated]`, an unfinished line was sent as a
+// whole one, so the parent added a newline: "a\nb\n" instead of "ab\n",
+// and "progress\n" for a pod that ended after `io.print("progress")`.
+import std.io
+fn parts() -> int {
+  io.print("a")
+  io.eprint("x")
+  io.print("b\n")
+  return 1
+}
+fn progress() -> int {
+  io.print("progress")
+  return 2
+}
+show(await pod[isolated] parts())
+show(await pod[isolated] progress())
+show("end")

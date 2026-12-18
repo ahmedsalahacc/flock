@@ -1,0 +1,8 @@
+// QA on #21: `list.sort`, `list.sort_by` and `math.clamp` compared ints as
+// floats, so ints above 2^53 that differ looked equal.
+import std.list
+import std.math
+show(list.sort([9007199254740993, 9007199254740992]))
+show(list.sort_by([9007199254740993, 9007199254740992, 1], (x) => x))
+show(math.clamp(9007199254740993, 0, 9007199254740992))
+show(list.sort([f32(2.5), f32(1.5)]), list.sort([3.5, -1.0]), list.sort(["b", "a"]))

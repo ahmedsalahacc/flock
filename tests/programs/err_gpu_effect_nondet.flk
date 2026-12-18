@@ -1,0 +1,7 @@
+// Reading the clock gives a different answer each run: not allowed on the GPU.
+import std.time
+fn kernel(xs: [f32]) -> [f32] {
+  let t = time.now()
+  return xs
+}
+show(await pod[gpu] kernel([f32(1)]))

@@ -1,0 +1,8 @@
+// std.time: clocks and waiting.
+
+// Seconds since 1970-01-01 UTC (with a fraction).
+pub extern fn now() -> float
+// Seconds since the program started: for measuring how long things take.
+pub extern fn clock() -> float
+// Waits this many seconds.
+pub extern fn sleep(seconds: float)

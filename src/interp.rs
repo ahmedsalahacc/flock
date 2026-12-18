@@ -53,6 +53,8 @@ pub struct Runtime {
     live: Mutex<usize>,
     live_changed: std::sync::Condvar,
     peak_live: AtomicU64,
+    /// `flock test`: `exit()` fails the test instead of ending the run.
+    testing: std::sync::atomic::AtomicBool,
 }
 
 /// The most pods the main program keeps running at once: starting another
@@ -133,7 +135,13 @@ impl Runtime {
             live: Mutex::new(0),
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
+            testing: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// `flock test` is running this program's tests.
+    pub fn set_testing(&self) {
+        self.testing.store(true, Ordering::Relaxed);
     }
 
     /// A slot for a new pod; the main program waits while
@@ -194,6 +202,12 @@ impl Runtime {
         self.defs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// `io.print`: program output without a newline.
+    fn write_text(&self, text: &str) -> std::io::Result<()> {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        write!(out, "{text}")
+    }
+
     /// Write one line of program output.
     fn show_line(&self, line: &str) -> std::io::Result<()> {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
@@ -225,9 +239,9 @@ impl Runtime {
                 cell.kind.name(),
                 cell.id,
                 cell.what,
-                cell.span.line,
+                crate::modules::line_text(cell.span),
                 e.message,
-                e.span.line,
+                crate::modules::line_text(e.span),
                 e.span.col
             );
         }
@@ -324,8 +338,8 @@ fn wait_argument(
             cell.kind.name(),
             cell.id,
             cell.what,
-            cell.span.line,
-            span.line
+            crate::modules::line_text(cell.span),
+            crate::modules::line_text(span)
         ));
         e
     })
@@ -357,6 +371,8 @@ impl Drop for CompleteOnDrop {
 
 /// Maximum nested function calls before reporting a stack overflow.
 pub const MAX_DEPTH: usize = 10_000;
+
+pub mod stdlib;
 
 /// Non-error ways to leave a block.
 enum Ctrl {
@@ -453,6 +469,28 @@ impl Interpreter {
         }))
     }
 
+    /// The prelude's `Result`: `Ok(v)` is variant 0, `Err(e)` variant 1.
+    fn result_value(&self, index: u32, v: Value) -> Value {
+        let layout = self
+            .variants
+            .values()
+            .find(|l| l.enum_name == "Result" && l.index == index)
+            .expect("the prelude declares Result")
+            .clone();
+        Value::Enum(Arc::new(EnumValue {
+            layout,
+            fields: vec![v],
+        }))
+    }
+
+    fn ok(&self, v: Value) -> Value {
+        self.result_value(0, v)
+    }
+
+    fn err(&self, e: Value) -> Value {
+        self.result_value(1, e)
+    }
+
     /// Set the functions compiled for `pod[gpu]` (from the checker).
     pub fn set_gpu_fns(&mut self, fns: HashMap<u32, Arc<crate::gpu::GpuFn>>) {
         self.gpu_fns = Arc::new(fns);
@@ -495,6 +533,14 @@ impl Interpreter {
             last = None;
         }
         Ok(last)
+    }
+
+    /// `flock test`: call the function in global `slot` with no arguments.
+    pub fn call_global(&mut self, slot: u32, span: Span) -> Result<(), FlockError> {
+        let f = self.globals[slot as usize].clone();
+        self.call_value(f, vec![], span)
+            .map(|_| ())
+            .map_err(|c| self.top_level(c))
     }
 
     /// Size the globals and frames for checked `programs` and create their
@@ -583,7 +629,11 @@ impl Interpreter {
                 self.assign(target, v)?;
                 Ok(Value::Unit)
             }
-            StmtKind::Fn(_) | StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(Value::Unit),
+            StmtKind::Fn(_)
+            | StmtKind::Struct(_)
+            | StmtKind::Enum(_)
+            | StmtKind::Import(_)
+            | StmtKind::Module { .. } => Ok(Value::Unit),
             StmtKind::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e)?,
@@ -968,6 +1018,13 @@ impl Interpreter {
                 let i = self.eval(index)?;
                 index_value(&t, &i).map_err(|m| rt(m, span))
             }
+            ExprKind::Interp(pieces) => {
+                let mut out = String::new();
+                for p in pieces {
+                    out.push_str(&self.eval(p)?.to_string());
+                }
+                Ok(Value::str(&out))
+            }
             ExprKind::MapLit(entries) => {
                 let mut m = imbl::OrdMap::new();
                 for (k, v) in entries {
@@ -1168,7 +1225,7 @@ impl Interpreter {
             format!(
                 "pod[{}] #{id} started by thread {parent}: `{what}` (line {})",
                 kind.name(),
-                span.line
+                crate::modules::line_text(span)
             )
         });
         // Free the threads of pods that have already finished.
@@ -1201,6 +1258,7 @@ impl Interpreter {
                 callee: encode_one(&f).map_err(|m| rt(m, span))?,
                 args,
                 span,
+                program_args: crate::interp::stdlib::program_args(),
             })
         } else {
             None
@@ -1364,7 +1422,7 @@ impl Interpreter {
             format!(
                 "thread {me} awaited pod #{} (line {}): waited {:.1} ms",
                 cell.id,
-                span.line,
+                crate::modules::line_text(span),
                 start.elapsed().as_secs_f64() * 1000.0
             )
         });
@@ -1374,8 +1432,8 @@ impl Interpreter {
                 cell.kind.name(),
                 cell.id,
                 cell.what,
-                cell.span.line,
-                span.line
+                crate::modules::line_text(cell.span),
+                crate::modules::line_text(span)
             ));
             Ctrl::Err(Box::new(e))
         })
@@ -1401,6 +1459,10 @@ impl Interpreter {
         span: Span,
     ) -> R<Value> {
         let def = &closure.def;
+        if def.intrinsic {
+            let name = def.name.clone().unwrap_or_default();
+            return self.call_intrinsic(stdlib::intrinsic_name(&name), frame, span);
+        }
         if self.frames.len() >= MAX_DEPTH {
             return Err(rt(
                 format!("stack overflow: more than {MAX_DEPTH} nested calls (infinite recursion?)"),
@@ -1453,6 +1515,14 @@ impl Interpreter {
                 if !(0..=255).contains(&code) {
                     return Err(rt(
                         format!("an exit code must be between 0 and 255, got {code}"),
+                        span,
+                    ));
+                }
+                // `flock test` runs every file in one process: ending it would
+                // skip the rest and look like success. The test fails instead.
+                if self.rt.testing.load(Ordering::Relaxed) {
+                    return Err(rt(
+                        format!("`exit({code})` was called while testing: a test (or the code a test file runs at the top) can't end the program"),
                         span,
                     ));
                 }
@@ -1522,20 +1592,36 @@ impl Interpreter {
                 Ok(Value::array(v))
             }
             "str" => Ok(Value::str(&args[0].to_string())),
+            "#format" => {
+                let spec = match &args[1] {
+                    Value::Str(s) => s.to_string(),
+                    _ => String::new(),
+                };
+                let format = crate::value::NumFormat::parse(&spec).map_err(|m| rt(m, span))?;
+                crate::value::format_number(&args[0], format)
+                    .map(|s| Value::str(&s))
+                    .ok_or_else(|| rt("a number format only works on a number", span))
+            }
             "int" => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::F32(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
                         Ok(Value::Int(x.trunc() as i64))
                     } else {
-                        Err(rt(format!("cannot convert {x} to int"), span))
+                        Err(rt(
+                            format!("cannot convert {} to int", crate::value::fmt_f32(*x)),
+                            span,
+                        ))
                     }
                 }
                 Value::Float(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
                         Ok(Value::Int(x.trunc() as i64))
                     } else {
-                        Err(rt(format!("cannot convert {x} to int"), span))
+                        Err(rt(
+                            format!("cannot convert {} to int", crate::value::fmt_float(*x)),
+                            span,
+                        ))
                     }
                 }
                 Value::Bool(b) => Ok(Value::Int(*b as i64)),
@@ -1557,6 +1643,24 @@ impl Interpreter {
                     .map_err(|_| rt(format!("cannot convert \"{s}\" to f32"), span)),
                 v => Ok(Value::F32(num(v) as f32)),
             },
+            "assert" => match &args[0] {
+                Value::Bool(true) => Ok(Value::Unit),
+                _ => Err(rt("assertion failed", span)),
+            },
+            "assert_eq" => {
+                if args[0].equals(&args[1]) {
+                    Ok(Value::Unit)
+                } else {
+                    Err(rt(
+                        format!(
+                            "assertion failed: {} is not equal to {}",
+                            args[0].repr(),
+                            args[1].repr()
+                        ),
+                        span,
+                    ))
+                }
+            }
             "set" => Ok(Value::Set(
                 items(&args[0], span)?
                     .iter()
@@ -1728,7 +1832,7 @@ impl Interpreter {
 /// without a result (it crashed, called `exit`, or was killed), that's an
 /// error for whoever awaits the pod, not a crash of this program.
 fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Value, FlockError> {
-    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_RESULT};
+    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_PARTIAL, F_RESULT};
     use std::process::{Command, Stdio};
     let fail = |msg: String| FlockError::runtime(msg, req.span);
 
@@ -1766,6 +1870,9 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
             match tag {
                 F_OUTPUT => {
                     let _ = rt.show_line(&String::from_utf8_lossy(&payload));
+                }
+                F_PARTIAL => {
+                    let _ = rt.write_text(&String::from_utf8_lossy(&payload));
                 }
                 F_RESULT => {
                     result = Some(decode_result(&payload, &rt.defs()).map_err(|m| {

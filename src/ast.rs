@@ -122,6 +122,12 @@ pub struct FnDef {
     pub name: Option<String>,
     /// `fn first[T](...)`: the names of the type parameters.
     pub type_params: Vec<String>,
+    /// `[T: num]`, `[T: ord]`: what a type parameter must be, by position
+    /// (`None`: any type).
+    pub bounds: Vec<Option<String>>,
+    /// `extern fn`: a standard library function implemented in Rust (no
+    /// body); see `stdlib.rs`.
+    pub intrinsic: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
@@ -174,6 +180,8 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     /// `(1, "one")`: two or more values.
     Tuple(Vec<Expr>),
+    /// `"score: {score}"`: the pieces, joined as `show` prints them.
+    Interp(Vec<Expr>),
     /// `{"a": 1, "b": 2}`; `{:}` is an empty map.
     MapLit(Vec<(Expr, Expr)>),
     Unary(UnOp, Box<Expr>),
@@ -371,9 +379,19 @@ pub struct Defs {
     pub layouts: std::collections::HashMap<u32, Arc<StructLayout>>,
     /// Enum variants by (enum id, variant index).
     pub variants: std::collections::HashMap<(u32, u32), Arc<VariantLayout>>,
+    /// Every call of a named function or built-in seen: the callee and where.
+    /// Only collected when `collect_calls` is set (the checker's effect
+    /// search); otherwise it would keep growing with every REPL entry.
+    pub calls: Vec<(Res, String, Span)>,
+    pub collect_calls: bool,
 }
 
 impl Defs {
+    /// The functions, lambdas and calls in one function body.
+    pub fn add_body(&mut self, body: &Block) {
+        self.visit_block(body);
+    }
+
     /// Add the functions and lambdas of a checked program.
     pub fn add_program(&mut self, program: &Program) {
         for stmt in &program.stmts {
@@ -394,7 +412,12 @@ impl Defs {
                 self.fns.insert(def.global, def.clone());
                 self.visit_block(&def.body);
             }
-            StmtKind::Struct(_) | StmtKind::Enum(_) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Struct(_)
+            | StmtKind::Enum(_)
+            | StmtKind::Break
+            | StmtKind::Continue
+            | StmtKind::Import(_)
+            | StmtKind::Module { .. } => {}
             StmtKind::Return(e) => {
                 if let Some(e) = e {
                     self.visit_expr(e);
@@ -425,7 +448,7 @@ impl Defs {
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::Var { .. } => {}
-            ExprKind::Array(items) | ExprKind::Tuple(items) => {
+            ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Interp(items) => {
                 items.iter().for_each(|x| self.visit_expr(x))
             }
             ExprKind::MapLit(entries) => entries.iter().for_each(|(k, v)| {
@@ -451,6 +474,11 @@ impl Defs {
                 self.visit_expr(b);
             }
             ExprKind::Call { callee, args } | ExprKind::Pod { callee, args, .. } => {
+                if let ExprKind::Var { name, res } = &callee.kind {
+                    if self.collect_calls {
+                        self.calls.push((*res, name.clone(), callee.span));
+                    }
+                }
                 self.visit_expr(callee);
                 args.iter().for_each(|x| self.visit_expr(x));
             }
@@ -507,6 +535,30 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// `import std.math`, `import "game/player" as p`, `import std.math.{pi}`.
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub path: ImportPath,
+    /// The name the module is used by: `as p`, or its path's last part
+    /// (`math`, `player`).
+    pub alias: String,
+    /// `.{a, b}`: names used without the module's name.
+    pub names: Vec<(String, Span)>,
+    pub span: Span,
+    /// The module's prefix in the combined program (`math`), set when the
+    /// modules are loaded.
+    pub key: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportPath {
+    /// `std.math`: a module of the standard library.
+    Std(String),
+    /// `"game/enemies"`: a module of the project, from the project root:
+    /// `game/enemies.flk`, or the folder `game/enemies/`.
+    Project(String),
+}
+
 /// The left side of `let (a, (b, _)) = ...`.
 #[derive(Debug, Clone)]
 pub enum LetPattern {
@@ -524,6 +576,13 @@ pub enum LetPattern {
 
 #[derive(Debug, Clone)]
 pub enum StmtKind {
+    Import(Import),
+    /// Put in by the module loader: the statements after this belong to
+    /// module `key` (`None`: the main program), which exports `pubs`.
+    Module {
+        key: Option<String>,
+        pubs: Vec<String>,
+    },
     /// `let x = ...` (mutable = false) or `var x = ...` (mutable = true).
     /// `target` is where the value is stored (set by the checker);
     /// `Unresolved` for `let _ = ...`, which discards the value.
@@ -576,4 +635,31 @@ pub struct Stmt {
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub stmts: Vec<Stmt>,
+    /// The top-level names marked `pub` (what a module exports).
+    pub pubs: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // QA on #22: every `Defs` collected every call, though only the
+    // checker's effect search reads them; in the REPL the list kept growing
+    // and was copied on each entry.
+    #[test]
+    fn defs_collect_calls_only_when_asked() {
+        let program = crate::parser::parse(
+            crate::lexer::lex("fn f() -> int { return 1 }\nshow(f(), len([1]))\n").unwrap(),
+        )
+        .unwrap();
+        let mut d = Defs::default();
+        d.add_program(&program);
+        assert!(d.calls.is_empty());
+        let mut d = Defs {
+            collect_calls: true,
+            ..Defs::default()
+        };
+        d.add_program(&program);
+        assert_eq!(d.calls.len(), 3);
+    }
 }

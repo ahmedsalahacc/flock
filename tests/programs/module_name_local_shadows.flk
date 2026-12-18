@@ -1,0 +1,6 @@
+// Inside a function, a local named like a module hides the module.
+import "modules/scope_player"
+fn main() {
+  let scope_player = scope_player.new()
+  show(scope_player.hp)
+}

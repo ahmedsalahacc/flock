@@ -1,0 +1,3 @@
+// `sum` needs numbers: its type parameter is `T: num`.
+import std.list
+show(list.sum(["a", "b"]))

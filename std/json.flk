@@ -1,0 +1,234 @@
+// std.json: reading and writing JSON (config files, save games).
+//
+//   match json.parse(text) {
+//     Ok(v) => show(json.stringify(v)),
+//     Err(e) => show("bad JSON: {e}"),
+//   }
+
+import std.string
+import std.list
+import std.map
+
+// A JSON value. Numbers are floats; objects keep their keys sorted.
+pub enum Json {
+  Null,
+  Bool(bool),
+  Num(float),
+  Str(str),
+  Arr([Json]),
+  Obj({str: Json}),
+}
+
+pub fn parse(text: str) -> Result[Json, str] {
+  // Work on an array of characters: indexing it is O(1) whatever the
+  // text contains, so parsing is linear.
+  let s = string.chars(text)
+  let (v, i) = value(s, skip(s, 0), 0)?
+  let j = skip(s, i)
+  if j < len(s) {
+    return Err("unexpected {s[j]} at character {j}")
+  }
+  return Ok(v)
+}
+
+// Deeper nesting than this is an `Err`, not a stack overflow.
+let max_depth = 500
+
+// The value of `key` in an object (None for a missing key or a non-object).
+pub fn field(j: Json, key: str) -> Option[Json] {
+  return match j {
+    Obj(m) => get(m, key),
+    _ => None,
+  }
+}
+
+pub fn stringify(j: Json) -> str {
+  return match j {
+    Null => "null",
+    Bool(b) => str(b),
+    Num(x) => number_text(x),
+    Str(s) => quote(s),
+    Arr(xs) => "[" + string.join(map(xs, stringify), ",") + "]",
+    Obj(m) => "{{" + string.join(map(map.entries(m), (p) => quote(p.0) + ":" + stringify(p.1)), ",") + "}}",
+  }
+}
+
+fn number_text(x: float) -> str {
+  // JSON has no infinity or NaN: write them as `null`, as JavaScript does.
+  if x != x or x - x != 0.0 { return "null" }
+  // Size first: `int(x)` of a huge float is an error.
+  if abs(x) < 1e15 and x == float(int(x)) { return str(int(x)) }
+  return str(x)
+}
+
+fn quote(s: str) -> str {
+  var parts: [str] = ["\""]
+  for c in s {
+    let code = string.char_code(c)
+    parts = push(parts, match c {
+      "\"" => "\\\"",
+      "\\" => "\\\\",
+      "\n" => "\\n",
+      "\t" => "\\t",
+      "\r" => "\\r",
+      // JSON doesn't allow raw control characters in a string.
+      _ if code == 8 => "\\b",
+      _ if code == 12 => "\\f",
+      _ if code < 32 => "\\u00" + (if code >= 16 { "1" } else { "0" }) + hex_digit(code % 16),
+      _ => c,
+    })
+  }
+  parts = push(parts, "\"")
+  return string.join(parts, "")
+}
+
+fn hex_digit(n: int) -> str {
+  return string.from_char_code(if n < 10 { 48 + n } else { 87 + n })
+}
+
+// The characters `a..b` as a string.
+fn cut(s: [str], a: int, b: int) -> str {
+  return string.join(list.slice(s, a, b), "")
+}
+
+fn skip(s: [str], i: int) -> int {
+  var j = i
+  while j < len(s) and string.is_space(s[j]) { j = j + 1 }
+  return j
+}
+
+fn value(s: [str], i: int, depth: int) -> Result[(Json, int), str] {
+  if i >= len(s) { return Err("the text ends where a value should be") }
+  return match s[i] {
+    "n" => word(s, i, "null", Null),
+    "t" => word(s, i, "true", Bool(true)),
+    "f" => word(s, i, "false", Bool(false)),
+    "\"" => {
+      let (t, j) = text(s, i)?
+      Ok((Str(t), j))
+    },
+    "[" => if depth >= max_depth { too_deep(i) } else { array(s, i + 1, depth + 1) },
+    "{{" => if depth >= max_depth { too_deep(i) } else { object(s, i + 1, depth + 1) },
+    _ => number(s, i),
+  }
+}
+
+fn too_deep(i: int) -> Result[(Json, int), str] {
+  return Err("arrays and objects are nested more than {max_depth} deep at character {i}")
+}
+
+fn word(s: [str], i: int, w: str, v: Json) -> Result[(Json, int), str] {
+  if cut(s, i, i + len(w)) == w { return Ok((v, i + len(w))) }
+  return Err("unexpected {s[i]} at character {i}")
+}
+
+// A string starting at the `"` at `i`: its text and where it ends.
+fn text(s: [str], i: int) -> Result[(str, int), str] {
+  var parts: [str] = []
+  var j = i + 1
+  while j < len(s) {
+    let c = s[j]
+    if c == "\"" { return Ok((string.join(parts, ""), j + 1)) }
+    if c == "\\" {
+      if j + 1 >= len(s) { return Err("the text ends inside a string") }
+      let e = s[j + 1]
+      if e == "u" {
+        let (code, next) = unicode(s, j)?
+        parts = push(parts, string.from_char_code(code))
+        j = next
+      } else {
+        parts = push(parts, match e {
+          "n" => "\n",
+          "t" => "\t",
+          "r" => "\r",
+          "b" => string.from_char_code(8),
+          "f" => string.from_char_code(12),
+          _ => e,
+        })
+        j = j + 2
+      }
+    } else {
+      parts = push(parts, c)
+      j = j + 1
+    }
+  }
+  return Err("a string is missing its closing quote")
+}
+
+// A `\uXXXX` escape at `j`: its character code and where it ends. A
+// character above U+FFFF is written as two escapes (a surrogate pair).
+fn unicode(s: [str], j: int) -> Result[(int, int), str] {
+  let hi = hex(cut(s, j + 2, j + 6))?
+  if hi >= 56320 and hi <= 57343 {
+    return Err("\\u{cut(s, j + 2, j + 6)} at character {j} is the second half of a pair, without the first")
+  }
+  if hi < 55296 or hi > 56319 { return Ok((hi, j + 6)) }
+  let k = j + 6
+  if cut(s, k, k + 2) != "\\u" {
+    return Err("\\u{cut(s, j + 2, j + 6)} at character {j} is the first half of a pair, without the second")
+  }
+  let lo = hex(cut(s, k + 2, k + 6))?
+  if lo < 56320 or lo > 57343 {
+    return Err("\\u{cut(s, j + 2, j + 6)} at character {j} is the first half of a pair, without the second")
+  }
+  return Ok((65536 + (hi - 55296) * 1024 + (lo - 56320), k + 6))
+}
+
+fn hex(h: str) -> Result[int, str] {
+  if len(h) != 4 { return Err("\\u needs 4 hex digits") }
+  var n = 0
+  for c in string.lower(h) {
+    let d = string.char_code(c)
+    let digit = if d >= 48 and d <= 57 { d - 48 } else { if d >= 97 and d <= 102 { d - 87 } else { -1 } }
+    if digit < 0 { return Err("bad hex digit {c} in \\u{h}") }
+    n = n * 16 + digit
+  }
+  return Ok(n)
+}
+
+fn number(s: [str], i: int) -> Result[(Json, int), str] {
+  var j = i
+  while j < len(s) and string.contains("+-.eE0123456789", s[j]) { j = j + 1 }
+  if j == i { return Err("unexpected {s[i]} at character {i}") }
+  return match string.parse_float(cut(s, i, j)) {
+    Ok(x) => Ok((Num(x), j)),
+    Err(_) => Err("bad number {cut(s, i, j)} at character {i}"),
+  }
+}
+
+fn array(s: [str], start: int, depth: int) -> Result[(Json, int), str] {
+  var items: [Json] = []
+  var i = skip(s, start)
+  if i < len(s) and s[i] == "]" { return Ok((Arr(items), i + 1)) }
+  while true {
+    let (v, j) = value(s, skip(s, i), depth)?
+    items = push(items, v)
+    let k = skip(s, j)
+    if k >= len(s) { return Err("an array is missing its closing ]") }
+    if s[k] == "]" { return Ok((Arr(items), k + 1)) }
+    if s[k] != "," { return Err("expected , or ] at character {k}") }
+    i = k + 1
+  }
+  return Err("unreachable")
+}
+
+fn object(s: [str], start: int, depth: int) -> Result[(Json, int), str] {
+  var m: {str: Json} = {:}
+  var i = skip(s, start)
+  if i < len(s) and s[i] == "}}" { return Ok((Obj(m), i + 1)) }
+  while true {
+    let k0 = skip(s, i)
+    if k0 >= len(s) or s[k0] != "\"" { return Err("expected a key in quotes at character {k0}") }
+    let (key, j) = text(s, k0)?
+    let c = skip(s, j)
+    if c >= len(s) or s[c] != ":" { return Err("expected : at character {c}") }
+    let (v, after) = value(s, skip(s, c + 1), depth)?
+    m[key] = v
+    let k = skip(s, after)
+    if k >= len(s) { return Err("an object is missing its closing }}") }
+    if s[k] == "}}" { return Ok((Obj(m), k + 1)) }
+    if s[k] != "," { return Err("expected , or }} at character {k}") }
+    i = k + 1
+  }
+  return Err("unreachable")
+}

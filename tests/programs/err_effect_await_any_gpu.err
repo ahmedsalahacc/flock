@@ -1,0 +1,6 @@
+error[check]: `pods.await_timeout` is not allowed in pod[gpu]: it's nondet (it can give a different answer on each run), and GPU code can only compute
+ --> tests/programs/err_effect_await_any_gpu.flk:6:29
+  |
+6 |   let w = pods.await_timeout(pod[thread] one(), 1.0)
+  |                             ^
+  = note: `gpu` runs on the GPU because of `pod[gpu]` at line 9

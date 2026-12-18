@@ -1,0 +1,3 @@
+// A function `pod[gpu]` runs, from inside and outside the module.
+pub fn sq(xs: [f32]) -> [f32] { return map(xs, (x) => x * x) }
+pub fn twice(xs: [f32]) -> Future[[f32]] { return pod[gpu] sq(xs) }

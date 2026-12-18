@@ -1,0 +1,5 @@
+error[syntax]: a pattern can't contain `{...}`: compare in a guard (`x if x == "{s}"`), or write `{{` for a brace
+ --> tests/programs/err_interp_in_pattern.flk:5:3
+  |
+5 |   "{s}" => 1,
+  |   ^^^^^

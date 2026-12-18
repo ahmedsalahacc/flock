@@ -1,0 +1,3 @@
+// For err_extern_user_module.flk: a program's own `random.flk`, trying to
+// bind std.random's Rust function with another signature.
+pub extern fn mix(state: str) -> str

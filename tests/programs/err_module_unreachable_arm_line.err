@@ -1,0 +1,5 @@
+error[check]: this arm is never reached: the arm on line 4 already matches everything
+ --> tests/programs/modules/scope_unreachable.flk:5:5
+  |
+5 |     0 => 2,
+  |     ^

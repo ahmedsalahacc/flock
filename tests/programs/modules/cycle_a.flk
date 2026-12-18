@@ -1,0 +1,2 @@
+import "modules/cycle_b"
+pub fn a() -> int { return 1 }

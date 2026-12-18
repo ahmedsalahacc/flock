@@ -72,9 +72,9 @@
     },
     "keywords": {
       "patterns": [
-        { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return|match)\\b" },
+        { "name": "keyword.control.flock", "match": "\\b(if|else|while|for|in|break|continue|return|match|import|as)\\b" },
         { "name": "keyword.operator.logical.flock", "match": "\\b(and|or|not)\\b" },
-        { "name": "storage.type.flock", "match": "\\b(let|var|fn|struct|enum)\\b" }
+        { "name": "storage.type.flock", "match": "\\b(let|var|fn|struct|enum|pub)\\b" }
       ]
     },
     "constants": {
@@ -83,6 +83,7 @@
     },
     "numbers": {
       "patterns": [
+        { "name": "constant.numeric.float.flock", "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?[eE][+-]?[0-9][0-9_]*\\b" },
         { "name": "constant.numeric.float.flock", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b" },
         { "name": "constant.numeric.integer.flock", "match": "\\b[0-9][0-9_]*\\b" }
       ]

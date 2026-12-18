@@ -1,0 +1,4 @@
+// One file of the folder module `modules/shapes_pkg`.
+pub struct Circle { r: float }
+
+pub fn circle_area(c: Circle) -> float { return square(c.r) * 3.0 }

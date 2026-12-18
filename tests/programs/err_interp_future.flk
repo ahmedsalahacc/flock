@@ -1,0 +1,3 @@
+// A future in a string needs `await` first.
+let f = pod[thread] len([1])
+show("got {f}")

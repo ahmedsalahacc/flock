@@ -1,0 +1,2 @@
+// QA on #19: `\"` inside `{...}` said the `{` had no closing `}`.
+show("{\"x\"}")

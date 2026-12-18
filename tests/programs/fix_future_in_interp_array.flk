@@ -1,0 +1,4 @@
+// A future inside an array going into a string.
+fn work() -> int { return 1 }
+let f = pod[thread] work()
+show("{[f]}")

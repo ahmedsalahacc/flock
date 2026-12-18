@@ -27,12 +27,23 @@ pub enum Keyword {
     Await,
     Enum,
     Match,
+    Import,
+    Pub,
+    As,
+}
+
+/// Is `word` one of Flock's keywords?
+pub fn is_keyword(word: &str) -> bool {
+    Keyword::from_str(word).is_some()
 }
 
 impl Keyword {
     fn from_str(s: &str) -> Option<Keyword> {
         Some(match s {
             "let" => Keyword::Let,
+            "import" => Keyword::Import,
+            "pub" => Keyword::Pub,
+            "as" => Keyword::As,
             "var" => Keyword::Var,
             "fn" => Keyword::Fn,
             "return" => Keyword::Return,
@@ -80,8 +91,25 @@ impl Keyword {
             Keyword::Await => "await",
             Keyword::Enum => "enum",
             Keyword::Match => "match",
+            Keyword::Import => "import",
+            Keyword::Pub => "pub",
+            Keyword::As => "as",
         }
     }
+}
+
+/// A piece of an interpolated string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrPart {
+    Text(String),
+    /// The code between `{` and `}`, where it starts, and the number
+    /// format after a top-level `:` (`{x:.2}`), already checked.
+    Code {
+        source: String,
+        line: usize,
+        col: usize,
+        format: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +117,8 @@ pub enum TokenKind {
     Int(i64),
     Float(f64),
     Str(Arc<str>),
+    /// A string with `{...}` parts: `"score: {score}"`.
+    InterpStr(Vec<StrPart>),
     Ident(String),
     Kw(Keyword),
     Plus,
@@ -129,7 +159,7 @@ impl TokenKind {
         match self {
             TokenKind::Int(n) => format!("number `{n}`"),
             TokenKind::Float(n) => format!("number `{n}`"),
-            TokenKind::Str(_) => "a string".into(),
+            TokenKind::Str(_) | TokenKind::InterpStr(_) => "a string".into(),
             TokenKind::Ident(s) => format!("name `{s}`"),
             TokenKind::Kw(k) => format!("keyword `{}`", k.as_str()),
             TokenKind::Newline => "end of line".into(),
@@ -175,6 +205,33 @@ impl TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+}
+
+/// In the code of a `{...}` in a string, the character position of a `:`
+/// that starts a number format (`{x:.2}`): one outside any string and any
+/// brackets, since a map literal's, a struct literal's or a lambda
+/// parameter's `:` is always inside brackets.
+fn top_level_colon(code: &str) -> Option<usize> {
+    let (mut depth, mut in_str, mut escaped) = (0usize, false, false);
+    for (k, c) in code.chars().enumerate() {
+        if in_str {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return Some(k),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
@@ -237,15 +294,43 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                     i += 1;
                 }
             }
+            // An exponent: `1e9`, `2.5e-3`, `6E+23`. Always a float.
+            if !after_dot && matches!(chars.get(i), Some('e' | 'E')) {
+                let digits_at = match chars.get(i + 1) {
+                    Some('+' | '-') => i + 2,
+                    _ => i + 1,
+                };
+                if chars.get(digits_at).is_some_and(|c| c.is_ascii_digit()) {
+                    is_float = true;
+                    i = digits_at;
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                        i += 1;
+                    }
+                }
+            }
             let text: String = chars[start..i].iter().filter(|&&ch| ch != '_').collect();
             let len = i - start;
             col += len;
             let span = Span::new(line, start_col, len);
             let kind = if is_float {
-                TokenKind::Float(
-                    text.parse()
-                        .map_err(|_| FlockError::syntax("invalid number", span))?,
-                )
+                let x: f64 = text
+                    .parse()
+                    .map_err(|_| FlockError::syntax("invalid number", span))?;
+                if !x.is_finite() {
+                    return Err(FlockError::syntax(
+                        "number is too large for a float (the largest is about 1.8e308)",
+                        span,
+                    ));
+                }
+                // Non-zero digits that still come out as 0.0: too small.
+                let mantissa = text.split(['e', 'E']).next().unwrap_or("");
+                if x == 0.0 && mantissa.chars().any(|c| ('1'..='9').contains(&c)) {
+                    return Err(FlockError::syntax(
+                        "number is too small for a float and would become 0.0 (the smallest is about 5e-324)",
+                        span,
+                    ));
+                }
+                TokenKind::Float(x)
             } else {
                 TokenKind::Int(text.parse().map_err(|_| {
                     FlockError::syntax("integer is too large (max 9223372036854775807)", span)
@@ -258,10 +343,94 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
         if c == '"' {
             let start_line = line;
             let mut text = String::new();
+            let mut parts = Vec::new();
             i += 1;
             col += 1;
             loop {
                 match chars.get(i) {
+                    // `{{` and `}}` are a literal brace.
+                    Some('{') if chars.get(i + 1) == Some(&'{') => {
+                        text.push('{');
+                        i += 2;
+                        col += 2;
+                    }
+                    Some('}') if chars.get(i + 1) == Some(&'}') => {
+                        text.push('}');
+                        i += 2;
+                        col += 2;
+                    }
+                    Some('}') => {
+                        return Err(FlockError::syntax(
+                            "a `}` on its own in a string: write `}}` for a brace (`{...}` puts a value in the string)",
+                            Span::new(line, col, 1),
+                        ))
+                    }
+                    Some('{') => {
+                        // `{expr}`: find the matching `}`, skipping strings
+                        // and nested braces inside the expression.
+                        let open_col = col;
+                        let mut depth = 0;
+                        let mut j = i + 1;
+                        let mut in_str = false;
+                        loop {
+                            match chars.get(j) {
+                                None | Some('\n') => {
+                                    return Err(FlockError::syntax(
+                                        "this `{` in a string has no closing `}` (write `{{` for a brace)",
+                                        Span::new(line, open_col, 1),
+                                    ))
+                                }
+                                Some('\\') if in_str => j += 1,
+                                // The code in `{...}` is ordinary code, so a
+                                // string in it has plain quotes.
+                                Some('\\') if chars.get(j + 1) == Some(&'"') => {
+                                    return Err(FlockError::syntax(
+                                        "inside `{...}` the quotes are ordinary code: write `{\"x\"}`, without `\\`",
+                                        Span::new(line, col + (j - i), 2),
+                                    ))
+                                }
+                                Some('"') => in_str = !in_str,
+                                Some('{') if !in_str => depth += 1,
+                                Some('}') if !in_str && depth == 0 => break,
+                                Some('}') if !in_str => depth -= 1,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        let inside: String = chars[i + 1..j].iter().collect();
+                        let (source, format) = match top_level_colon(&inside) {
+                            Some(at) => {
+                                let spec: String = inside.chars().skip(at + 1).collect();
+                                let spec_col = open_col + 1 + at;
+                                crate::value::NumFormat::parse(spec.trim()).map_err(|m| {
+                                    FlockError::syntax(
+                                        m,
+                                        Span::new(line, spec_col, spec.chars().count() + 1),
+                                    )
+                                })?;
+                                let code: String = inside.chars().take(at).collect();
+                                (code, Some(spec.trim().to_string()))
+                            }
+                            None => (inside, None),
+                        };
+                        if source.trim().is_empty() {
+                            return Err(FlockError::syntax(
+                                "`{}` in a string needs a value inside, like `{score}` (write `{{` for a brace)",
+                                Span::new(line, open_col, j - i + 1),
+                            ));
+                        }
+                        if !text.is_empty() {
+                            parts.push(StrPart::Text(std::mem::take(&mut text)));
+                        }
+                        parts.push(StrPart::Code {
+                            source,
+                            line,
+                            col: open_col + 1,
+                            format,
+                        });
+                        col += j - i + 1;
+                        i = j + 1;
+                    }
                     None | Some('\n') => {
                         return Err(FlockError::syntax(
                             "unterminated string (missing closing `\"`)",
@@ -277,12 +446,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                         let esc = chars.get(i + 1).copied();
                         let ch = match esc {
                             Some('n') => '\n',
+                            Some('r') => '\r',
                             Some('t') => '\t',
                             Some('"') => '"',
                             Some('\\') => '\\',
                             _ => {
                                 return Err(FlockError::syntax(
-                                    "unknown escape (use \\n, \\t, \\\" or \\\\)",
+                                    "unknown escape (use \\n, \\r, \\t, \\\" or \\\\)",
                                     Span::new(line, col, 2),
                                 ))
                             }
@@ -298,8 +468,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                     }
                 }
             }
+            let kind = if parts.is_empty() {
+                TokenKind::Str(text.into())
+            } else {
+                if !text.is_empty() {
+                    parts.push(StrPart::Text(text));
+                }
+                TokenKind::InterpStr(parts)
+            };
             tokens.push(Token {
-                kind: TokenKind::Str(text.into()),
+                kind,
                 span: Span::new(start_line, start_col, col - start_col),
             });
             continue;
@@ -438,6 +616,52 @@ mod tests {
             ]
         );
         assert_eq!(kinds("x = 0.5")[2], TokenKind::Float(0.5));
+    }
+
+    #[test]
+    fn exponents_are_floats() {
+        assert_eq!(kinds("1e9")[0], TokenKind::Float(1e9));
+        assert_eq!(kinds("2.5e-3")[0], TokenKind::Float(2.5e-3));
+        assert_eq!(kinds("6E+2")[0], TokenKind::Float(600.0));
+        // No digits after `e`: the number ends there.
+        assert_eq!(kinds("1e")[0], TokenKind::Int(1));
+    }
+
+    #[test]
+    fn number_format_colon() {
+        assert_eq!(top_level_colon("x:.2"), Some(1));
+        assert_eq!(top_level_colon("x + 1"), None);
+        assert_eq!(top_level_colon("{\"a\": 1}[\"a\"]:e"), Some(13));
+        assert_eq!(top_level_colon("f((y: float) => y)"), None);
+        assert_eq!(top_level_colon("\"a:b\""), None);
+        assert_eq!(top_level_colon("\"a\\\":b\""), None);
+        assert_eq!(
+            kinds("\"{x:.2}\"")[0],
+            TokenKind::InterpStr(vec![StrPart::Code {
+                source: "x".into(),
+                line: 1,
+                col: 3,
+                format: Some(".2".into()),
+            }])
+        );
+    }
+
+    #[test]
+    fn interpolated_strings() {
+        assert_eq!(
+            kinds("\"a {x + 1} b {{c}}\"")[0],
+            TokenKind::InterpStr(vec![
+                StrPart::Text("a ".into()),
+                StrPart::Code {
+                    source: "x + 1".into(),
+                    line: 1,
+                    col: 5,
+                    format: None,
+                },
+                StrPart::Text(" b {c}".into()),
+            ])
+        );
+        assert_eq!(kinds("\"{{plain}}\"")[0], TokenKind::Str("{plain}".into()));
     }
 
     #[test]

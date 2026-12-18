@@ -1,0 +1,5 @@
+error[syntax]: a `}` on its own in a string: write `}}` for a brace (`{...}` puts a value in the string)
+ --> tests/programs/err_interp_lone_brace.flk:2:9
+  |
+2 | show("a } b")
+  |         ^

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::ast::*;
 use crate::error::{FlockError, Span};
-use crate::lexer::{Keyword, Token, TokenKind};
+use crate::lexer::{Keyword, StrPart, Token, TokenKind};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
     let mut p = Parser {
@@ -19,9 +19,110 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, FlockError> {
         pos: 0,
         no_struct: false,
         no_lambda: false,
+        pubs: Vec::new(),
         in_pattern: false,
     };
     p.program()
+}
+
+/// An import path, like Go's: `geometry` or `game/enemies`, from the
+/// project root. Each part is a name (so it can be used in code).
+fn check_import_path(path: &str, span: Span) -> Result<String, FlockError> {
+    let bad = |why: &str, fix: String| {
+        Err(FlockError::syntax(
+            format!(
+                "{why}: write `import \"{fix}\"` (paths start at the project root, without `.flk`)"
+            ),
+            span,
+        ))
+    };
+    let trimmed = path.trim_start_matches("./");
+    let no_ext = trimmed.strip_suffix(".flk").unwrap_or(trimmed);
+    if path.starts_with("../")
+        || path.contains("/../")
+        || path.starts_with('/')
+        || path.contains('\\')
+    {
+        return Err(FlockError::syntax(
+            "an import path starts at the project root and can't go up or be absolute: move the module into the project, or put a `flock.mod` file in a folder above both",
+            span,
+        ));
+    }
+    if path.starts_with("./") || path.ends_with(".flk") {
+        return bad("an import names a module, not a file", no_ext.to_string());
+    }
+    if path == "std" || path.starts_with("std/") {
+        return Err(FlockError::syntax(
+            format!("`{path}`: `std` is the standard library's name, so a project folder can't use it: write `import std.<module>`, or rename the folder"),
+            span,
+        ));
+    }
+    for part in path.split('/') {
+        let ok = part
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !ok {
+            return Err(FlockError::syntax(
+                format!("`{path}`: each part of an import path must be a name (letters, digits and `_`), like `game/enemies`"),
+                span,
+            ));
+        }
+    }
+    Ok(path.to_string())
+}
+
+/// Parses the code inside `{...}` in a string, which starts at `line`,
+/// `col` of the file, as one expression.
+fn interp_expr(source: &str, line: usize, col: usize) -> Result<Expr, FlockError> {
+    let shift = |mut span: Span| {
+        if span.line == 1 {
+            span.col += col - 1;
+        }
+        span.line += line - 1;
+        span
+    };
+    let mut tokens = crate::lexer::lex(source).map_err(|mut e| {
+        e.span = shift(e.span);
+        e
+    })?;
+    for t in &mut tokens {
+        t.span = shift(t.span);
+        // A string inside this code has `{...}` parts of its own, whose
+        // positions are relative to this code too. (Each level of nesting
+        // shifts its own parts when it's parsed, so this goes one level.)
+        if let TokenKind::InterpStr(parts) = &mut t.kind {
+            for part in parts {
+                if let crate::lexer::StrPart::Code {
+                    line: l, col: c, ..
+                } = part
+                {
+                    let moved = shift(Span::new(*l, *c, 0));
+                    (*l, *c) = (moved.line, moved.col);
+                }
+            }
+        }
+    }
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        no_struct: false,
+        no_lambda: false,
+        pubs: Vec::new(),
+        in_pattern: false,
+    };
+    let e = p.expr(0).map_err(|mut e| {
+        // The end of this code is the `}` that closes it.
+        e.message = e
+            .message
+            .replace("found end of file", "found the closing `}`");
+        e
+    })?;
+    if !p.at(&TokenKind::Eof) {
+        return Err(p.error_here("`}` (the end of the value in the string)"));
+    }
+    Ok(e)
 }
 
 struct Parser {
@@ -33,6 +134,8 @@ struct Parser {
     /// True at the top level of a `match` guard, where `(...) =>` is the
     /// end of the guard and the arm's `=>`, not a lambda.
     no_lambda: bool,
+    /// Top-level names marked `pub`.
+    pubs: Vec<String>,
     /// Parsing a `match` pattern, where `|` means "or" already.
     in_pattern: bool,
 }
@@ -158,7 +261,10 @@ impl Parser {
             stmts.push(self.stmt(true)?);
             self.end_of_stmt(&TokenKind::Eof)?;
         }
-        Ok(Program { stmts })
+        Ok(Program {
+            stmts,
+            pubs: std::mem::take(&mut self.pubs),
+        })
     }
 
     /// After a statement: a newline/`;`, or the closing token of the block.
@@ -201,6 +307,41 @@ impl Parser {
     fn stmt(&mut self, top_level: bool) -> Result<Stmt, FlockError> {
         let start = self.peek().span;
         let kind = match self.peek_kind() {
+            TokenKind::Kw(Keyword::Pub) => {
+                if !top_level {
+                    return Err(FlockError::syntax(
+                        "`pub` only goes on top-level definitions (it makes them usable from other modules)",
+                        start,
+                    ));
+                }
+                self.advance();
+                let stmt = self.stmt(true)?;
+                let name = match &stmt.kind {
+                    StmtKind::Fn(def) => def.name.clone(),
+                    StmtKind::Struct(def) => Some(def.name.clone()),
+                    StmtKind::Enum(def) => Some(def.name.clone()),
+                    StmtKind::Let { name, .. } => Some(name.clone()),
+                    _ => None,
+                };
+                let Some(name) = name else {
+                    return Err(FlockError::syntax(
+                        "`pub` goes before `fn`, `struct`, `enum`, `let` or `var`",
+                        start,
+                    ));
+                };
+                self.pubs.push(name);
+                return Ok(stmt);
+            }
+            TokenKind::Kw(Keyword::Import) => {
+                if !top_level {
+                    return Err(FlockError::syntax(
+                        "`import` only goes at the top level of a file",
+                        start,
+                    ));
+                }
+                self.advance();
+                StmtKind::Import(self.import(start)?)
+            }
             TokenKind::Kw(Keyword::Let) | TokenKind::Kw(Keyword::Var) => {
                 let mutable = self.at_kw(Keyword::Var);
                 self.advance();
@@ -252,10 +393,48 @@ impl Parser {
                 }
                 self.advance();
                 let (name, _) = self.expect_ident("a function name")?;
-                let type_params = self.type_params()?;
+                let (type_params, bounds) = self.bounded_type_params()?;
                 let mut def = self.fn_rest(Some(name), start)?;
                 def.type_params = type_params;
+                def.bounds = bounds;
                 StmtKind::Fn(Arc::new(def))
+            }
+            // `extern fn name(params) -> ret`: implemented in Rust. (Only
+            // with `fn` after it: otherwise `extern` is an ordinary name.)
+            TokenKind::Ident(word)
+                if word == "extern"
+                    && top_level
+                    && matches!(self.peek_at(1), TokenKind::Kw(Keyword::Fn)) =>
+            {
+                self.advance();
+                self.advance();
+                let (name, _) = self.expect_ident("a function name")?;
+                let (type_params, bounds) = self.bounded_type_params()?;
+                self.expect(TokenKind::LParen, "`(`")?;
+                let params = self.params()?;
+                let ret = if self.at(&TokenKind::Arrow) {
+                    self.advance();
+                    Some(self.type_ann()?)
+                } else {
+                    None
+                };
+                StmtKind::Fn(Arc::new(FnDef {
+                    name: Some(name),
+                    type_params,
+                    bounds,
+                    intrinsic: true,
+                    params,
+                    ret,
+                    body: Block {
+                        stmts: Vec::new(),
+                        span: start,
+                    },
+                    span: start,
+                    frame_size: 0,
+                    captures: Vec::new(),
+                    global: 0,
+                    lambda_id: 0,
+                }))
             }
             TokenKind::Kw(Keyword::Struct) => {
                 if !top_level {
@@ -382,6 +561,8 @@ impl Parser {
         Ok(FnDef {
             name,
             type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
             params,
             ret,
             body,
@@ -391,6 +572,46 @@ impl Parser {
             global: 0,
             lambda_id: 0,
         })
+    }
+
+    /// A function's `[T, U: num, V: ord]`: names, and each one's bound.
+    fn bounded_type_params(&mut self) -> Result<(Vec<String>, Vec<Option<String>>), FlockError> {
+        let mut params = Vec::new();
+        let mut bounds = Vec::new();
+        if !self.at(&TokenKind::LBracket) {
+            return Ok((params, bounds));
+        }
+        self.advance();
+        loop {
+            let (p, pspan) = self.expect_ident("a type parameter name, e.g. `T`")?;
+            if params.contains(&p) {
+                return Err(FlockError::syntax(
+                    format!("type parameter `{p}` appears twice"),
+                    pspan,
+                ));
+            }
+            params.push(p);
+            bounds.push(if self.at(&TokenKind::Colon) {
+                self.advance();
+                let (b, bspan) = self.expect_ident("`num` or `ord`")?;
+                if b != "num" && b != "ord" {
+                    return Err(FlockError::syntax(
+                        format!("unknown bound `{b}`: a type parameter can be `T: num` (a number) or `T: ord` (a number or string)"),
+                        bspan,
+                    ));
+                }
+                Some(b)
+            } else {
+                None
+            });
+            if self.at(&TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket, "`,` or `]`")?;
+        Ok((params, bounds))
     }
 
     /// `[T, U]` after the name of a generic function, struct or enum.
@@ -657,7 +878,13 @@ impl Parser {
                 TypeExprKind::Fn(params, ret)
             }
             _ => {
-                let (name, _) = self.expect_ident("a type")?;
+                let (mut name, _) = self.expect_ident("a type")?;
+                // `geo.Point`: a type from an imported module.
+                if self.at(&TokenKind::Dot) {
+                    self.advance();
+                    let (rest, _) = self.expect_ident("a type name after `.`")?;
+                    name = format!("{name}.{rest}");
+                }
                 if self.at(&TokenKind::LBracket) {
                     self.advance();
                     let mut args = vec![self.type_ann()?];
@@ -848,11 +1075,27 @@ impl Parser {
                         continue;
                     }
                     let (name, _) = self.expect_ident("a field name after `.`")?;
-                    // `Shape.Rect { width: 1.0, ... }`: a qualified variant.
-                    if let ExprKind::Var { name: qual, .. } = &e.kind {
+                    // `Shape.Rect { width: 1.0, ... }`: a qualified variant
+                    // (or a module's struct); `geo.Shape.Rect { ... }`: a
+                    // module's variant.
+                    let qual = match &e.kind {
+                        ExprKind::Var { name: q, .. } => Some(q.clone()),
+                        ExprKind::Field {
+                            target, name: q, ..
+                        } => match &target.kind {
+                            ExprKind::Var { name: m, .. } => Some(format!("{m}.{q}")),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(qual) = qual {
                         if !self.no_struct && self.is_struct_lit_ahead() {
                             let full = format!("{qual}.{name}");
-                            e = self.struct_lit(full, e.span)?;
+                            let start = match &e.kind {
+                                ExprKind::Field { target, .. } => target.span,
+                                _ => e.span,
+                            };
+                            e = self.struct_lit(full, start)?;
                             continue;
                         }
                     }
@@ -899,6 +1142,52 @@ impl Parser {
             TokenKind::Str(s) => {
                 self.advance();
                 ExprKind::Str(crate::value::FStr::new(s))
+            }
+            TokenKind::InterpStr(parts) => {
+                self.advance();
+                let mut pieces = Vec::new();
+                for part in parts {
+                    pieces.push(match part {
+                        StrPart::Text(t) => Expr {
+                            kind: ExprKind::Str(crate::value::FStr::new(t.into())),
+                            span,
+                        },
+                        StrPart::Code {
+                            source,
+                            line,
+                            col,
+                            format,
+                        } => {
+                            let e = interp_expr(&source, line, col)?;
+                            match format {
+                                // `{x:.2}` is the hidden built-in `#format(x, ".2")`.
+                                Some(f) => Expr {
+                                    span: e.span,
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Var {
+                                                name: "#format".into(),
+                                                res: Res::Unresolved,
+                                            },
+                                            span: e.span,
+                                        }),
+                                        args: vec![
+                                            e,
+                                            Expr {
+                                                kind: ExprKind::Str(crate::value::FStr::new(
+                                                    f.into(),
+                                                )),
+                                                span,
+                                            },
+                                        ],
+                                    },
+                                },
+                                None => e,
+                            }
+                        }
+                    });
+                }
+                ExprKind::Interp(pieces)
             }
             TokenKind::Kw(Keyword::True) => {
                 self.advance();
@@ -1173,6 +1462,8 @@ impl Parser {
         let def = FnDef {
             name: None,
             type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
             params,
             ret: None,
             body,
@@ -1255,6 +1546,75 @@ impl Parser {
         }
         self.advance(); // `}`
         Ok(arms)
+    }
+
+    /// After `import`: `std.math` or `"game/enemies"`, then `.{a, b}` and
+    /// `as m`.
+    fn import(&mut self, span: Span) -> Result<Import, FlockError> {
+        let path = match self.peek_kind().clone() {
+            TokenKind::Str(path) => {
+                self.advance();
+                ImportPath::Project(check_import_path(&path, span)?)
+            }
+            TokenKind::Ident(first) if first == "std" => {
+                self.advance();
+                self.expect(TokenKind::Dot, "`.` (like `std.math`)")?;
+                let (name, _) = self.expect_ident("a standard library module, like `math`")?;
+                ImportPath::Std(name)
+            }
+            _ => {
+                return Err(self.error_here(
+                    "a module: `std.<name>` from the standard library, or a path in the project like `\"geometry\"`",
+                ))
+            }
+        };
+        let mut names = Vec::new();
+        if self.at(&TokenKind::Dot) {
+            self.advance();
+            self.expect(
+                TokenKind::LBrace,
+                "`{` and the names to use, like `.{pi, sqrt}`",
+            )?;
+            self.skip_newlines();
+            while !self.at(&TokenKind::RBrace) {
+                let (name, nspan) = self.expect_ident("a name")?;
+                names.push((name, nspan));
+                self.skip_newlines();
+                if self.at(&TokenKind::Comma) {
+                    self.advance();
+                    self.skip_newlines();
+                } else if !self.at(&TokenKind::RBrace) {
+                    return Err(self.error_here("`,` or `}`"));
+                }
+            }
+            self.advance();
+        }
+        let alias = if self.at_kw(Keyword::As) {
+            self.advance();
+            self.expect_ident("a name for the module")?.0
+        } else {
+            match &path {
+                ImportPath::Std(name) => name.clone(),
+                ImportPath::Project(p) => {
+                    let last = p.rsplit('/').next().unwrap_or(p);
+                    // `import "x/match"`: `match.f()` could never be written.
+                    if crate::lexer::is_keyword(last) {
+                        return Err(FlockError::syntax(
+                            format!("the module's name would be `{last}`, which is a keyword, so it couldn't be used: give it another name with `as`, like `import \"{p}\" as {last}_mod`"),
+                            span,
+                        ));
+                    }
+                    last.to_string()
+                }
+            }
+        };
+        Ok(Import {
+            path,
+            alias,
+            names,
+            span,
+            key: String::new(),
+        })
     }
 
     /// `(a, (b, _))` after `let` / `var`.
@@ -1366,6 +1726,12 @@ impl Parser {
                 self.advance();
                 PatternKind::Str(s)
             }
+            TokenKind::InterpStr(_) => {
+                return Err(FlockError::syntax(
+                    "a pattern can't contain `{...}`: compare in a guard (`x if x == \"{s}\"`), or write `{{` for a brace",
+                    span,
+                ))
+            }
             TokenKind::LParen => {
                 self.advance();
                 let mut pats = Vec::new();
@@ -1405,13 +1771,14 @@ impl Parser {
                 if name == "_" {
                     PatternKind::Wildcard
                 } else {
-                    let (qualifier, name) = if self.at(&TokenKind::Dot) {
+                    // `Shape.Circle`, or `geo.Shape.Circle` from a module.
+                    let mut parts = vec![name];
+                    while self.at(&TokenKind::Dot) {
                         self.advance();
-                        let (v, _) = self.expect_ident("a variant name after `.`")?;
-                        (Some(name), v)
-                    } else {
-                        (None, name)
-                    };
+                        parts.push(self.expect_ident("a variant name after `.`")?.0);
+                    }
+                    let name = parts.pop().expect("one part");
+                    let qualifier = (!parts.is_empty()).then(|| parts.join("."));
                     let args = match self.peek_kind() {
                         TokenKind::LParen => {
                             self.advance();
@@ -1583,6 +1950,10 @@ mod tests {
             ExprKind::Tuple(items) => {
                 let a: Vec<String> = items.iter().map(sexpr).collect();
                 format!("(tuple {})", a.join(" "))
+            }
+            ExprKind::Interp(items) => {
+                let a: Vec<String> = items.iter().map(sexpr).collect();
+                format!("(interp {})", a.join(" "))
             }
             ExprKind::MapLit(entries) => {
                 let a: Vec<String> = entries

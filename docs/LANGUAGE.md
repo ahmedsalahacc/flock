@@ -1,9 +1,10 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phase 6, and Phase 7's enums, `match`, `Option`/`Result`, generics, tuples, maps and sets)**. Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phases 1–7)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
+- [Modules: `import` and `pub`](#modules-import-and-pub)
 - [Comments and lines](#comments-and-lines)
 - [Types](#types)
 - [Variables: `let` and `var`](#variables-let-and-var)
@@ -36,9 +37,10 @@ This describes **everything Flock supports today (Phase 6, and Phase 7's enums, 
 ## Running Flock
 
 ```
-flock run <file.flk>      Check, then run a program
+flock run <file.flk> [args]  Check, then run a program (args: see std.env)
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
+flock test <file|folder>  Run every test_* function (see STDLIB.md)
 flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)
@@ -73,6 +75,62 @@ Both styles work: a script with only top-level statements, or a program built ar
 
 ---
 
+## Modules: `import` and `pub`
+
+A program can use code from other files, and from the standard library. Imports work like Go's packages:
+
+```
+import std.math                    // the standard library's `math` module
+import "geometry"                  // geometry.flk, or the folder geometry/, in the project root
+import "game/enemies"              // game/enemies.flk or game/enemies/: used as `enemies`
+import "geometry" as geo           // the same module, called `geo` here
+import "geometry".{Point, dist}    // also use these two without `geometry.`
+
+let p = geometry.Point { x: 3.0, y: 4.0 }
+show(geometry.dist(p, geometry.origin), math.pi)
+show(dist(p, Point { x: 0.0, y: 0.0 }))
+```
+
+**Paths start at the project root**, not at the importing file, and have no `.flk`. So `import "geometry"` means the same module from `main.flk`, from `game/level.flk`, or from any other file in the project, and moving a file doesn't change what its imports mean. (Moving a *module* still means changing the imports that name it, as in Go.)
+
+**The project root** is the nearest folder at or above the main file that has a `flock.mod` file (one line, `project <name>`, which for now only marks the root). Without one, the main file's folder is the root, so a small script next to its modules needs no setup.
+
+```
+mygame/
+  flock.mod             // project mygame
+  main.flk              // import "geometry", import "game/enemies"
+  geometry/
+    point.flk           // pub struct Point ...
+    dist.flk            // uses Point and point.flk's private helpers directly
+  game/
+    enemies.flk         // import "geometry" here means mygame/geometry/ too
+```
+
+**A module is a file or a folder.** `import "geometry"` loads `geometry.flk`, or, if there's a folder `geometry/`, every `.flk` file directly in it, together as one module: they share their names (private ones too) without importing each other, so a big module can be split into files. Hidden files (names starting with `.`, such as an editor's lock files) are left out. Having both `geometry.flk` and `geometry/` is an error, and so is importing a file that's already part of an imported folder module (`import "geometry"` with `import "geometry/point"`), or the folder the main file is in. A project folder can't be named `std`: that name is the standard library's.
+
+In a module, **`pub`** marks what other modules may use; everything else stays private to the module:
+
+```
+pub struct Point { x: float, y: float }
+pub let origin = Point { x: 0.0, y: 0.0 }
+pub fn dist(a: Point, b: Point) -> float { return sqrt(sq(a.x - b.x) + sq(a.y - b.y)) }
+fn sq(x: float) -> float { return x * x }   // private to the module
+```
+
+- **Using a module's names:** write the module's name and a dot: `geometry.dist(...)`, `geometry.Point { ... }`, the type `geometry.Point`, and a variant of one of its enums as `geometry.Ring(...)` or `geometry.Shape.Ring(...)` (also `geometry.Rect { w: 1.0, h: 2.0 }` and `geometry.Shape.Rect { ... }` for a variant with named fields, and both forms in patterns). `.{a, b}` after the import lets you write `a` and `b` alone; `.{Shape}` also lets you write `Shape`'s variants alone.
+- **The module's name** is the last part of its path (`enemies` for `"game/enemies"`), or `std.<name>`'s `<name>` (`math`); `as` picks another one, and is needed when that last part is a keyword (`import "x/match" as matching`). Two modules with the same last part (`"game/util"`, `"ui/util"`, or `std.math` and `"lib/math"`) are different modules: import one of them `as` another name.
+- **Each module has its own top-level names**, so two modules can both have a `sq` function, and so can your program. A module sees only its own names, what it imports, the built-ins and `Option`/`Result`: never the program's own top-level names, and never another module's private ones (including its enums' variants).
+- **No hidden clashes:** an import's name can't also be a top-level name of the same file (`import std.math` and `let math = ...`, or `.{dist}` and `fn dist`), and two imports can't have the same name: give one another name with `as`. Inside a function, a local variable may still hide a module's name.
+- **Each module is loaded once**, however many files import it. Modules can import other modules, but not in a circle.
+- **Top-level code in a module** (its `let`s, `var`s and statements) runs once, before the program's own code. As in a program, its functions see its top-level `let`s but not its `var`s. A module's `main` is not called.
+- Errors inside a module point at the module's file and line.
+- Imports go at the top level of a file. `./`, `../` and `.flk` in an import are errors that say what to write instead.
+- Isolated pods get the same modules, without reading the files again.
+
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
+
+---
+
 ## Comments and lines
 
 ```
@@ -101,10 +159,10 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0` | 64-bit. Needs digits on both sides of `.`. No `1e9` notation yet. Shown with a decimal: `3.0`. |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
-| string | `str` | `"hello"`, `"line\n"` | UTF-8 text. Escapes: `\n` `\t` `\"` `\\`. Immutable. |
+| string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
 | array | `[T]` | `[1, 2, 3]` is `[int]`, `[[1], [2]]` is `[[int]]` | All elements have the **same type**. |
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
@@ -117,7 +175,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
-```
+```flock
 type_of(42)                    // "int"
 type_of([[1.5]])               // "[[float]]"
 type_of(Point { x: 1, y: 2 })  // "Point"
@@ -731,6 +789,7 @@ show(swap(p), type_of(swap(p)))                   // Pair { first: "one", second
 - **In type annotations**, a generic struct or enum needs its type arguments: `let p: Pair[int, str] = ...`, `fn f(o: Option[int])`.
 - **A generic function writes its return type** (`-> T`, `-> Option[T]`): it isn't inferred, because each use needs its own copy of it. Without one, the function returns `()`.
 - **Where the type is known**, it decides the type arguments: `fn f() -> Option[float] { return Some(3) }` makes `Some(3.0)`, as `let x: float = 3` makes `3.0`.
+- **Bounds:** `fn twice[T: num](x: T)` only accepts numbers for `T`, and `[T: ord]` numbers or strings (things `<` works on). Calling it with anything else is a check error. Inside the function, `T` is still treated as any type.
 - **Type parameter names are new names**: `fn f[int](x: int)` is an error, since `int` already means the built-in type.
 - **Inside a generic function**, `T` can be any type, so it only allows what every type supports: passing it around, `==`, and putting it in arrays, structs and enums. `a + b` on two `T`s is a check error, because `T` might be a `str` or a `bool`.
 
@@ -1136,6 +1195,35 @@ xs[0]            // 10
 - Out-of-range indexes are a runtime error (`index 3 is out of bounds (length is 3)`).
 - Indexing is instant for arrays, ranges and ASCII strings. A string with non-ASCII characters is walked from the start, so looping over a long non-ASCII string by index is slow; `for ch in s` is fast for any string.
 
+### String interpolation
+
+`{...}` inside a string puts a value there, printed the way `show` prints it:
+
+```
+let name = "Ada"
+let score = 42
+show("{name} scored {score}")          // Ada scored 42
+show("next: {score + 1}, {[1, 2]}")    // next: 43, [1, 2]
+show("a set: {{1, 2}}")                // a set: {1, 2}
+```
+
+- Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
+- `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
+- **Number formats:** a `:` at the end of the braces picks how a number is written. A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
+
+  | Format | Means | Example |
+  |---|---|---|
+  | `.2` | that many decimals, never an exponent | `"{3.14159:.2}"` → `3.14`, `"{42:.2}"` → `42.00` |
+  | `e` | always an exponent | `"{1500.0:e}"` → `1.5e3` |
+  | `.2e` | an exponent and that many decimals | `"{1234:.1e}"` → `1.2e3` |
+  | `full` | every digit, never an exponent | `"{1e20:full}"` → `100000000000000000000.0` |
+
+  Up to 300 decimals. A format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+
+  **Rounding:** a number exactly halfway rounds to the even digit, as in Python: `"{2.5:.0}"` is `2`, `"{3.5:.0}"` is `4`, `"{0.125:.2}"` is `0.12`. Most decimals aren't stored exactly, so they round by the value actually stored: `0.15` is a little less than 0.15, so `"{0.15:.1}"` is `0.1`.
+- A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.
+- Inside `{...}` the code is ordinary code, so a string in it has plain quotes: `"{"x"}"`, not `"{\"x\"}"`. A string with `{...}` can't be a `match` pattern; compare in a guard instead.
+
 ### Changing arrays
 
 Only arrays held in a `var` can be changed, element by element:
@@ -1180,6 +1268,8 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `f32(x)` | number or str → `f32` | Converts to a 32-bit float. |
 | `pod_id()` | → `int` | The operating-system process id (differs inside `pod[isolated]`). |
 | `exit(code)` | `int` → `()` | Ends the current process immediately with that exit code (0 to 255; anything else is a runtime error, because some systems would wrap it around to 0 = success): the whole program, or just the pod inside `pod[isolated]`. |
+| `assert(cond)` | `bool` → `()` | Stops the program with "assertion failed" when `cond` is false. |
+| `assert_eq(a, b)` | `A`, `A` → `()` | Stops the program when `a != b`, showing both values. |
 | `type_of(x)` | any → `str` | The exact type, e.g. `"[int]"`, `"fn(str) -> bool"`, `"Point"` (see [Types](#types)). |
 
 `show`, `map`, `filter`, `reduce`, `fold`, `push` and `type_of` can only be called directly (wrap them in a lambda to pass them around, e.g. `(x) => type_of(x)`). The others can also be passed as values, e.g. `reduce(xs, max)`.
@@ -1235,7 +1325,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 ## Keywords
 
-`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await`
+`let` `var` `fn` `struct` `enum` `match` `return` `if` `else` `while` `for` `in` `break` `continue` `true` `false` `and` `or` `not` `pod` `await` `import` `pub` `as`
 
 ---
 
@@ -1243,9 +1333,8 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Modules / imports, string interpolation, `1e9` notation | Phase 7 |
-| A standard library (strings, lists, math, random, JSON, files, time, `pmap`) and `flock test` | Phase 7 |
 | A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
+| Messages between running pods (mailboxes), and an opt-in shared value (`Shared[T]`) for thread pods | Phase 9 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |
 | Native compilation (`flock build`) | Phase 11 |

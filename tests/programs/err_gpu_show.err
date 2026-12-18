@@ -1,4 +1,4 @@
-error[check]: `show` is not allowed in pod[gpu]: a GPU can't print
+error[check]: `show` is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
  --> tests/programs/err_gpu_show.flk:2:3
   |
 2 |   show("hi")

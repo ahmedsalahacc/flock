@@ -1,0 +1,5 @@
+Ok(Str("😀 ok"))
+Ok(Str("😀"))
+Err("\\ude00 at character 1 is the second half of a pair, without the first")
+Err("\\ud83d at character 1 is the first half of a pair, without the second")
+Err("\\ud83d at character 1 is the first half of a pair, without the second")

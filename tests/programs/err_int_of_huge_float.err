@@ -1,0 +1,5 @@
+error[runtime]: cannot convert 1e300 to int
+ --> tests/programs/err_int_of_huge_float.flk:2:6
+  |
+2 | show(int(1e300))
+  |      ^^^

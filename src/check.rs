@@ -54,6 +54,10 @@ pub const BUILTINS: &[&str] = &[
     "union",
     "intersect",
     "difference",
+    "assert",
+    "assert_eq",
+    // `"{x:.2}"` (the parser makes it; no program can name it).
+    "#format",
 ];
 
 /// Built-ins that compute a new value and have no side effects.
@@ -86,6 +90,7 @@ const PURE_BUILTINS: &[&str] = &[
     "union",
     "intersect",
     "difference",
+    "#format",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,10 +152,55 @@ pub struct CheckOutput {
     pub main: Option<u32>,
 }
 
+/// Names the prelude defines, visible in every module.
+const PRELUDE_NAMES: &[&str] = &["Option", "Result"];
+
 /// Checker state. Kept between REPL entries so earlier definitions stay visible.
+/// What an imported name in a module stands for.
+#[derive(Clone, Debug)]
+enum Imported {
+    /// `import std.math`: `math.x` means the module's `x`.
+    Module(String),
+    /// `import std.math.{pi}`: `pi` means `math.pi`.
+    Item(String),
+}
+
+/// A module as a program imports it: `std.math` for the standard library,
+/// `game/util` for a project module (whose key is `game.util`).
+fn shown_module(key: &str) -> String {
+    if key.starts_with("std.") {
+        key.to_string()
+    } else {
+        key.replace('.', "/")
+    }
+}
+
+impl Imported {
+    /// The module key or stored name it stands for.
+    fn target(&self) -> &str {
+        match self {
+            Imported::Module(k) | Imported::Item(k) => k,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Imported::Module(k) => format!("module `{}`", shown_module(k)),
+            Imported::Item(q) => format!("`{q}`"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Checker {
     pub tt: TypeTable,
+    /// The module whose statements are being checked (`None`: the main
+    /// program). Its top-level names are stored as `module.name`.
+    module: Option<String>,
+    /// What each module exports (`pub` names, as written).
+    module_pubs: HashMap<String, Vec<String>>,
+    /// Each module's imports, by the name used for them.
+    imports: HashMap<Option<String>, HashMap<String, Imported>>,
     globals: HashMap<String, Global>,
     pub global_count: u32,
     top_vars: HashSet<String>,
@@ -163,10 +213,20 @@ pub struct Checker {
     type_scope: Vec<(String, u32)>,
     /// Type parameters of each generic function, by global slot.
     fn_type_params: HashMap<u32, Vec<(String, u32)>>,
+    /// A generic function's bounds (`T: num`), as allowed kinds, by
+    /// position.
+    fn_type_bounds: HashMap<u32, Vec<u16>>,
     ctxs: Vec<Ctx>,
     repl: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
+    /// Entries of `type_of_types` added by the checker (see
+    /// `add_zero_type`), not written as `type_of`.
+    type_of_hidden: HashSet<usize>,
+    /// Type parameters used as a map key or set value (`{K: int}`), and
+    /// every instantiation of a type parameter (see `note_params`).
+    key_params: HashSet<u32>,
+    param_uses: Vec<(u32, Ty, Span)>,
     /// Where each `type_of` call is, for its error.
     type_of_spans: Vec<Span>,
     /// Map key types not known yet when they were met.
@@ -185,6 +245,9 @@ pub struct Checker {
     /// (`(x) => { for e in x { ... } }`): the element type is worked out
     /// once the program is checked (see `solve_pending_elems`).
     pending_elems: Vec<PendingElem>,
+    /// The type of each `{...}` in a string, checked for futures again at
+    /// the end (see `no_future_in_string`).
+    interp_checks: Vec<(Ty, Span)>,
     /// Every checked function, by global slot (for compiling GPU functions).
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
@@ -226,16 +289,24 @@ impl Checker {
             variant_names: HashMap::new(),
             type_scope: Vec::new(),
             fn_type_params: HashMap::new(),
+            fn_type_bounds: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
             type_of_types: Vec::new(),
+            type_of_hidden: HashSet::new(),
+            key_params: HashSet::new(),
+            param_uses: Vec::new(),
             type_of_spans: Vec::new(),
             key_checks: Vec::new(),
+            module: None,
+            module_pubs: HashMap::new(),
+            imports: HashMap::new(),
             pod_arg_types: Vec::new(),
             fn_sigs: HashMap::new(),
             next_lambda: 0,
             deferred_unused: Vec::new(),
             pending_elems: Vec::new(),
+            interp_checks: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
             pod_fns: Vec::new(),
@@ -322,7 +393,8 @@ impl Checker {
                     (fields, Some(fs.iter().map(|f| f.name.clone()).collect()))
                 }
             };
-            if self.struct_ids.contains_key(&v.name) {
+            let stored = self.global_name(&v.name);
+            if self.struct_ids.contains_key(&stored) {
                 return err(
                     format!(
                         "variant `{}` has the same name as a struct; rename one of them",
@@ -335,9 +407,9 @@ impl Checker {
             // (declared earlier in the REPL) would hide the variant.
             let clash = if BUILTINS.contains(&v.name.as_str()) {
                 Some("a built-in function")
-            } else if self.globals.get(&v.name).is_some_and(|g| g.is_fn) {
+            } else if self.globals.get(&stored).is_some_and(|g| g.is_fn) {
                 Some("a function")
-            } else if self.globals.contains_key(&v.name) || self.top_vars.contains(&v.name) {
+            } else if self.globals.contains_key(&stored) || self.top_vars.contains(&stored) {
                 Some("a top-level variable")
             } else {
                 None
@@ -384,11 +456,12 @@ impl Checker {
 
     /// The variant a bare name like `Circle` refers to, if any. Two enums
     /// with a variant of that name: an error asking for `Enum.Variant`.
+    /// Only variants the current module can see count (`visible_variants`).
     fn variant_by_name(&self, name: &str, span: Span) -> CResult<Option<(u32, u32)>> {
-        match self.variant_names.get(name).map(|v| v.as_slice()) {
-            None | Some([]) => Ok(None),
-            Some([one]) => Ok(Some(*one)),
-            Some(many) => {
+        match self.visible_variants(name).as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            many => {
                 let enums: Vec<String> = many
                     .iter()
                     .map(|(e, _)| format!("`{}.{name}`", self.tt.enums[*e as usize].name))
@@ -404,13 +477,299 @@ impl Checker {
         }
     }
 
+    /// The variants named `name` that code in the current module can use by
+    /// that bare name: those of its own enums, of enums it imported with
+    /// `.{Enum}`, and the prelude's. (Another module's are written
+    /// `module.Variant` or `module.Enum.Variant`.)
+    fn visible_variants(&self, name: &str) -> Vec<(u32, u32)> {
+        let Some(all) = self.variant_names.get(name) else {
+            return Vec::new();
+        };
+        all.iter()
+            .copied()
+            .filter(|(e, _)| self.enum_visible(*e))
+            .collect()
+    }
+
+    fn enum_visible(&self, e: u32) -> bool {
+        let stored = &self.tt.enums[e as usize].name;
+        if PRELUDE_NAMES.contains(&stored.as_str()) {
+            return true;
+        }
+        let module = stored.rfind('.').map(|i| &stored[..i]);
+        module == self.module.as_deref()
+            || self.imports.get(&self.module).is_some_and(|i| {
+                i.values()
+                    .any(|imp| matches!(imp, Imported::Item(q) if q == stored))
+            })
+    }
+
+    /// Is `q` a top-level name (function, global, struct or enum)?
+    fn defined(&self, q: &str) -> bool {
+        self.globals.contains_key(q)
+            || self.struct_ids.contains_key(q)
+            || self.enum_ids.contains_key(q)
+    }
+
+    /// The stored name of top-level `name` as seen from the current module:
+    /// the module's own `module.name`, an imported `.{name}`, or `name`.
+    ///
+    /// Inside a module, the main program's own top-level names aren't
+    /// visible: a name the module doesn't define or import is a built-in,
+    /// a prelude name (`Option`, `Result`), or unknown. (Its stored name is
+    /// then `module.name`, which isn't defined, so lookups fail.)
+    fn global_name(&self, name: &str) -> String {
+        // A dotted name is one already resolved to its stored form (a
+        // program can't write one as a plain name: `a.b` is a field or
+        // module access). Prefixing it with this module's key could make
+        // another module's name look like one of ours.
+        if name.contains('.') {
+            return name.to_string();
+        }
+        if let Some(m) = &self.module {
+            let q = format!("{m}.{name}");
+            if self.defined(&q) {
+                return q;
+            }
+            if let Some(Imported::Item(q)) =
+                self.imports.get(&self.module).and_then(|i| i.get(name))
+            {
+                return q.clone();
+            }
+            if self.is_main_name(name) {
+                return q;
+            }
+            return name.to_string();
+        }
+        if let Some(Imported::Item(q)) = self.imports.get(&self.module).and_then(|i| i.get(name)) {
+            return q.clone();
+        }
+        name.to_string()
+    }
+
+    /// Is `name` a top-level definition of the main program? (Modules'
+    /// names are stored as `module.name`; the prelude's are shared.)
+    fn is_main_name(&self, name: &str) -> bool {
+        !name.contains('.') && !PRELUDE_NAMES.contains(&name) && self.defined(name)
+    }
+
+    /// `name` as stored when the current module defines it: `module.name`
+    /// in a module, `name` in the main program.
+    fn own_name(&self, name: &str) -> String {
+        match &self.module {
+            Some(m) => format!("{m}.{name}"),
+            None => name.to_string(),
+        }
+    }
+
+    /// `alias.name` where `alias` is an imported module: the stored name,
+    /// after checking that the module exports it. `None` if `alias` isn't a
+    /// module here.
+    fn module_member(&self, alias: &str, name: &str, span: Span) -> CResult<Option<String>> {
+        let Some(Imported::Module(key)) = self.imports.get(&self.module).and_then(|i| i.get(alias))
+        else {
+            return Ok(None);
+        };
+        let q = format!("{key}.{name}");
+        if !self
+            .module_pubs
+            .get(key)
+            .is_some_and(|p| p.iter().any(|n| n == name))
+        {
+            return if self.defined(&q) {
+                err(
+                    format!(
+                        "`{name}` in module `{}` isn't public: mark it `pub` there to use it here",
+                        shown_module(key)
+                    ),
+                    span,
+                )
+            } else {
+                err(
+                    format!("module `{}` has no `{name}`", shown_module(key)),
+                    span,
+                )
+            };
+        }
+        Ok(Some(q))
+    }
+
+    /// Is `alias` an imported module here?
+    fn is_module_alias(&self, alias: &str) -> bool {
+        matches!(
+            self.imports.get(&self.module).and_then(|i| i.get(alias)),
+            Some(Imported::Module(_))
+        )
+    }
+
+    /// `alias.Variant` where `alias` is an imported module with a public
+    /// enum that has that variant.
+    fn module_variant(&self, alias: &str, name: &str) -> Option<(u32, u32)> {
+        let Some(Imported::Module(key)) = self.imports.get(&self.module).and_then(|i| i.get(alias))
+        else {
+            return None;
+        };
+        let pubs = self.module_pubs.get(key)?;
+        self.variant_names
+            .get(name)?
+            .iter()
+            .copied()
+            .find(|(e, _)| {
+                let enum_name = &self.tt.enums[*e as usize].name;
+                enum_name
+                    .strip_prefix(key.as_str())
+                    .and_then(|n| n.strip_prefix('.'))
+                    .is_some_and(|n| pubs.iter().any(|p| p == n))
+            })
+    }
+
+    /// A type or struct name as written: `Point`, or `geo.Point` from an
+    /// imported module. Returns the stored name.
+    ///
+    /// A written `a.B` is only ever a module's `B` through an import named
+    /// `a`: otherwise it names nothing here (the empty name), whatever
+    /// another module's stored names look like.
+    fn type_name(&self, name: &str, span: Span) -> CResult<String> {
+        if let Some((alias, rest)) = name.split_once('.') {
+            if let Some(q) = self.module_member(alias, rest, span)? {
+                return Ok(q);
+            }
+            return Ok(String::new());
+        }
+        Ok(self.global_name(name))
+    }
+
+    /// Track module markers and imports at statement `stmt` of a pass.
+    fn enter(&mut self, stmt: &Stmt) -> CResult<()> {
+        match &stmt.kind {
+            StmtKind::Module { key, pubs } => {
+                self.module = key.clone();
+                if let Some(k) = key {
+                    self.module_pubs.insert(k.clone(), pubs.clone());
+                }
+            }
+            StmtKind::Import(imp) => {
+                let mut names = vec![(
+                    imp.alias.clone(),
+                    Imported::Module(imp.key.clone()),
+                    imp.span,
+                )];
+                for (n, span) in &imp.names {
+                    if !self
+                        .module_pubs
+                        .get(&imp.key)
+                        .is_some_and(|p| p.contains(n))
+                    {
+                        return err(
+                            format!(
+                                "module `{}` has no public `{n}` (only names marked `pub` can be imported)",
+                                shown_module(&imp.key)
+                            ),
+                            *span,
+                        );
+                    }
+                    names.push((n.clone(), Imported::Item(format!("{}.{n}", imp.key)), *span));
+                }
+                // Two imports with one name: the second would silently
+                // replace the first.
+                let here = self.imports.entry(self.module.clone()).or_default();
+                for (n, what, span) in names {
+                    if let Some(old) = here.get(&n) {
+                        if old.target() != what.target() {
+                            return err(
+                                format!(
+                                    "`{n}` is already imported here ({}): give this one another name with `as`{}",
+                                    old.describe(),
+                                    if matches!(what, Imported::Item(_)) {
+                                        ", or leave it out of `.{...}`"
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                    here.insert(n, what);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A top-level definition with the name of an import in the same module
+    /// (`let player = player.new()`, or `fn dist` after `.{dist}`): one
+    /// would silently hide the other, so it's an error at the definition.
+    fn check_import_clashes(&mut self, program: &Program) -> CResult<()> {
+        fn pattern_names<'a>(p: &'a LetPattern, out: &mut Vec<(&'a str, Span)>) {
+            match p {
+                LetPattern::Name { name, span, .. } => out.push((name, *span)),
+                LetPattern::Skip => {}
+                LetPattern::Tuple(ps, _) => ps.iter().for_each(|p| pattern_names(p, out)),
+            }
+        }
+        self.module = None;
+        for stmt in &program.stmts {
+            let mut defs: Vec<(&str, Span)> = Vec::new();
+            match &stmt.kind {
+                StmtKind::Module { key, .. } => self.module = key.clone(),
+                StmtKind::Fn(def) => defs.extend(def.name.as_deref().map(|n| (n, def.span))),
+                StmtKind::Struct(def) => defs.push((&def.name, def.span)),
+                StmtKind::Enum(def) => defs.push((&def.name, def.span)),
+                StmtKind::Let { name, .. } if name != "_" => defs.push((name, stmt.span)),
+                StmtKind::LetTuple { pattern, .. } => pattern_names(pattern, &mut defs),
+                // In the REPL, an earlier entry's definition.
+                StmtKind::Import(imp) if self.repl => {
+                    for (n, span) in std::iter::once((&imp.alias, imp.span))
+                        .chain(imp.names.iter().map(|(n, s)| (n, *s)))
+                    {
+                        let own = self.own_name(n);
+                        if self.defined(&own) && !PRELUDE_NAMES.contains(&n.as_str()) {
+                            return err(
+                                format!(
+                                    "`{n}` is already defined here: import it `as` another name"
+                                ),
+                                span,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for (stored, span) in defs {
+                // A module's names are stored as `module.name` by now.
+                let bare = match &self.module {
+                    Some(m) => stored.strip_prefix(&format!("{m}.")).unwrap_or(stored),
+                    None => stored,
+                };
+                let Some(imp) = self.imports.get(&self.module).and_then(|i| i.get(bare)) else {
+                    continue;
+                };
+                let msg = match imp {
+                    Imported::Module(k) => format!(
+                        "`{bare}` is already the name of an imported module (`{}`): pick another name, or import the module `as` something else",
+                        shown_module(k)
+                    ),
+                    Imported::Item(q) => format!(
+                        "`{bare}` is already imported (`{q}`, with `.{{{bare}}}`): pick another name, or leave it out of the import"
+                    ),
+                };
+                return err(msg, span);
+            }
+        }
+        self.module = None;
+        Ok(())
+    }
+
     /// A type parameter named like a struct or enum would hide it inside
     /// the definition. Checked once every type name is known.
     fn type_params_hide_nothing(&self, names: &[String], span: Span) -> CResult<()> {
         for n in names {
-            let what = if self.struct_ids.contains_key(n) {
+            let stored = self.global_name(n);
+            let what = if self.struct_ids.contains_key(&stored) {
                 "a struct"
-            } else if self.enum_ids.contains_key(n) {
+            } else if self.enum_ids.contains_key(&stored) {
                 "an enum"
             } else {
                 continue;
@@ -425,8 +784,19 @@ impl Checker {
 
     /// `Shape.Circle`: the variant `Circle` of enum `Shape`.
     fn qualified_variant(&self, enum_name: &str, name: &str, span: Span) -> CResult<(u32, u32)> {
-        let Some(&e) = self.enum_ids.get(enum_name) else {
-            return err(format!("unknown enum `{enum_name}`"), span);
+        // `geo.Ring`: `geo` is a module, not an enum.
+        if let Some(v) = self.module_variant(enum_name, name) {
+            return Ok(v);
+        }
+        let Some(&e) = self.enum_ids.get(&self.type_name(enum_name, span)?) else {
+            return err(
+                if enum_name.contains('.') {
+                    format!("unknown enum `{enum_name}`")
+                } else {
+                    format!("`{enum_name}` is neither an enum nor a module this file imports, so `{enum_name}.{name}` names nothing here")
+                },
+                span,
+            );
         };
         let info = &self.tt.enums[e as usize];
         match info.variants.iter().position(|v| v.name == name) {
@@ -446,9 +816,10 @@ impl Checker {
 
     /// The type a variant builds and the types of its fields, with fresh
     /// type variables for the enum's type parameters.
-    fn variant_types(&mut self, e: u32, v: u32) -> (Ty, Vec<Ty>) {
+    fn variant_types(&mut self, e: u32, v: u32, span: Span) -> (Ty, Vec<Ty>) {
         let info = self.tt.enums[e as usize].clone();
         let map = self.tt.instantiate(&info.params);
+        self.note_params(&map, span);
         let fields = info.variants[v as usize]
             .fields
             .iter()
@@ -467,12 +838,49 @@ impl Checker {
         let ExprKind::Field { target, name, .. } = &e.kind else {
             return Ok(());
         };
+        // `geo.Shape.Circle`: a variant of a module's public enum.
+        if let ExprKind::Field {
+            target: inner,
+            name: enum_name,
+            ..
+        } = &target.kind
+        {
+            if let ExprKind::Var { name: alias, .. } = &inner.kind {
+                if !self.is_local(alias) && self.is_module_alias(alias) {
+                    let (en, v) =
+                        self.qualified_variant(&format!("{alias}.{enum_name}"), name, e.span)?;
+                    e.kind = ExprKind::Var {
+                        name: name.clone(),
+                        res: Res::Variant(en, v),
+                    };
+                }
+            }
+            return Ok(());
+        }
         let ExprKind::Var { name: qual, .. } = &target.kind else {
             return Ok(());
         };
-        if !self.enum_ids.contains_key(qual.as_str())
+        // `math.sqrt`: a name from an imported module.
+        if !self.is_local(qual) {
+            // `geo.Ring`: a variant of a public enum of the module.
+            if let Some(v) = self.module_variant(qual, name) {
+                e.kind = ExprKind::Var {
+                    name: name.clone(),
+                    res: Res::Variant(v.0, v.1),
+                };
+                return Ok(());
+            }
+            if let Some(q) = self.module_member(qual, name, e.span)? {
+                e.kind = ExprKind::Var {
+                    name: q,
+                    res: Res::Unresolved,
+                };
+                return Ok(());
+            }
+        }
+        if !self.enum_ids.contains_key(&self.global_name(qual))
             || self.is_local(qual)
-            || self.globals.contains_key(qual.as_str())
+            || self.globals.contains_key(&self.global_name(qual))
         {
             return Ok(());
         }
@@ -508,12 +916,30 @@ impl Checker {
     /// Does `name` refer to the built-in (no local or global shadows it)?
     fn is_builtin_name(&mut self, name: &str) -> bool {
         let ci = self.ctxs.len() - 1;
-        self.lookup_local(ci, name).is_none() && !self.globals.contains_key(name)
+        self.lookup_local(ci, name).is_none() && !self.globals.contains_key(&self.global_name(name))
     }
 
     /// Does a value of type `t` hold a future anywhere: in an array, tuple,
     /// type argument, struct field or enum variant? Such a value can't be
     /// sent to another process.
+    /// A value going into a string (`"{x}"`) can't be or hold a future.
+    fn no_future_in_string(&self, t: &Ty, span: Span) -> CResult<()> {
+        match self.tt.resolve(t) {
+            Ty::Future(_) => err(
+                "this is a future, not its value: `await` it to put the value in the string",
+                span,
+            ),
+            _ if self.sends_future(t) => err(
+                format!(
+                    "this holds a future ({}): `await` it to put the value in the string",
+                    self.show(t)
+                ),
+                span,
+            ),
+            _ => Ok(()),
+        }
+    }
+
     fn sends_future(&self, t: &Ty) -> bool {
         fn go(c: &Checker, t: &Ty, seen: &mut Vec<(bool, u32)>) -> bool {
             match c.tt.resolve(t) {
@@ -581,6 +1007,96 @@ impl Checker {
     /// `type_of`'s name is fixed when the program is checked, so it can't
     /// name a type parameter. Checked when `type_of` is reached and again at
     /// the end, for types worked out later in the function.
+    /// `list.sum(xs)` and `list.product(xs)` of an empty `[float]` must give
+    /// `0.0`, not `0`, but nothing at run time says what an empty array
+    /// holds. So the call gets a hidden last argument: the name of its
+    /// result type, filled in after checking like `type_of`'s.
+    fn add_zero_type(&mut self, callee: &Expr, args: &mut Vec<Expr>, t: &Ty, span: Span) {
+        let ExprKind::Var {
+            name,
+            res: Res::Global(_),
+        } = &callee.kind
+        else {
+            return;
+        };
+        if !matches!(
+            self.global_name(name).as_str(),
+            "std.list.sum" | "std.list.product"
+        ) {
+            return;
+        }
+        self.type_of_types.push(t.clone());
+        self.type_of_spans.push(span);
+        self.type_of_hidden.insert(self.type_of_types.len() - 1);
+        args.push(Expr {
+            kind: ExprKind::TypeOf {
+                arg: Box::new(Expr {
+                    kind: ExprKind::Int(0),
+                    span,
+                }),
+                id: self.type_of_types.len() as u32 - 1,
+            },
+            span,
+        });
+    }
+
+    /// `list.sum` used as a value (`map(xss, list.sum)`, `let g = list.sum`)
+    /// becomes `(#xs) => list.sum(#xs)`, so its call gets the hidden type
+    /// argument of `add_zero_type` like any direct call.
+    fn wrap_zero_typed_value(&mut self, e: &mut Expr) {
+        let ExprKind::Var { name, res } = &e.kind else {
+            return;
+        };
+        if matches!(res, Res::Variant(..)) || self.is_local(name) {
+            return;
+        }
+        let stored = self.global_name(name);
+        if !matches!(stored.as_str(), "std.list.sum" | "std.list.product")
+            || !self.globals.contains_key(&stored)
+        {
+            return;
+        }
+        let span = e.span;
+        let var = |name: &str| Expr {
+            kind: ExprKind::Var {
+                name: name.to_string(),
+                res: Res::Unresolved,
+            },
+            span,
+        };
+        let call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(var(&stored)),
+                args: vec![var("#xs")],
+            },
+            span,
+        };
+        e.kind = ExprKind::Lambda(std::sync::Arc::new(FnDef {
+            name: None,
+            type_params: Vec::new(),
+            bounds: Vec::new(),
+            intrinsic: false,
+            params: vec![Param {
+                name: "#xs".into(),
+                ty: None,
+                span,
+            }],
+            ret: None,
+            body: Block {
+                stmts: vec![Stmt {
+                    kind: StmtKind::Expr(call),
+                    span,
+                }],
+                span,
+            },
+            span,
+            frame_size: 0,
+            captures: Vec::new(),
+            global: 0,
+            lambda_id: 0,
+        }));
+    }
+
     fn type_of_check(&self, t: &Ty, span: Span) -> CResult<()> {
         match self.first_param(t) {
             Some(p) => err(
@@ -602,6 +1118,8 @@ impl Checker {
         fn ok(c: &Checker, t: &Ty) -> Option<bool> {
             match c.tt.resolve(t) {
                 Ty::Int | Ty::Str | Ty::Bool => Some(true),
+                // A type parameter: checked where real types are used.
+                Ty::Param(_) => Some(true),
                 Ty::Tuple(ts) => {
                     let mut all = true;
                     for t in &ts {
@@ -613,6 +1131,9 @@ impl Checker {
                 _ => Some(false),
             }
         }
+        // `{K: int}` with a type parameter `K`: each use of the generic
+        // function, struct or enum must give `K` a type that can be a key.
+        self.mark_key_params(t);
         match ok(self, t) {
             Some(true) => Ok(()),
             Some(false) => err(
@@ -626,6 +1147,26 @@ impl Checker {
                 self.key_checks.push((t.clone(), span));
                 Ok(())
             }
+        }
+    }
+
+    /// Records the type parameters used as (part of) a map key in `t`.
+    fn mark_key_params(&mut self, t: &Ty) {
+        match self.tt.resolve(t) {
+            Ty::Param(p) => {
+                self.key_params.insert(p);
+            }
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.mark_key_params(t)),
+            _ => {}
+        }
+    }
+
+    /// One use of a generic function, struct or enum: what its type
+    /// parameters stand for here. Checked at the end against `key_params`,
+    /// once every key use is known.
+    fn note_params(&mut self, map: &[(u32, Ty)], span: Span) {
+        for (p, t) in map {
+            self.param_uses.push((*p, t.clone(), span));
         }
     }
 
@@ -680,7 +1221,7 @@ impl Checker {
     /// A variable, parameter or loop variable named like a variant would
     /// hide it, so that's an error.
     fn not_a_variant(&self, name: &str, what: &str, span: Span) -> CResult<()> {
-        match self.variant_names.get(name).and_then(|v| v.first()) {
+        match self.visible_variants(name).first() {
             Some(&(e, _)) => err(
                 format!(
                     "`{name}` is a variant of `{}`, so {what} can't use that name: pick another one",
@@ -782,9 +1323,19 @@ impl Checker {
     }
 
     pub fn check_program(&mut self, program: &mut Program) -> CResult<CheckOutput> {
+        // 0. Modules: what each exports and imports (see `modules.rs`). Every
+        //    pass below follows the module markers, so names are looked up
+        //    in the right module.
+        self.module = None;
+        for stmt in &program.stmts {
+            self.enter(stmt)?;
+        }
+        self.check_import_clashes(program)?;
         // 1. Structs: register names first so fields can refer to any struct.
         let mut new_structs = Vec::new();
+        self.module = None;
         for stmt in &program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Struct(def) = &stmt.kind {
                 if self.struct_ids.contains_key(&def.name) && !self.repl {
                     return err(format!("struct `{}` is declared twice", def.name), def.span);
@@ -806,7 +1357,8 @@ impl Checker {
                         def.span,
                     );
                 }
-                if let Some(&(e, _)) = self.variant_names.get(&def.name).and_then(|v| v.first()) {
+                let bare = def.name.rsplit('.').next().unwrap_or(&def.name);
+                if let Some(&(e, _)) = self.visible_variants(bare).first() {
                     return err(
                         format!(
                             "`{}` is already a variant of `{}`: pick another name for the struct",
@@ -829,12 +1381,14 @@ impl Checker {
                     }),
                 });
                 self.struct_ids.insert(def.name.clone(), id);
-                new_structs.push((id, def));
+                new_structs.push((id, def, self.module.clone()));
             }
         }
         // Enums: names first too (a struct can hold an enum and the other way round).
         let mut new_enums = Vec::new();
+        self.module = None;
         for stmt in &program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Enum(def) = &stmt.kind {
                 if (self.enum_ids.contains_key(&def.name) && !self.repl)
                     || matches!(def.name.as_str(), "Option" | "Result")
@@ -863,10 +1417,11 @@ impl Checker {
                 }
                 check_type_params(&def.params, def.span)?;
                 let id = self.declare_enum_name(def);
-                new_enums.push((id, def));
+                new_enums.push((id, def, self.module.clone()));
             }
         }
-        for (id, def) in new_structs {
+        for (id, def, module) in new_structs {
+            self.module = module;
             self.type_params_hide_nothing(&def.params, def.span)?;
             let scope: Vec<(String, u32)> = def
                 .params
@@ -892,7 +1447,8 @@ impl Checker {
             }
             self.tt.structs[id as usize].fields = fields;
         }
-        for (id, def) in new_enums {
+        for (id, def, module) in new_enums {
+            self.module = module;
             self.type_params_hide_nothing(&def.params, def.span)?;
             self.define_enum(def, id)?;
         }
@@ -901,14 +1457,17 @@ impl Checker {
         //    before definitions.
         let mut main = None;
         let mut seen = HashSet::new();
+        self.module = None;
         for stmt in &mut program.stmts {
+            self.enter(stmt)?;
             if let StmtKind::Fn(def) = &mut stmt.kind {
                 let def = Arc::get_mut(def).expect("unshared AST");
                 let name = def.name.clone().unwrap_or_default();
                 if !seen.insert(name.clone()) {
                     return err(format!("function `{name}` is declared twice"), def.span);
                 }
-                if let Some(&(e, _)) = self.variant_names.get(&name).and_then(|v| v.first()) {
+                let bare = name.rsplit('.').next().unwrap_or(&name);
+                if let Some(&(e, _)) = self.visible_variants(bare).first() {
                     return err(
                         format!(
                             "`{name}` is already a variant of `{}`: pick another name for the function",
@@ -952,6 +1511,24 @@ impl Checker {
                 self.type_scope.clear();
                 if !tparams.is_empty() {
                     self.fn_type_params.insert(self.global_count, tparams);
+                    let kinds = def
+                        .bounds
+                        .iter()
+                        .map(|b| match b.as_deref() {
+                            Some("num") => K_NUM,
+                            Some("ord") => K_ORD,
+                            _ => K_ANY,
+                        })
+                        .collect();
+                    self.fn_type_bounds.insert(self.global_count, kinds);
+                }
+                if def.intrinsic
+                    && !crate::interp::stdlib::exists(crate::interp::stdlib::intrinsic_name(&name))
+                {
+                    return err(
+                        format!("`extern fn {name}`: there is no built-in implementation with that name"),
+                        def.span,
+                    );
                 }
                 if name == "main" {
                     if !def.params.is_empty() {
@@ -975,13 +1552,19 @@ impl Checker {
         }
 
         // 3. Everything else, in order.
+        self.module = None;
         for stmt in &mut program.stmts {
+            self.enter(stmt)?;
             self.check_stmt(stmt, true)?;
         }
+        self.module = None;
 
         // 4. Element types of values that weren't known when they were
         //    looped over, then values discarded before their type was known.
         self.solve_pending_elems()?;
+        for (t, span) in std::mem::take(&mut self.interp_checks) {
+            self.no_future_in_string(&t, span)?;
+        }
         for d in std::mem::take(&mut self.deferred_unused) {
             if let Ty::Var(_) = self.tt.resolve(&d.ty) {
                 let _ = self.tt.unify(&d.ty, &Ty::Unit);
@@ -996,8 +1579,22 @@ impl Checker {
             };
             return err(msg, d.span);
         }
-        for (t, span) in self.type_of_types.iter().zip(self.type_of_spans.iter()) {
-            self.type_of_check(t, *span)?;
+        for (i, (t, span)) in self
+            .type_of_types
+            .iter()
+            .zip(self.type_of_spans.iter())
+            .enumerate()
+        {
+            if !self.type_of_hidden.contains(&i) {
+                self.type_of_check(t, *span)?;
+            }
+        }
+        // A type parameter used as a map key: each use must give it a type
+        // that can be one (`single(1.5)` with `{K: int}` inside `single`).
+        for (p, t, span) in std::mem::take(&mut self.param_uses) {
+            if self.key_params.contains(&p) && !matches!(self.tt.resolve(&t), Ty::Var(_)) {
+                self.key_type(&t, span)?;
+            }
         }
         for (t, span) in std::mem::take(&mut self.key_checks) {
             if let Ty::Var(_) = self.tt.resolve(&t) {
@@ -1028,17 +1625,81 @@ impl Checker {
             let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
                 unreachable!("functions have function types")
             };
-            let gf = crate::gpu::compile(&def, &params, &ret).map_err(|mut e| {
-                e.notes.push(format!(
-                    "`{}` runs on the GPU because of `pod[gpu]` at line {}",
-                    def.name.as_deref().unwrap_or("?"),
-                    span.line
-                ));
-                e
-            })?;
+            let gf = match crate::gpu::compile(&def, &params, &ret) {
+                Ok(gf) => gf,
+                Err(mut e) => {
+                    // Effects (design rule 9): GPU code can only compute. When
+                    // what the GPU can't run is a call with an effect, say so.
+                    if let Some((what, effect, at)) = self.effect_of(slot, &mut HashSet::new()) {
+                        // The GPU compiler's error is about that call (it
+                        // points at the call or just after the callee).
+                        if at.line == e.span.line && e.span.col >= at.col {
+                            e.message = format!(
+                                "{what} is not allowed in pod[gpu]: it's {} ({}), and GPU code can only compute",
+                                effect.word(),
+                                match effect {
+                                    crate::interp::stdlib::Effect::Io => "it reaches the outside world",
+                                    _ => "it can give a different answer on each run",
+                                }
+                            );
+                        }
+                    }
+                    e.notes.push(format!(
+                        "`{}` runs on the GPU because of `pod[gpu]` at line {}",
+                        def.name.as_deref().unwrap_or("?"),
+                        crate::modules::line_text(span)
+                    ));
+                    return Err(e);
+                }
+            };
             self.gpu_fns.insert(slot, Arc::new(gf));
         }
         Ok(())
+    }
+
+    /// The first call that makes function `slot` not pure, with the effect:
+    /// a built-in that does I/O or reads something that changes, or a
+    /// function that calls one. `None` if the function only computes.
+    fn effect_of(
+        &self,
+        slot: u32,
+        seen: &mut HashSet<u32>,
+    ) -> Option<(String, crate::interp::stdlib::Effect, Span)> {
+        use crate::interp::stdlib::{effect, Effect};
+        if !seen.insert(slot) {
+            return None;
+        }
+        let def = self.fn_defs.get(&slot)?;
+        let mut d = Defs {
+            collect_calls: true,
+            ..Defs::default()
+        };
+        d.add_body(&def.body);
+        for (res, name, span) in d.calls {
+            let found = match res {
+                Res::Builtin(b) => Some((format!("`{b}`"), effect(b))),
+                Res::Global(g) => match self.fn_defs.get(&g) {
+                    Some(f) if f.intrinsic => {
+                        let stored = f.name.clone().unwrap_or_default();
+                        // Shown as a program writes it: `fs.read_file`.
+                        let n = crate::interp::stdlib::intrinsic_name(&stored);
+                        let e = effect(n);
+                        Some((format!("`{n}`"), e))
+                    }
+                    Some(_) => self
+                        .effect_of(g, seen)
+                        .map(|(inner, e, _)| (format!("`{name}` (which calls {inner})"), e)),
+                    None => None,
+                },
+                _ => None,
+            };
+            if let Some((what, e)) = found {
+                if e != Effect::Pure {
+                    return Some((what, e, span));
+                }
+            }
+        }
+        None
     }
 
     /// Functions compiled for the GPU, by global slot.
@@ -1070,7 +1731,10 @@ impl Checker {
                     fns.insert(slot, Arc::new(gf));
                 }
                 Err(e) => {
-                    reasons.insert(name, format!("{} (line {})", e.message, e.span.line));
+                    reasons.insert(
+                        name,
+                        format!("{} (line {})", e.message, crate::modules::line_text(e.span)),
+                    );
                 }
             }
         }
@@ -1151,7 +1815,7 @@ impl Checker {
 
     /// A type parameter in scope, a struct or an enum called `name`, with
     /// `args` as its type arguments.
-    fn named_type(&self, name: &str, args: &[Ty], span: Span) -> CResult<Option<Ty>> {
+    fn named_type(&mut self, name: &str, args: &[Ty], span: Span) -> CResult<Option<Ty>> {
         if let Some((_, p)) = self.type_scope.iter().rev().find(|(n, _)| n == name) {
             if !args.is_empty() {
                 return err(
@@ -1165,9 +1829,10 @@ impl Checker {
             Struct(u32),
             Enum(u32),
         }
-        let (params, kind) = if let Some(&id) = self.struct_ids.get(name) {
+        let stored = self.type_name(name, span)?;
+        let (params, kind) = if let Some(&id) = self.struct_ids.get(&stored) {
             (self.tt.structs[id as usize].params.len(), Kind::Struct(id))
-        } else if let Some(&id) = self.enum_ids.get(name) {
+        } else if let Some(&id) = self.enum_ids.get(&stored) {
             (self.tt.enums[id as usize].params.len(), Kind::Enum(id))
         } else {
             return Ok(None);
@@ -1189,6 +1854,13 @@ impl Checker {
                 span,
             );
         }
+        // `Index[float]` written as a type: its arguments are uses too.
+        let ids = match kind {
+            Kind::Struct(id) => self.tt.structs[id as usize].params.clone(),
+            Kind::Enum(id) => self.tt.enums[id as usize].params.clone(),
+        };
+        let uses: Vec<(u32, Ty)> = ids.into_iter().zip(args.iter().cloned()).collect();
+        self.note_params(&uses, span);
         Ok(Some(match kind {
             Kind::Struct(id) => Ty::Struct(id, args.to_vec()),
             Kind::Enum(id) => Ty::Enum(id, args.to_vec()),
@@ -1344,13 +2016,26 @@ impl Checker {
         if let Some(l) = self.lookup_local(ci, name) {
             return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
         }
-        if let Some(g) = self.globals.get(name) {
+        // A module's own top-level `var` (stored as `module.name`).
+        if self.module.is_some() {
+            if let Some(l) = self.lookup_local(ci, &self.own_name(name)) {
+                return Ok((Res::Local(l.slot), l.ty.clone(), Some(l)));
+            }
+        }
+        if let Some(g) = self.globals.get(&self.global_name(name)) {
             let (slot, ty) = (g.slot, g.ty.clone());
             // A generic function: fresh type variables for each use.
             let ty = match self.fn_type_params.get(&slot) {
                 Some(params) => {
                     let ids: Vec<u32> = params.iter().map(|(_, p)| *p).collect();
                     let map = self.tt.instantiate(&ids);
+                    self.note_params(&map, span);
+                    // `T: num`: this use's `T` must be a number.
+                    if let Some(kinds) = self.fn_type_bounds.get(&slot) {
+                        for ((_, t), k) in map.iter().zip(kinds.iter()) {
+                            let _ = self.tt.restrict(t, *k);
+                        }
+                    }
                     self.tt.subst(&ty, &map)
                 }
                 None => ty,
@@ -1363,7 +2048,7 @@ impl Checker {
         if let Some((e, v)) = self.variant_by_name(name, span)? {
             return Ok((Res::Variant(e, v), Ty::Unit, None));
         }
-        if self.top_vars.contains(name) {
+        if self.top_vars.contains(&self.own_name(name)) {
             return err(
                 format!("`{name}` is a top-level `var`; functions can only see top-level `let` constants (pass it as an argument)"),
                 span,
@@ -1374,6 +2059,34 @@ impl Checker {
                 format!("`{name}` is a struct; create one with `{name} {{ field: value, ... }}`"),
                 span,
             );
+        }
+        if let Some(&(e, _)) = self.variant_names.get(name).and_then(|v| v.first()) {
+            // Another module's variant: it needs the module's name.
+            let en = &self.tt.enums[e as usize].name;
+            if let Some((module, _)) = en.rsplit_once('.') {
+                let public = self
+                    .module_pubs
+                    .get(module)
+                    .is_some_and(|p| p.iter().any(|n| en.ends_with(&format!(".{n}"))));
+                // The name this file imports the module by, if it does.
+                let alias = self.imports.get(&self.module).and_then(|i| {
+                    i.iter().find_map(|(a, imp)| match imp {
+                        Imported::Module(k) if k == module => Some(a.clone()),
+                        _ => None,
+                    })
+                });
+                let hint = match (public, alias) {
+                    (true, Some(a)) => format!(": write `{a}.{name}`"),
+                    (true, None) => format!(": import module `{}` to use it", shown_module(module)),
+                    (false, _) => {
+                        format!(", which is private to module `{}`", shown_module(module))
+                    }
+                };
+                return err(
+                    format!("unknown name `{name}` here (it's a variant of `{en}`{hint})"),
+                    span,
+                );
+            }
         }
         err(format!("unknown name `{name}`"), span)
     }
@@ -1436,6 +2149,8 @@ impl Checker {
                 self.check_fn(def)
             }
             StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(()),
+            // Handled when the program's passes walk the statements.
+            StmtKind::Import(_) | StmtKind::Module { .. } => Ok(()),
             StmtKind::Return(value) => {
                 if self.ctx().kind == CtxKind::Top {
                     return err("`return` outside a function", span);
@@ -1869,6 +2584,11 @@ impl Checker {
 
     fn check_fn(&mut self, def: &mut FnDef) -> CResult<()> {
         let name = def.name.clone().unwrap_or_default();
+        if def.intrinsic {
+            // Implemented in Rust: nothing to check but its signature.
+            def.frame_size = def.params.len() as u32;
+            return Ok(());
+        }
         let Some(Ty::Fn(params, ret)) = self.fn_sigs.get(&def.global).cloned() else {
             unreachable!("every function's signature is computed before its body")
         };
@@ -2018,6 +2738,7 @@ impl Checker {
             return self.check_type_of(e);
         }
         self.resolve_qualified(e)?;
+        self.wrap_zero_typed_value(e);
         let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) => Ok(Ty::Int),
@@ -2053,7 +2774,7 @@ impl Checker {
                 let Res::Variant(e, v) = r else {
                     unreachable!()
                 };
-                let (t, fields) = self.variant_types(e, v);
+                let (t, fields) = self.variant_types(e, v, span);
                 if !fields.is_empty() {
                     let vi = &self.tt.enums[e as usize].variants[v as usize];
                     let example = match &vi.layout.field_names {
@@ -2073,6 +2794,19 @@ impl Checker {
                     );
                 }
                 Ok(t)
+            }
+            ExprKind::Interp(pieces) => {
+                // Any value can go in a string, printed as `show` prints it,
+                // except a future anywhere in it: that's almost always a
+                // missing `await`. (`show(f)` and `str(f)` still print one.)
+                for p in pieces.iter_mut() {
+                    let t = self.check_expr(p, None)?;
+                    self.no_future_in_string(&t, p.span)?;
+                    // A type not known yet (a lambda's parameter) is checked
+                    // again once the whole program is.
+                    self.interp_checks.push((t, p.span));
+                }
+                Ok(Ty::Str)
             }
             ExprKind::MapLit(entries) => {
                 if let Some(Ty::Coll(Coll::Map, args)) = expected.map(|t| self.tt.resolve(t)) {
@@ -2243,16 +2977,27 @@ impl Checker {
                 layout,
                 variant,
             } => {
-                let Some(&id) = self.struct_ids.get(name.as_str()) else {
+                // `geo.Rect { ... }` (a module's variant) and
+                // `geo.Shape.Rect { ... }` aren't structs.
+                let struct_id = match name.split_once('.') {
+                    Some((_, rest)) if rest.contains('.') => None,
+                    Some((alias, rest))
+                        if !self.is_local(alias) && self.module_variant(alias, rest).is_some() =>
+                    {
+                        None
+                    }
+                    _ => self.struct_ids.get(&self.type_name(name, span)?).copied(),
+                };
+                let Some(id) = struct_id else {
                     // An enum variant with named fields: `Rect { width: 4.0, ... }`.
-                    let found = match name.split_once('.') {
+                    let found = match name.rsplit_once('.') {
                         Some((q, v)) => Some(self.qualified_variant(q, v, span)?),
                         None => self.variant_by_name(name, span)?,
                     };
                     let Some((en, v)) = found else {
                         return err(format!("unknown struct `{name}`"), span);
                     };
-                    let (t, ftys) = self.variant_types(en, v);
+                    let (t, ftys) = self.variant_types(en, v, span);
                     self.expect_result(&t, expected);
                     let vl = self.tt.enums[en as usize].variants[v as usize]
                         .layout
@@ -2289,6 +3034,7 @@ impl Checker {
                 };
                 let info = self.tt.structs[id as usize].clone();
                 let map = self.tt.instantiate(&info.params);
+                self.note_params(&map, span);
                 let t = Ty::Struct(id, map.iter().map(|(_, t)| t.clone()).collect());
                 self.expect_result(&t, expected);
                 let info = StructInfo {
@@ -2324,11 +3070,21 @@ impl Checker {
                 *layout = Some(info.layout.clone());
                 Ok(t)
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expected, span),
+            ExprKind::Call { callee, args } => {
+                let t = self.check_call(callee, args, expected, span)?;
+                self.add_zero_type(callee, args, &t, span);
+                Ok(t)
+            }
             ExprKind::Pod { kind, callee, args } => {
+                // `pod[gpu] geo.f(x)`: find the module's function first.
+                self.resolve_qualified(callee)?;
                 if let ExprKind::Var { name, .. } = &callee.kind {
                     if !self.is_local(name) {
-                        if let Some(g) = self.globals.get(name.as_str()).filter(|g| g.is_fn) {
+                        if let Some(g) = self
+                            .globals
+                            .get(&self.global_name(name))
+                            .filter(|g| g.is_fn)
+                        {
                             self.pod_fns.push(g.slot);
                         }
                     }
@@ -2339,7 +3095,7 @@ impl Checker {
                     if let ExprKind::Var { name, .. } = &callee.kind {
                         if self.is_local(name) {
                             return err(
-                                format!("pod[gpu] runs a function declared with `fn`, but `{name}` here is a local variable{}", if self.globals.get(name.as_str()).is_some_and(|g| g.is_fn) { format!(" (it hides the function `{name}`; rename one of them)") } else { String::new() }),
+                                format!("pod[gpu] runs a function declared with `fn`, but `{name}` here is a local variable{}", if self.globals.get(&self.global_name(name)).is_some_and(|g| g.is_fn) { format!(" (it hides the function `{name}`; rename one of them)") } else { String::new() }),
                                 callee.span,
                             );
                         }
@@ -2347,7 +3103,7 @@ impl Checker {
                     let slot = match &callee.kind {
                         ExprKind::Var { name, .. } => self
                             .globals
-                            .get(name.as_str())
+                            .get(&self.global_name(name))
                             .filter(|g| g.is_fn)
                             .map(|g| g.slot),
                         _ => None,
@@ -2410,6 +3166,11 @@ impl Checker {
                     }
                     e
                 })?;
+                // `pod[thread] list.sum(xs)` needs the hidden type argument too.
+                // (Not on the GPU: there `list.sum` isn't allowed anyway.)
+                if *kind != PodKind::Gpu {
+                    self.add_zero_type(callee, args, &t, span);
+                }
                 if *kind == PodKind::Isolated {
                     // What is actually sent: generic parameters are known now.
                     let sent = std::mem::take(&mut self.pod_arg_types);
@@ -2580,7 +3341,7 @@ impl Checker {
         if self.is_local(name) {
             return Ok(());
         }
-        let Some(g) = self.globals.get(name.as_str()) else {
+        let Some(g) = self.globals.get(&self.global_name(name)) else {
             return Ok(());
         };
         let Ty::Fn(params, ret) = self.tt.zonk(&g.ty) else {
@@ -2733,7 +3494,7 @@ impl Checker {
         } else {
             types[0].clone()
         };
-        let target_line = arms[target_arm].span.line;
+        let target_line = crate::modules::real_line(arms[target_arm].span);
         for (arm, t) in arms.iter_mut().zip(types.iter()) {
             if self.fit(&mut arm.body, t, &target).is_err() {
                 return err(
@@ -2908,7 +3669,7 @@ impl Checker {
                     },
                 };
                 *resolved = (e, v);
-                let (et, ftys) = self.variant_types(e, v);
+                let (et, ftys) = self.variant_types(e, v, span);
                 if self.tt.unify(t, &et).is_err() {
                     let en = self.tt.enums[e as usize].name.clone();
                     return err(
@@ -3025,7 +3786,7 @@ impl Checker {
                 );
             }
             if arm.guard.is_none() && self.irrefutable(&arm.pattern) {
-                all_at = Some(arm.span.line);
+                all_at = Some(crate::modules::real_line(arm.span));
             }
         }
         let resolved = self.tt.resolve(t);
@@ -3074,7 +3835,7 @@ impl Checker {
                     );
                 }
                 for v in covered {
-                    done[v as usize].get_or_insert(arm.span.line);
+                    done[v as usize].get_or_insert(crate::modules::real_line(arm.span));
                 }
             }
         }
@@ -3592,7 +4353,7 @@ impl Checker {
         expected: Option<&Ty>,
         span: Span,
     ) -> CResult<Ty> {
-        let (t, fields) = self.variant_types(e, v);
+        let (t, fields) = self.variant_types(e, v, span);
         let vl = self.tt.enums[e as usize].variants[v as usize]
             .layout
             .clone();
@@ -4009,6 +4770,20 @@ impl Checker {
                 self.check_expr(&mut args[0], None)?;
                 Ok(Ty::Str)
             }
+            "#format" => {
+                // `"{x:.2}"`: the format is checked by the lexer already.
+                let t = self.check_expr(&mut args[0], None)?;
+                self.tt.restrict(&t, K_NUM).map_err(|_| {
+                    FlockError::check(
+                        format!(
+                            "a number format like `:.2` only works on a number, and this is {}",
+                            self.an(&t)
+                        ),
+                        args[0].span,
+                    )
+                })?;
+                Ok(Ty::Str)
+            }
             "int" | "float" | "f32" => {
                 arity(1)?;
                 let t = self.check_expr(&mut args[0], None)?;
@@ -4102,6 +4877,27 @@ impl Checker {
                 }
                 let _ = self.tt.unify(&ta, &tb);
                 Ok(ta)
+            }
+            "assert" => {
+                arity(1)?;
+                self.check_against(&mut args[0], &Ty::Bool)?;
+                Ok(Ty::Unit)
+            }
+            "assert_eq" => {
+                arity(2)?;
+                let t = self.check_expr(&mut args[0], None)?;
+                let u = self.check_expr(&mut args[1], None)?;
+                if !self.eq_compatible(&t, &u) {
+                    return err(
+                        format!(
+                            "`assert_eq` compares {} with {}: they can never be equal",
+                            self.an(&t),
+                            self.an(&u)
+                        ),
+                        args[1].span,
+                    );
+                }
+                Ok(Ty::Unit)
             }
             "set" => {
                 arity(1)?;

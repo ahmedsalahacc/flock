@@ -1,0 +1,6 @@
+// The same program as app/main.flk: imports don't depend on where the file is.
+import "geometry"
+import "lib/util"
+
+show(geometry.dist(util.origin(), geometry.Point { x: 3.0, y: 4.0 }))
+show(await pod[isolated] geometry.dist(util.origin(), geometry.Point { x: 6.0, y: 8.0 }))

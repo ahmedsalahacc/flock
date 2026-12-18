@@ -1,0 +1,27 @@
+// A module for tests/programs/modules_*.flk.
+import std.math
+
+pub struct Point { x: float, y: float }
+
+pub enum Shape {
+  Dot(Point),
+  Ring(Point, float),
+}
+
+pub let origin = Point { x: 0.0, y: 0.0 }
+
+// Not `pub`: only this module can use it.
+fn sq(x: float) -> float { return x * x }
+
+pub fn dist(a: Point, b: Point) -> float {
+  return sqrt(sq(a.x - b.x) + sq(a.y - b.y))
+}
+
+pub fn area(s: Shape) -> float {
+  return match s {
+    Dot(_) => 0.0,
+    Ring(_, r) => math.pi * sq(r),
+  }
+}
+
+pub fn far(p: Point) -> bool { return dist(p, origin) > 10.0 }
