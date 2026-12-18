@@ -1,0 +1,16 @@
+// The playing field: cells (x, y) with 0 <= x < width and 0 <= y < height.
+
+pub struct Board { width: int, height: int }
+
+pub fn inside(b: Board, p: (int, int)) -> bool {
+  return p.0 >= 0 and p.0 < b.width and p.1 >= 0 and p.1 < b.height
+}
+
+// Every cell, row by row.
+pub fn cells(b: Board) -> [(int, int)] {
+  var out: [(int, int)] = []
+  for y in 0..b.height {
+    for x in 0..b.width { out = push(out, (x, y)) }
+  }
+  return out
+}

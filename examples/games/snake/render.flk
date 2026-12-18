@@ -1,0 +1,57 @@
+// Draws a game as text. Pure: it returns the frame and doesn't print it.
+import std.string
+import "term"
+import "game".{Game, Status}
+
+// What each cell looks like. Every piece must be 2 columns wide, so cells
+// come out about square.
+pub struct Theme { head: str, body: str, food: str, empty: str }
+
+pub let EMOJI = Theme { head: "🟣", body: "🟣", food: "🍑", empty: "  " }
+pub let BLOCKS = Theme {
+  head: term.color(term.BRIGHT_GREEN, "██"),
+  body: term.color(term.GREEN, "██"),
+  food: term.color(term.RED, "()"),
+  empty: "  ",
+}
+
+let HELP = "w/a/s/d + Enter to turn, q to quit"
+
+fn cell(g: Game, body: {(int, int)}, theme: Theme, c: (int, int)) -> str {
+  if c == game.head(g) { return theme.head }
+  if contains(body, c) { return theme.body }
+  if c == g.food { return theme.food }
+  return theme.empty
+}
+
+// The whole screen, drawn over the previous one from the top left corner.
+// Ends with a "> " prompt where the player types.
+pub fn frame(g: Game, theme: Theme) -> str {
+  let w = g.board.width
+  let body = set(g.snake)
+  let edge = term.color(term.GREY, "+" + string.repeat("--", w) + "+")
+  let side = term.color(term.GREY, "|")
+  var lines = ["  {term.bold("SNAKE")}   score: {g.score}   length: {len(g.snake)}", edge]
+  for y in 0..g.board.height {
+    let row = fold(0..w, "", (acc, x) => acc + cell(g, body, theme, (x, y)))
+    lines = push(lines, side + row + side)
+  }
+  lines = push(lines, edge)
+  lines = push(lines, "  " + HELP)
+  let eol = term.clear_line() + "\n"
+  return term.home() + string.join(lines, eol) + eol + term.clear_below() + "> "
+}
+
+// The line printed when the game ends.
+pub fn summary(g: Game, quit: bool) -> str {
+  let msg = if quit {
+    "Bye."
+  } else {
+    match g.status {
+      Won => term.color(term.BRIGHT_GREEN, "You filled the board!"),
+      Lost => term.color(term.RED, "Game over."),
+      Playing => "Stopped.",
+    }
+  }
+  return term.line_start() + msg + "  Final score: {g.score}" + term.clear_line() + "\n"
+}

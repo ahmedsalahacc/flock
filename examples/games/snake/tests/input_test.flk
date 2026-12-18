@@ -1,0 +1,15 @@
+import "direction".{Dir}
+import "input".{Command}
+
+fn test_parse_keys() {
+  assert_eq(input.parse("wasd"), [Turn(Up), Turn(Left), Turn(Down), Turn(Right)])
+}
+
+fn test_parse_ignores_case_and_other_keys() {
+  assert_eq(input.parse("W x 1 D"), [Turn(Up), Turn(Right)])
+  assert_eq(input.parse(""), [])
+}
+
+fn test_parse_quit() {
+  assert_eq(input.parse("dq"), [Turn(Right), Quit])
+}

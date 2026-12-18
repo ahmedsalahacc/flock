@@ -1,0 +1,28 @@
+// The four ways the snake can face.
+
+pub enum Dir { Up, Down, Left, Right }
+
+// How far one step in `d` moves on the board, as (dx, dy). y grows downwards.
+pub fn delta(d: Dir) -> (int, int) {
+  return match d {
+    Up => (0, -1),
+    Down => (0, 1),
+    Left => (-1, 0),
+    Right => (1, 0),
+  }
+}
+
+pub fn opposite(d: Dir) -> Dir {
+  return match d {
+    Up => Down,
+    Down => Up,
+    Left => Right,
+    Right => Left,
+  }
+}
+
+// The cell one step from `p` in direction `d`.
+pub fn move(p: (int, int), d: Dir) -> (int, int) {
+  let (dx, dy) = delta(d)
+  return (p.0 + dx, p.1 + dy)
+}

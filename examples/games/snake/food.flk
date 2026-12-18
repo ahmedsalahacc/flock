@@ -1,0 +1,13 @@
+// Where the next piece of food goes.
+import std.random
+import "board".{Board}
+
+// A random cell of `b` that the snake isn't on, and the next generator.
+// None when the snake fills the whole board.
+pub fn place(b: Board, snake: [(int, int)], rng: random.Rng) -> (Option[(int, int)], random.Rng) {
+  let body = set(snake)
+  let free = filter(board.cells(b), (c) => not contains(body, c))
+  if len(free) == 0 { return (None, rng) }
+  let (cell, next) = random.choice(rng, free)
+  return (Some(cell), next)
+}
