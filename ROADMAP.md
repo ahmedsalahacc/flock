@@ -18,9 +18,9 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 ## Core design rules (decided)
 
 1. **Placement lives at the call site only.** Function definitions carry no placement keyword. `pod[<kind>] call` returns a `Future[T]`; `await` gets the value. A plain call `f(x)` is standalone (same thread).
-2. **Values, not references.** All values behave as if copied (internally shared immutably via `Arc`). Nothing can be mutated by two places at once, so every function is safe to move to a thread, pod or GPU.
+2. **Values, not references.** All values behave as if copied (internally shared immutably via `Arc`). Nothing can be mutated by two places at once, so every function is safe to move to a thread, pod or GPU. The one planned exception is opt-in: a `Shared[T]` (Phase 9 step A) is shared on purpose, and code that touches one isn't pure.
 3. **`let` is immutable; `var` is local-only mutation.** A function may use `var` internally, but it can't leak mutation outside — every function is pure from the outside.
-4. **Pods talk only through arguments and return values (for now).** Mailboxes/channels are deferred (Ahmed has a design idea for them).
+4. **Pods talk through arguments and return values.** Message passing between running pods (mailboxes, Ahmed's design) is planned for Phase 9 step A.
 5. **Placement is checked at compile time.** E.g. `pod[gpu] f(x)` is a compile error if `f` (or anything it calls) uses I/O, strings, recursion or non-GPU types.
 6. **Variables cross into pods by value (snapshot at launch).** A pod sees the value a `var` had when the pod started; later changes on either side are invisible to the other. Results come back only via the return value. Assigning to a captured outer `var` inside a pod is a compile error. No global `var`s (global `let` constants only). Internally: copy-on-write `Arc`, so big arrays aren't copied unless someone mutates them.
 7. **Same result, any kind.** Switching `f(x)` to `pod[thread]`, `pod[isolated]` or `pod[gpu]` changes speed and isolation, never the answer.
@@ -279,7 +279,34 @@ flock run   examples/phase6/train.flk        # chained GPU steps: most of today'
 FLOCK_ENGINE=tree cargo test                 # golden tests on the reference interpreter too
 ```
 
-### Phase 9 — Graphical games  *(~3–4 weekends, after Phase 8)*
+### Phase 9 — Pods that talk, then graphical games  *(~4–6 weekends, after Phase 8)*
+
+**Step A: message passing and an explicit shared type** *(~1–2 weekends)*
+
+Values are copied everywhere (rule 2), and pods only talk through their arguments and result (rule 4). That's what makes pods safe, so both additions are opt-in: everything else stays a value, and code that uses them is not pure (rule 9), so `pod[gpu]` rejects it and rule 7's same-result promise doesn't cover it. They come after Phase 8 because a pod blocked on a message must let the pod pool run other pods. Games need them too: a background asset loader, an audio pod, a simulation pod feeding the renderer.
+
+1. **Message passing: mailboxes.** Ahmed's design (see Open decisions); this step builds it. What the design has to settle:
+   - What you hold: a mailbox value (`Mailbox[T]`), separate send and receive ends, or a pod's own inbox.
+   - Sending and receiving: does sending block when a mailbox is full, and does receiving block, return an `Option`, or both (`recv` / `try_recv`)? Can you wait on several at once, like `await_any`?
+   - Closing, and a `for msg in mailbox` loop that ends when the sender is done.
+   - Where it works: thread pods first. Isolated pods need the messages framed over the worker's pipe, like its output is. Not on the GPU.
+   - Effects: receiving is `nondet` (the order depends on timing). Games stay replayable because input reaches `update` as a value, not as a message.
+2. **An explicit shared value: `Shared[T]`.** For state that several thread pods really must share (a cache, a counter, a progress value):
+   - `let hits = shared(0)`, then `update(hits, (n) => n + 1)` runs the function under a lock, and `read(hits)` returns a copy.
+   - Copying a `Shared` copies the handle, not the value: that's the point. `==` compares identity, and `show` prints `<shared int>`.
+   - Thread pods only: sending one to `pod[isolated]` or using it in `pod[gpu]` code is a check error, since other processes and devices can't share memory. It can't be a map key.
+   - `read` is `nondet` and `update` is `io`, so a function that uses one is never pure.
+   - Calling `update` on the same `Shared` from inside its own update function is a runtime error, instead of a deadlock.
+
+**Done when / try it yourself**
+```
+flock run examples/phase9/pipeline.flk       # producer and consumer pods connected by a mailbox
+flock run examples/phase9/counter.flk        # thread pods counting into one Shared[int]
+flock check examples/phase9/bad_shared.flk   # error: a Shared can't be sent to pod[isolated]
+```
+
+**Step B: graphical games**
+
 A window, keyboard/mouse input, 2D drawing and sound, so Flock can be used to write small games. It's also the most visible demo of Flock's model: game logic stays pure, and heavy work moves to pods without changing results.
 
 **Model: the game is three pure functions; the runtime owns the window and the loop.**
@@ -346,7 +373,6 @@ flock bench examples/phase11/fib.flk                              # interpreter 
 ---
 
 ## Later (not planned yet)
-- **Mailboxes / channels between pods** — Ahmed's design.
 - GPU autotuning: try several workgroup sizes per device and cache the fastest (next to Phase 10's batch-size tuning).
 - Fusing a GPU array that's used twice by recomputing cheap expressions (softmax would become 2 kernels instead of 4).
 - Checker follow-up from the #18 review: when the value being looped over is itself a parameter with no written type, a field of its elements can't be read yet. `(m) => map(m, (p) => p.1 * 2)` and `(m) => { for p in m { show(p.1) } }` fail with "can't tell what type this is, so `.1` can't be checked", as they did before #18. (`map(m, (p) => p.1 * 2)` with a known `m` works.) Since #18, the element type is settled once the whole program is checked, but `.1` is checked as soon as it is reached. Fix: postpone `.N` (and `.field`) on a type that isn't known yet the same way, settling it after the element types. Until then, write the type: `(m: {str: int}) => ...`.
@@ -358,4 +384,5 @@ flock bench examples/phase11/fib.flk                              # interpreter 
 - Pods on other machines (distributed placement).
 
 ## Open decisions
+- **Mailbox design** (Phase 9 step A): Ahmed has a design idea; the questions the design has to settle are listed there.
 - Integer/float default widths (`int` = i64, `float` = f64 on CPU; GPU requires f32 — explicit conversion or auto-narrowing?).
