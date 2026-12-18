@@ -1047,7 +1047,7 @@ fn softmax(x: [f32]) -> [f32] {
 
 ### Results and rounding
 
-The same function gives the same answer inline and on the GPU, **within f32 rounding**. Simple arithmetic usually matches exactly. `exp`, `sqrt` and sums of many values can differ in the last digits, because GPUs implement these functions slightly differently and add values in a tree rather than one by one. Compare with a tolerance when that matters:
+The same function gives the same answer inline and on the GPU, **within f32 rounding**. Simple arithmetic usually matches exactly. An f32 `reduce` with `+` or `*` adds in the same tree as the GPU (pairs within blocks of 256, then the block results), inline too, so it matches as well, and stays accurate on large arrays. `exp` and `sqrt` can differ in the last digits, because GPUs implement them slightly differently. Compare with a tolerance when that matters:
 
 ```
 let diff = reduce(zip_with(inline, on_gpu, (a, b) => abs(a - b)), max)
