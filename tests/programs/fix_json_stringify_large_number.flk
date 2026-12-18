@@ -1,0 +1,5 @@
+// `json.stringify` called `int(x)` before checking the size, so a huge
+// number was a runtime error; the error also printed all 301 digits.
+import std.json
+show(json.stringify(json.Arr([json.Num(1e300), json.Num(1.5e-7), json.Num(3.0), json.Num(2.5)])))
+show(json.parse(json.stringify(json.Num(1e300))))

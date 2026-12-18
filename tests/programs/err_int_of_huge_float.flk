@@ -1,0 +1,2 @@
+// The error for a float too large for an int shows it with an exponent.
+show(int(1e300))

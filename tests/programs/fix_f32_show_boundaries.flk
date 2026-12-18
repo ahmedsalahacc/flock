@@ -1,0 +1,7 @@
+// QA on #26: an f32 of 0.00001 printed `1e-5` (it was compared as the f64
+// 9.99999974e-6, just under the 1e-5 limit), while the float 0.00001
+// printed `0.00001`. And whole f32s from 1e7 up to 1e16 printed without
+// `.0` (`10000000000`), so they looked like ints.
+show(f32(0.00001), f32(0.00002), f32(0.000001), 0.00001)
+show(f32(1e7), f32(1e10), f32(123456789), f32(1e16), f32(-2e9))
+show(f32(2.5), f32(1e6), "{f32(1e10)}", str(f32(1e10)))

@@ -1592,20 +1592,36 @@ impl Interpreter {
                 Ok(Value::array(v))
             }
             "str" => Ok(Value::str(&args[0].to_string())),
+            "#format" => {
+                let spec = match &args[1] {
+                    Value::Str(s) => s.to_string(),
+                    _ => String::new(),
+                };
+                let format = crate::value::NumFormat::parse(&spec).map_err(|m| rt(m, span))?;
+                crate::value::format_number(&args[0], format)
+                    .map(|s| Value::str(&s))
+                    .ok_or_else(|| rt("a number format only works on a number", span))
+            }
             "int" => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::F32(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
                         Ok(Value::Int(x.trunc() as i64))
                     } else {
-                        Err(rt(format!("cannot convert {x} to int"), span))
+                        Err(rt(
+                            format!("cannot convert {} to int", crate::value::fmt_f32(*x)),
+                            span,
+                        ))
                     }
                 }
                 Value::Float(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
                         Ok(Value::Int(x.trunc() as i64))
                     } else {
-                        Err(rt(format!("cannot convert {x} to int"), span))
+                        Err(rt(
+                            format!("cannot convert {} to int", crate::value::fmt_float(*x)),
+                            span,
+                        ))
                     }
                 }
                 Value::Bool(b) => Ok(Value::Int(*b as i64)),

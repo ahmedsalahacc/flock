@@ -1,0 +1,12 @@
+// `{x:...}` picks how a number is written: `.N` decimals, `e` exponent,
+// `.Ne` both, `full` every digit.
+let x = 3.14159
+show("{x:.2} {x:.0} {x:e} {x:.3e} {x:full}")
+show("{1e20:full} {1e20} {2.5e-7:.9} {1500.0:e}")
+show("{42:.2} {42:e} {1234:.1e} {7:full} {-3:.1}")
+show("{f32(0.1):.10} {f32(1e20):full}")
+// A `:` inside brackets belongs to the code, not the format.
+show("{ {"a": 1.5}["a"]:.1 } {((y: float) => y * 2.0)(1.25):.1}")
+show("{x : .1} {{not a format: .2}}")
+let inf = 1e300 * 1e300
+show("{inf:.2} {-inf:e}")

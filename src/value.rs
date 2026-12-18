@@ -775,19 +775,127 @@ impl Value {
     }
 }
 
+/// Outside this range (and not 0) a float is written with an exponent.
+const PLAIN_MAX: f64 = 1e16;
+const PLAIN_MIN: f64 = 1e-5;
+
+fn needs_exponent(a: f64) -> bool {
+    a != 0.0 && !(PLAIN_MIN..PLAIN_MAX).contains(&a)
+}
+
+/// How `show` writes an f32: the shortest text that reads back as the same
+/// f32, with an exponent when it's very large or very small (`1e20`).
 pub fn fmt_f32(x: f32) -> String {
-    if x.is_finite() && x.fract() == 0.0 && x.abs() < 1e7 {
-        format!("{x:.1}")
+    // The limits are compared as f32s: the f32 nearest 1e-5 is a little
+    // below the f64 1e-5, so as an f64 it would get an exponent.
+    let a = x.abs();
+    if !x.is_finite() {
+        format!("{x}")
+    } else if a != 0.0 && !(PLAIN_MIN as f32..PLAIN_MAX as f32).contains(&a) {
+        format!("{x:e}")
+    } else if x.fract() == 0.0 {
+        // The shortest text, then `.0`: 1e10 is 10000000000.0, not
+        // 10000000000 (an int?), and 123456789 is 123456790.0, not the
+        // f32's exact 123456792.0.
+        with_point(format!("{x}"))
     } else {
-        format!("{x}") // shortest text that reads back as the same f32
+        format!("{x}")
     }
 }
 
+/// How `show` writes a float: the shortest text that reads back as the same
+/// number, `3.0` rather than `3`, and with an exponent when it's very large
+/// or very small (`1e308`, `1.5e-7`) instead of hundreds of digits.
 pub fn fmt_float(x: f64) -> String {
-    if x.is_finite() && x.fract() == 0.0 && x.abs() < 1e16 {
+    if !x.is_finite() {
+        format!("{x}")
+    } else if needs_exponent(x.abs()) {
+        format!("{x:e}")
+    } else if x.fract() == 0.0 {
         format!("{x:.1}") // 3.0, not 3
     } else {
         format!("{x}")
+    }
+}
+
+/// A way to write a number: the `:...` in `"{x:.2}"`, or `std.string`'s
+/// `fixed`, `sci` and `full`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NumFormat {
+    /// As `show` writes it.
+    Default,
+    /// `.2`: this many decimals, never an exponent.
+    Fixed(usize),
+    /// `e`, or `.2e` for this many decimals: always an exponent.
+    Exp(Option<usize>),
+    /// `full`: every digit, never an exponent.
+    Full,
+}
+
+impl NumFormat {
+    /// The most decimals a format can ask for.
+    pub const MAX_DIGITS: usize = 300;
+
+    /// Reads the text after the `:` in `"{x:.2}"`.
+    pub fn parse(spec: &str) -> Result<NumFormat, String> {
+        let digits = |d: &str| -> Option<usize> {
+            if d.is_empty() || !d.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            d.parse().ok().filter(|&n| n <= Self::MAX_DIGITS)
+        };
+        let format = match spec {
+            "e" => Some(NumFormat::Exp(None)),
+            "full" => Some(NumFormat::Full),
+            _ => match spec.strip_prefix('.') {
+                Some(rest) => match rest.strip_suffix('e') {
+                    Some(d) => digits(d).map(|n| NumFormat::Exp(Some(n))),
+                    None => digits(rest).map(NumFormat::Fixed),
+                },
+                None => None,
+            },
+        };
+        format.ok_or_else(|| {
+            format!(
+                "unknown number format `:{spec}`: use `.2` (2 decimals), `e` (an exponent), `.2e` (both) or `full` (every digit), with at most {} decimals",
+                Self::MAX_DIGITS
+            )
+        })
+    }
+}
+
+/// Writes an int, float or f32 the way `format` says (None for any other
+/// value). Infinity and NaN are written as `show` writes them.
+pub fn format_number(v: &Value, format: NumFormat) -> Option<String> {
+    use NumFormat::*;
+    Some(match (v, format) {
+        (Value::Int(n), Default | Full) => n.to_string(),
+        (Value::Int(n), Fixed(0)) => n.to_string(),
+        (Value::Int(n), Fixed(d)) => format!("{n}.{}", "0".repeat(d)),
+        (Value::Int(n), Exp(None)) => format!("{n:e}"),
+        (Value::Int(n), Exp(Some(d))) => format!("{n:.d$e}"),
+        (Value::Float(x), Default) => fmt_float(*x),
+        (Value::F32(x), Default) => fmt_f32(*x),
+        (Value::Float(x), _) if !x.is_finite() => fmt_float(*x),
+        (Value::F32(x), _) if !x.is_finite() => fmt_f32(*x),
+        (Value::Float(x), Fixed(d)) => format!("{x:.d$}"),
+        (Value::F32(x), Fixed(d)) => format!("{x:.d$}"),
+        (Value::Float(x), Exp(None)) => format!("{x:e}"),
+        (Value::F32(x), Exp(None)) => format!("{x:e}"),
+        (Value::Float(x), Exp(Some(d))) => format!("{x:.d$e}"),
+        (Value::F32(x), Exp(Some(d))) => format!("{x:.d$e}"),
+        (Value::Float(x), Full) => with_point(format!("{x}")),
+        (Value::F32(x), Full) => with_point(format!("{x}")),
+        _ => return None,
+    })
+}
+
+/// `3` → `3.0`: a float always shows it's a float.
+fn with_point(s: String) -> String {
+    if s.contains('.') {
+        s
+    } else {
+        s + ".0"
     }
 }
 

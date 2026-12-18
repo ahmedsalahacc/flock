@@ -29,6 +29,9 @@ const NAMES: &[&str] = &[
     "string.parse_float",
     "string.char_code",
     "string.from_char_code",
+    "string.fixed",
+    "string.sci",
+    "string.full",
     // std.list
     "list.sort",
     "list.sort_by",
@@ -339,6 +342,31 @@ impl Interpreter {
                 Some(c) => Value::str(&c.to_string()),
                 None => return Err(rt(format!("{} isn't a character code", int(&a[0])), span)),
             },
+
+            "string.fixed" | "string.sci" | "string.full" => {
+                use crate::value::NumFormat;
+                let format = match name {
+                    "string.sci" => NumFormat::Exp(None),
+                    "string.full" => NumFormat::Full,
+                    _ => {
+                        let d = int(&a[1]);
+                        if !(0..=NumFormat::MAX_DIGITS as i64).contains(&d) {
+                            return Err(rt(
+                                format!(
+                                    "`fixed` takes 0 to {} decimals, got {d}",
+                                    NumFormat::MAX_DIGITS
+                                ),
+                                span,
+                            ));
+                        }
+                        NumFormat::Fixed(d as usize)
+                    }
+                };
+                match crate::value::format_number(&a[0], format) {
+                    Some(s) => Value::str(&s),
+                    None => return Err(rt(format!("`{name}` needs a number"), span)),
+                }
+            }
 
             // ---------- std.list ----------
             "list.sort" => {

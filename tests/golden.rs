@@ -181,12 +181,13 @@ fn flock_with_input(args: &[&str], stdin: &str) -> (bool, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run flock");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    // A command that stops before reading its input (`flock repl --trace`
+    // is an error at once) closes the pipe first: that isn't a failure.
+    // Panicking on it made `fix_trace_only_for_run` fail now and then in CI.
+    match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("writing stdin: {e}"),
+        _ => {}
+    }
     let out = child.wait_with_output().unwrap();
     (
         out.status.success(),
