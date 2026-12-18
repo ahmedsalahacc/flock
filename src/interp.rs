@@ -622,8 +622,8 @@ impl Interpreter {
                 Ok(Value::Unit)
             }
             StmtKind::Assign { target, value } => {
-                if let Some((slot, item)) = push_in_place(target, value) {
-                    return self.push_into(slot, item);
+                if let Some((xs, item)) = push_in_place(target, value) {
+                    return self.push_into(target, xs, item);
                 }
                 let v = self.eval(value)?;
                 self.assign(target, v)?;
@@ -800,59 +800,84 @@ impl Interpreter {
         }
     }
 
-    /// `xs = push(xs, item)`: append to the array in local `slot` without
-    /// copying it when this is its only reference. (The array is moved out
-    /// of the variable first, so `Arc::make_mut` doesn't see the variable's
-    /// own reference.) Otherwise it's copied, as `push` always does.
-    fn push_into(&mut self, slot: usize, item: &Expr) -> R<Value> {
+    /// `xs = push(xs, item)`, where `xs` is a local variable or a field,
+    /// index or map value of one (`p.items`, `grid[i]`, `m["k"]`): append
+    /// to that array without copying it when this is its only reference.
+    /// (The array is moved out of its place first, so `Arc::make_mut`
+    /// doesn't see the place's own reference.) Otherwise it's copied, as
+    /// `push` always does.
+    fn push_into(&mut self, target: &Expr, xs: &Expr, item: &Expr) -> R<Value> {
         // Like a normal call, `xs` is read before the item, so keep that
         // value. The item may read the array (`push(xs, len(xs))`) or even
         // assign to it (`push(xs, { xs = ...; 3 })`).
-        let before = self.frame()[slot].clone();
+        let before = self.eval(xs)?;
         let v = self.eval(item)?;
-        let unchanged = match (&before, &self.frame()[slot]) {
-            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        let current = if unchanged {
-            // The variable still holds the same array: drop our extra
-            // reference so the push can happen in place.
-            drop(before);
-            std::mem::replace(&mut self.frame()[slot], Value::Unit)
-        } else {
-            // The item reassigned the variable (or it isn't an array):
-            // push onto the value `xs` had, as a normal call would.
-            before
-        };
-        let updated = match current {
-            Value::Array(mut items) => {
-                Arc::make_mut(&mut items).push(v);
-                Value::Array(items)
+        // A plain variable: its slot directly (assignment's hot path).
+        if let ExprKind::Var {
+            res: Res::Local(s), ..
+        } = &target.kind
+        {
+            let place = &mut self.frame()[*s as usize];
+            if matches!((&before, &*place), (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b))
+            {
+                drop(before);
+                if let Value::Array(items) = place {
+                    Arc::make_mut(items).push(v);
+                }
+                return Ok(Value::Unit);
             }
-            other => {
-                let mut items = match items(&other, item.span) {
-                    Ok(items) => items.into_owned(),
-                    Err(e) => {
-                        if unchanged {
-                            self.frame()[slot] = other;
-                        }
-                        return Err(e);
-                    }
+            let mut items = items(&before, item.span)?.into_owned();
+            items.push(v);
+            self.frame()[*s as usize] = Value::array(items);
+            return Ok(Value::Unit);
+        }
+        let (slot, steps) = self.place_path(target)?;
+        // If the place can't be reached any more (the item replaced the map
+        // or shortened the array), it has changed: the general path below
+        // assigns like a normal `=`, adding a map key if needed.
+        if let Ok(place) = self.place_mut(slot, &steps, false, target.span) {
+            let unchanged = match (&before, &*place) {
+                (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if unchanged {
+                // The place still holds the array that was read: drop our
+                // extra reference so the push can happen in place.
+                drop(before);
+                let Value::Array(mut items) = std::mem::replace(place, Value::Unit) else {
+                    unreachable!("checked above")
                 };
-                items.push(v);
-                Value::array(items)
+                Arc::make_mut(&mut items).push(v);
+                *place = Value::Array(items);
+                return Ok(Value::Unit);
             }
-        };
-        self.frame()[slot] = updated;
+        }
+        // The item changed the place (or it isn't an array): push onto the
+        // value `xs` had, as a normal call would, and assign the result.
+        let mut items = items(&before, item.span)?.into_owned();
+        items.push(v);
+        let place = self.place_mut(slot, &steps, true, target.span)?;
+        *place = Value::array(items);
         Ok(Value::Unit)
     }
 
     fn assign(&mut self, target: &Expr, value: Value) -> R<()> {
-        // Flatten `xs[i].field[j]` into the base variable plus a path.
-        enum Step {
-            Index(Value, Span),
-            Field(usize),
+        // A plain variable, the common case: no path to walk.
+        if let ExprKind::Var {
+            res: Res::Local(s), ..
+        } = &target.kind
+        {
+            self.frame()[*s as usize] = value;
+            return Ok(());
         }
+        let (slot, steps) = self.place_path(target)?;
+        *self.place_mut(slot, &steps, true, target.span)? = value;
+        Ok(())
+    }
+
+    /// Flattens an assignment target like `xs[i].field[j]` into its base
+    /// variable's slot plus the path to it, evaluating the indexes.
+    fn place_path(&mut self, target: &Expr) -> R<(usize, Vec<Step>)> {
         let mut steps = Vec::new();
         let mut cur = target;
         let slot = loop {
@@ -873,7 +898,19 @@ impl Interpreter {
             }
         };
         steps.reverse();
+        Ok((slot, steps))
+    }
 
+    /// The value at `steps` from local `slot`, ready to change: each array,
+    /// struct or tuple on the way is made this place's own first
+    /// (copy-on-write). With `add_key`, `m[k]` as the last step adds `k`.
+    fn place_mut(
+        &mut self,
+        slot: usize,
+        steps: &[Step],
+        add_key: bool,
+        span: Span,
+    ) -> R<&mut Value> {
         let mut place = &mut self.frames.last_mut().expect("frame")[slot];
         let last = steps.len().saturating_sub(1);
         for (n, step) in steps.iter().enumerate() {
@@ -881,7 +918,7 @@ impl Interpreter {
                 (Step::Index(k, span), Value::Map(m)) => {
                     let key = Key(k.clone());
                     if !m.contains_key(&key) {
-                        if n != last {
+                        if n != last || !add_key {
                             return Err(rt(missing_key(k), *span));
                         }
                         // `m[k] = v` adds a new key.
@@ -901,11 +938,10 @@ impl Interpreter {
                         *span,
                     ))
                 }
-                (Step::Field(_), _) => return Err(rt("cannot assign a field here", target.span)),
+                (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
             };
         }
-        *place = value;
-        Ok(())
+        Ok(place)
     }
 
     // ---------- expressions ----------
@@ -1903,15 +1939,15 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
     }
 }
 
-/// `xs = push(xs, item)` on a local variable: (its slot, the item).
-fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(usize, &'a Expr)> {
-    let ExprKind::Var {
-        res: Res::Local(slot),
-        ..
-    } = &target.kind
-    else {
-        return None;
-    };
+/// One step of an assignment target's path (see `Interpreter::place_path`).
+enum Step {
+    Index(Value, Span),
+    Field(usize),
+}
+
+/// `xs = push(xs, item)`, where both sides name the same place: a local
+/// variable, or a field, index or map value of one. Returns (`xs`, the item).
+fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
     let ExprKind::Call { callee, args } = &value.kind else {
         return None;
     };
@@ -1923,10 +1959,74 @@ fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(usize, &'a Expr)
         return None;
     };
     match &args[..] {
-        [xs, item] if matches!(&xs.kind, ExprKind::Var { res: Res::Local(s), .. } if s == slot) => {
-            Some((*slot as usize, item))
-        }
+        [xs, item] if same_place(target, xs) => Some((xs, item)),
         _ => None,
+    }
+}
+
+/// Do `a` and `b` name the same place, rooted in a local variable? An index
+/// must be a variable or a literal on both sides, so reading it twice gives
+/// the same answer (unless the pushed item changes it, which `push_into`
+/// checks).
+fn same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (
+            ExprKind::Var {
+                res: Res::Local(x), ..
+            },
+            ExprKind::Var {
+                res: Res::Local(y), ..
+            },
+        ) => x == y,
+        (
+            ExprKind::Field {
+                target: ta,
+                index: ia,
+                ..
+            },
+            ExprKind::Field {
+                target: tb,
+                index: ib,
+                ..
+            },
+        ) => ia == ib && same_place(ta, tb),
+        (
+            ExprKind::Index {
+                target: ta,
+                index: ia,
+            },
+            ExprKind::Index {
+                target: tb,
+                index: ib,
+            },
+        ) => {
+            let simple = match (&ia.kind, &ib.kind) {
+                (
+                    ExprKind::Var {
+                        res: Res::Local(x), ..
+                    },
+                    ExprKind::Var {
+                        res: Res::Local(y), ..
+                    },
+                ) => x == y,
+                // A top-level `let`: it never changes.
+                (
+                    ExprKind::Var {
+                        res: Res::Global(x),
+                        ..
+                    },
+                    ExprKind::Var {
+                        res: Res::Global(y),
+                        ..
+                    },
+                ) => x == y,
+                (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+                (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
+                _ => false,
+            };
+            simple && same_place(ta, tb)
+        }
+        _ => false,
     }
 }
 

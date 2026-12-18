@@ -214,6 +214,16 @@ fn pair(a: Value, b: Value) -> Value {
     Value::Tuple(Arc::new(vec![a, b]))
 }
 
+/// Can `v` be a map key (int, str, bool, or a tuple of those)? An array's
+/// elements all have one type, so checking the first is enough.
+fn can_be_key(v: &Value) -> bool {
+    match v {
+        Value::Int(_) | Value::Str(_) | Value::Bool(_) => true,
+        Value::Tuple(t) => t.iter().all(can_be_key),
+        _ => false,
+    }
+}
+
 /// Orders two values of a `T: ord` type (ints, floats, f32s or strings).
 /// Ints compare as ints: as floats, ones above 2^53 that differ can look equal.
 fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
@@ -417,9 +427,10 @@ impl Interpreter {
                     .collect(),
             ),
             "list.any" | "list.all" | "list.find" | "list.index_of" => {
-                let xs = items(&a[0], span)?.into_owned();
+                // Borrowed, not copied: an answer at element i costs i steps.
+                let xs = items(&a[0], span)?;
                 let want = name != "list.all";
-                for (i, x) in xs.into_iter().enumerate() {
+                for (i, x) in xs.iter().enumerate() {
                     let hit = match self.call_value(a[1].clone(), vec![x.clone()], span)? {
                         Value::Bool(b) => b,
                         _ => false,
@@ -428,7 +439,7 @@ impl Interpreter {
                         return Ok(match name {
                             "list.any" => Value::Bool(true),
                             "list.all" => Value::Bool(false),
-                            "list.find" => self.some(x),
+                            "list.find" => self.some(x.clone()),
                             _ => self.some(Value::Int(i as i64)),
                         });
                     }
@@ -477,10 +488,26 @@ impl Interpreter {
                 }
             }
             "list.unique" => {
+                let xs = items(&a[0], span)?;
                 let mut out: Vec<Value> = Vec::new();
-                for x in items(&a[0], span)?.iter() {
-                    if !out.iter().any(|y| y.equals(x)) {
-                        out.push(x.clone());
+                // Elements that can be map keys (ints, strings, bools,
+                // tuples of those) go through a set: O(n log n). Others
+                // (floats, structs, ...) compare with each one kept so far.
+                if xs.first().is_some_and(can_be_key) {
+                    // Only ints, strings, bools and tuples of those get here
+                    // (`can_be_key`), none of which can change inside.
+                    #[allow(clippy::mutable_key_type)]
+                    let mut seen = std::collections::BTreeSet::new();
+                    for x in xs.iter() {
+                        if seen.insert(Key(x.clone())) {
+                            out.push(x.clone());
+                        }
+                    }
+                } else {
+                    for x in xs.iter() {
+                        if !out.iter().any(|y| y.equals(x)) {
+                            out.push(x.clone());
+                        }
                     }
                 }
                 Value::array(out)

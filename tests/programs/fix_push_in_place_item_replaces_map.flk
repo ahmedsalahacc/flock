@@ -1,0 +1,16 @@
+// QA on #29: when the pushed item replaced the map, the in-place path
+// looked the key up in the new map and stopped ("the key isn't in this
+// map"). Like a normal assignment, it adds the key to the new map.
+var m: {str: [int]} = {"k": [1]}
+m["k"] = push(m["k"], {
+  m = {"other": [5]}
+  2
+})
+show(m)
+
+var n: {str: {str: [int]}} = {"a": {"b": [1]}}
+n["a"]["b"] = push(n["a"]["b"], {
+  n = {"a": {"c": [7]}}
+  2
+})
+show(n)
