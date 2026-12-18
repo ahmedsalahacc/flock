@@ -812,22 +812,45 @@ impl Interpreter {
         // assign to it (`push(xs, { xs = ...; 3 })`).
         let before = self.eval(xs)?;
         let v = self.eval(item)?;
-        let (slot, steps) = self.place_path(target)?;
-        let place = self.place_mut(slot, &steps, false, target.span)?;
-        let unchanged = match (&before, &*place) {
-            (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        if unchanged {
-            // The place still holds the array that was read: drop our extra
-            // reference so the push can happen in place.
-            drop(before);
-            let Value::Array(mut items) = std::mem::replace(place, Value::Unit) else {
-                unreachable!("checked above")
-            };
-            Arc::make_mut(&mut items).push(v);
-            *place = Value::Array(items);
+        // A plain variable: its slot directly (assignment's hot path).
+        if let ExprKind::Var {
+            res: Res::Local(s), ..
+        } = &target.kind
+        {
+            let place = &mut self.frame()[*s as usize];
+            if matches!((&before, &*place), (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b))
+            {
+                drop(before);
+                if let Value::Array(items) = place {
+                    Arc::make_mut(items).push(v);
+                }
+                return Ok(Value::Unit);
+            }
+            let mut items = items(&before, item.span)?.into_owned();
+            items.push(v);
+            self.frame()[*s as usize] = Value::array(items);
             return Ok(Value::Unit);
+        }
+        let (slot, steps) = self.place_path(target)?;
+        // If the place can't be reached any more (the item replaced the map
+        // or shortened the array), it has changed: the general path below
+        // assigns like a normal `=`, adding a map key if needed.
+        if let Ok(place) = self.place_mut(slot, &steps, false, target.span) {
+            let unchanged = match (&before, &*place) {
+                (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if unchanged {
+                // The place still holds the array that was read: drop our
+                // extra reference so the push can happen in place.
+                drop(before);
+                let Value::Array(mut items) = std::mem::replace(place, Value::Unit) else {
+                    unreachable!("checked above")
+                };
+                Arc::make_mut(&mut items).push(v);
+                *place = Value::Array(items);
+                return Ok(Value::Unit);
+            }
         }
         // The item changed the place (or it isn't an array): push onto the
         // value `xs` had, as a normal call would, and assign the result.
@@ -839,6 +862,14 @@ impl Interpreter {
     }
 
     fn assign(&mut self, target: &Expr, value: Value) -> R<()> {
+        // A plain variable, the common case: no path to walk.
+        if let ExprKind::Var {
+            res: Res::Local(s), ..
+        } = &target.kind
+        {
+            self.frame()[*s as usize] = value;
+            return Ok(());
+        }
         let (slot, steps) = self.place_path(target)?;
         *self.place_mut(slot, &steps, true, target.span)? = value;
         Ok(())
