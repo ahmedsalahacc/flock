@@ -19,10 +19,10 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 
 1. **Placement lives at the call site only.** Function definitions carry no placement keyword. `pod[<kind>] call` returns a `Future[T]`; `await` gets the value. A plain call `f(x)` is standalone (same thread).
 2. **Values, not references.** All values behave as if copied (internally shared immutably via `Arc`). Nothing can be mutated by two places at once, so every function is safe to move to a thread, pod or GPU. The one planned exception is opt-in: a `Shared[T]` (Phase 9 step A) is shared on purpose, and code that touches one isn't pure.
-3. **`let` is immutable; `var` is local-only mutation.** A function may use `var` internally, but it can't leak mutation outside — every function is pure from the outside.
+3. **`let` is immutable; `var` is local-only mutation.** A function may use `var` internally, but it can't leak mutation outside — every function is pure from the outside. The planned exception is the same as in rule 2: a function that updates a `Shared[T]` (Phase 9 step A) changes state outside itself, and the checker marks it `io`.
 4. **Pods talk through arguments and return values.** Message passing between running pods (mailboxes, Ahmed's design) is planned for Phase 9 step A.
 5. **Placement is checked at compile time.** E.g. `pod[gpu] f(x)` is a compile error if `f` (or anything it calls) uses I/O, strings, recursion or non-GPU types.
-6. **Variables cross into pods by value (snapshot at launch).** A pod sees the value a `var` had when the pod started; later changes on either side are invisible to the other. Results come back only via the return value. Assigning to a captured outer `var` inside a pod is a compile error. No global `var`s (global `let` constants only). Internally: copy-on-write `Arc`, so big arrays aren't copied unless someone mutates them.
+6. **Variables cross into pods by value (snapshot at launch).** A pod sees the value a `var` had when the pod started; later changes on either side are invisible to the other. Results come back only via the return value (until Phase 9 step A, where mailboxes and `Shared[T]` add two opt-in ways to talk while a pod runs). Assigning to a captured outer `var` inside a pod is a compile error. No global `var`s (global `let` constants only). Internally: copy-on-write `Arc`, so big arrays aren't copied unless someone mutates them.
 7. **Same result, any kind.** Switching `f(x)` to `pod[thread]`, `pod[isolated]` or `pod[gpu]` changes speed and isolation, never the answer.
 8. **GPU target = WGSL via the `wgpu` crate** so it runs on NVIDIA, AMD, Intel and Apple GPUs (Vulkan / DX12 / Metal). The GPU IR never mentions vendor features.
 9. **Effects are tracked (from Phase 7).** Every built-in is `pure`, `io` or `nondet`, and a function's effect is what it calls. `pod[gpu]` accepts only pure code; rule 7 is guaranteed for pure functions. Side effects (files, console, window, sound) are explicit and visible to the checker.
@@ -208,7 +208,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - **A speed gate in CI**: `flock bench`-style cases with time limits for the cases above (push, map, string indexing, pod round trips), so later work can't quietly bring them back.
 
 **Principles**
-- **Values stay values.** Collections are persistent (copy-on-write); nothing in the library hands out shared mutable state, so every library function is safe in any pod.
+- **Values stay values.** Collections are persistent (copy-on-write); nothing in the library hands out shared mutable state, so every library function is safe in any pod. (The one planned exception, `std.shared` in Phase 9 step A, is opt-in and marked `io`/`nondet`.)
 - **Effects are tracked (design rule 9).** Every built-in is tagged `pure`, `io` (files, console, clock, sound, window) or `nondet` (time, OS randomness). A function's effect is the union of what it calls. The checker rejects `io`/`nondet` inside `pod[gpu]`; `pod[thread]` and `pod[isolated]` may use them. Rule 7 ("same result, any kind") is guaranteed for pure functions.
 - **Errors are values.** Anything that can fail for reasons outside the program (parsing, files, lookups) returns `Result`/`Option` instead of stopping the program.
 - **One registry.** Built-ins are defined once (name, type signature, effect, GPU-allowed) instead of in parallel lists in `check.rs` and `interp.rs`, so adding a function is a table entry, an implementation and a golden test. The checker resolves each call to its registry entry, so calls no longer compare names as strings at run time.
@@ -283,7 +283,7 @@ FLOCK_ENGINE=tree cargo test                 # golden tests on the reference int
 
 **Step A: message passing and an explicit shared type** *(~1–2 weekends)*
 
-Values are copied everywhere (rule 2), and pods only talk through their arguments and result (rule 4). That's what makes pods safe, so both additions are opt-in: everything else stays a value, and code that uses them is not pure (rule 9), so `pod[gpu]` rejects it and rule 7's same-result promise doesn't cover it. They come after Phase 8 because a pod blocked on a message must let the pod pool run other pods. Games need them too: a background asset loader, an audio pod, a simulation pod feeding the renderer.
+Values are copied everywhere (rule 2), and pods only talk through their arguments and result (rule 4). That's what makes pods safe, so both additions are opt-in: everything else stays a value, and code that uses them is not pure (rule 9), so `pod[gpu]` rejects it and rule 7's same-result promise doesn't cover it. They come after Phase 8 because a pod that blocks holds a pool thread: one waiting on a message, waiting for a `Shared` lock, or running a long update function. The pool has to run other pods meanwhile (or start a spare thread), or a few blocked pods stall the rest. Games need them too: a background asset loader, an audio pod, a simulation pod feeding the renderer.
 
 1. **Message passing: mailboxes.** Ahmed's design (see Open decisions); this step builds it. What the design has to settle:
    - What you hold: a mailbox value (`Mailbox[T]`), separate send and receive ends, or a pod's own inbox.
@@ -292,16 +292,20 @@ Values are copied everywhere (rule 2), and pods only talk through their argument
    - Where it works: thread pods first. Isolated pods need the messages framed over the worker's pipe, like its output is. Not on the GPU.
    - Effects: receiving is `nondet` (the order depends on timing). Games stay replayable because input reaches `update` as a value, not as a message.
 2. **An explicit shared value: `Shared[T]`.** For state that several thread pods really must share (a cache, a counter, a progress value):
-   - `let hits = shared(0)`, then `update(hits, (n) => n + 1)` runs the function under a lock, and `read(hits)` returns a copy.
+   - The functions live in a module, so they don't clash with names a program already uses (every game defines its own `fn update`): `import std.shared`, then `let hits = shared.new(0)`; `shared.update(hits, (n) => n + 1)` runs the function under a lock, and `shared.read(hits)` returns a copy.
    - Copying a `Shared` copies the handle, not the value: that's the point. `==` compares identity, and `show` prints `<shared int>`.
-   - Thread pods only: sending one to `pod[isolated]` or using it in `pod[gpu]` code is a check error, since other processes and devices can't share memory. It can't be a map key.
-   - `read` is `nondet` and `update` is `io`, so a function that uses one is never pure.
-   - Calling `update` on the same `Shared` from inside its own update function is a runtime error, instead of a deadlock.
+   - Thread pods only: sending one to `pod[isolated]` or using it in `pod[gpu]` code is a check error, since other processes and devices can't share memory. The check looks through the whole type, not just a direct argument: a `Shared` inside a struct, an enum, a lambda's captures, a generic `T` or a mailbox message counts too.
+   - It can't be a map key or a set element (its identity isn't a stable order).
+   - `shared.read` is `nondet` and `shared.update` is `io`, so a function that uses one is never pure.
+   - Deadlocks, to settle in the design. Calling `shared.update` or `shared.read` on the same `Shared` from inside its own update function is a runtime error instead of a deadlock. Still open:
+     - Two pods that update `a` then `b`, and `b` then `a`.
+     - An `await` inside an update function, on a pod that touches the same `Shared`.
+     - Options: no `shared.update`, `shared.read` or `await` of any `Shared` inside an update function (simple, checkable at runtime, maybe at compile time), or a fixed lock order (e.g. by creation) for updating several at once.
 
 **Done when / try it yourself**
 ```
 flock run examples/phase9/pipeline.flk       # producer and consumer pods connected by a mailbox
-flock run examples/phase9/counter.flk        # thread pods counting into one Shared[int]
+flock run examples/phase9/counter.flk        # thread pods counting into one Shared[int] (with std.shared)
 flock check examples/phase9/bad_shared.flk   # error: a Shared can't be sent to pod[isolated]
 ```
 
