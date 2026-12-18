@@ -1219,6 +1219,8 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
   | `full` | every digit, never an exponent | `"{1e20:full}"` → `100000000000000000000.0` |
 
   Up to 300 decimals. A format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+
+  **Rounding:** a number exactly halfway rounds to the even digit, as in Python: `"{2.5:.0}"` is `2`, `"{3.5:.0}"` is `4`, `"{0.125:.2}"` is `0.12`. Most decimals aren't stored exactly, so they round by the value actually stored: `0.15` is a little less than 0.15, so `"{0.15:.1}"` is `0.1`.
 - A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.
 - Inside `{...}` the code is ordinary code, so a string in it has plain quotes: `"{"x"}"`, not `"{\"x\"}"`. A string with `{...}` can't be a `match` pattern; compare in a guard instead.
 

@@ -786,12 +786,18 @@ fn needs_exponent(a: f64) -> bool {
 /// How `show` writes an f32: the shortest text that reads back as the same
 /// f32, with an exponent when it's very large or very small (`1e20`).
 pub fn fmt_f32(x: f32) -> String {
+    // The limits are compared as f32s: the f32 nearest 1e-5 is a little
+    // below the f64 1e-5, so as an f64 it would get an exponent.
+    let a = x.abs();
     if !x.is_finite() {
         format!("{x}")
-    } else if needs_exponent(x.abs() as f64) {
+    } else if a != 0.0 && !(PLAIN_MIN as f32..PLAIN_MAX as f32).contains(&a) {
         format!("{x:e}")
-    } else if x.fract() == 0.0 && x.abs() < 1e7 {
-        format!("{x:.1}")
+    } else if x.fract() == 0.0 {
+        // The shortest text, then `.0`: 1e10 is 10000000000.0, not
+        // 10000000000 (an int?), and 123456789 is 123456790.0, not the
+        // f32's exact 123456792.0.
+        with_point(format!("{x}"))
     } else {
         format!("{x}")
     }
