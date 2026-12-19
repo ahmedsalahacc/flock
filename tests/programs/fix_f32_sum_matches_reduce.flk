@@ -1,0 +1,15 @@
+// list.sum / list.product on [f32] add in the same tree as
+// reduce(xs, (a, b) => a + b) and pod[gpu], so all forms agree (issue #34).
+import std.list
+
+let tenths: [f32] = map(0..100_000, (i) => f32(0.1))
+show(list.sum(tenths), reduce(tenths, (a, b) => a + b))
+
+let near1: [f32] = map(0..70_000, (i) => 1.0 + f32(i % 3) / 100000.0)
+show(list.product(near1) == reduce(near1, (a, b) => a * b))
+
+let small: [f32] = [100000000.0, 4.0, 0.0, 4.0]
+show(list.sum(small) == reduce(small, (a, b) => a + b))
+
+// Passed as a value, list.sum is the same function.
+show(map([tenths], list.sum))

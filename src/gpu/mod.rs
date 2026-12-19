@@ -870,39 +870,112 @@ fn reduction_op(f: &Expr) -> Option<RedOp> {
             res: Res::Builtin("min"),
             ..
         } => Some(RedOp::Min),
-        ExprKind::Lambda(def) if def.params.len() == 2 && def.body.stmts.len() == 1 => {
-            let (a, b) = (&def.params[0].name, &def.params[1].name);
-            let StmtKind::Expr(body) = &def.body.stmts[0].kind else {
-                return None;
-            };
-            let is_ab = |x: &Expr, y: &Expr| {
-                let n = |e: &Expr| match &e.kind {
-                    ExprKind::Var { name, .. } => Some(name.clone()),
-                    _ => None,
-                };
-                let (x, y) = (n(x), n(y));
-                (x.as_ref() == Some(a) && y.as_ref() == Some(b))
-                    || (x.as_ref() == Some(b) && y.as_ref() == Some(a))
-            };
-            match &body.kind {
-                ExprKind::Binary(BinOp::Add, x, y) if is_ab(x, y) => Some(RedOp::Sum),
-                ExprKind::Binary(BinOp::Mul, x, y) if is_ab(x, y) => Some(RedOp::Product),
-                ExprKind::Call { callee, args } if args.len() == 2 && is_ab(&args[0], &args[1]) => {
-                    match &callee.kind {
-                        ExprKind::Var {
-                            res: Res::Builtin("max"),
-                            ..
-                        } => Some(RedOp::Max),
-                        ExprKind::Var {
-                            res: Res::Builtin("min"),
-                            ..
-                        } => Some(RedOp::Min),
-                        _ => None,
-                    }
-                }
+        ExprKind::Lambda(def) => lambda_reduction_op(def),
+        _ => None,
+    }
+}
+
+/// A lambda `(a, b) => a + b`, `(a, b) => a * b`, `(a, b) => max(a, b)` or
+/// `(a, b) => min(a, b)` (either argument order) as a reduction.
+pub fn lambda_reduction_op(def: &FnDef) -> Option<RedOp> {
+    if def.name.is_some() || def.params.len() != 2 || def.body.stmts.len() != 1 {
+        return None;
+    }
+    let (a, b) = (&def.params[0].name, &def.params[1].name);
+    let StmtKind::Expr(body) = &def.body.stmts[0].kind else {
+        return None;
+    };
+    let is_ab = |x: &Expr, y: &Expr| {
+        let n = |e: &Expr| match &e.kind {
+            ExprKind::Var { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let (x, y) = (n(x), n(y));
+        (x.as_ref() == Some(a) && y.as_ref() == Some(b))
+            || (x.as_ref() == Some(b) && y.as_ref() == Some(a))
+    };
+    match &body.kind {
+        ExprKind::Binary(BinOp::Add, x, y) if is_ab(x, y) => Some(RedOp::Sum),
+        ExprKind::Binary(BinOp::Mul, x, y) if is_ab(x, y) => Some(RedOp::Product),
+        ExprKind::Call { callee, args } if args.len() == 2 && is_ab(&args[0], &args[1]) => {
+            match &callee.kind {
+                ExprKind::Var {
+                    res: Res::Builtin("max"),
+                    ..
+                } => Some(RedOp::Max),
+                ExprKind::Var {
+                    res: Res::Builtin("min"),
+                    ..
+                } => Some(RedOp::Min),
                 _ => None,
             }
         }
         _ => None,
+    }
+}
+
+/// An f32 sum or product added up exactly the way the GPU kernel does it
+/// (see `wgsl::reduce_kernel`), so inline and `pod[gpu]` give the same
+/// result: each block of 256 elements (padded with the identity) is
+/// combined in a tree, halving the stride from 128 down to 1; the
+/// per-block results are reduced the same way, pass after pass, until one
+/// is left. Adding in a tree also keeps the rounding error small: it grows
+/// with log(n) rather than n, as it does when adding one by one.
+pub fn tree_reduce_f32(xs: &[f32], op: RedOp) -> f32 {
+    const WG: usize = wgsl::WORKGROUP as usize;
+    let (identity, combine): (f32, fn(f32, f32) -> f32) = match op {
+        RedOp::Sum => (0.0, |a, b| a + b),
+        RedOp::Product => (1.0, |a, b| a * b),
+        RedOp::Max => (f32::NEG_INFINITY, f32::max),
+        RedOp::Min => (f32::INFINITY, f32::min),
+    };
+    let block = |chunk: &[f32]| {
+        let mut t = [identity; WG];
+        t[..chunk.len()].copy_from_slice(chunk);
+        let mut s = WG / 2;
+        while s > 0 {
+            let (lo, hi) = t.split_at_mut(s);
+            for (x, y) in lo.iter_mut().zip(&hi[..s]) {
+                *x = combine(*x, *y);
+            }
+            s >>= 1;
+        }
+        t[0]
+    };
+    let mut partial: Vec<f32> = xs.chunks(WG).map(block).collect();
+    while partial.len() > 1 {
+        partial = partial.chunks(WG).map(block).collect();
+    }
+    partial.first().copied().unwrap_or(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_reduce_f32_is_accurate_on_large_sums() {
+        // Adding 4M values one by one in f32 drifts by ~1e-3 (issue #34);
+        // the tree keeps it within f32 rounding of the exact f64 sum.
+        let xs: Vec<f32> = (0..4_000_000u64)
+            .map(|i| ((i * 7919) % 1000) as f32 / 10.0)
+            .collect();
+        let exact: f64 = xs.iter().map(|&x| x as f64).sum();
+        let tree = tree_reduce_f32(&xs, RedOp::Sum) as f64;
+        assert!(((tree - exact) / exact).abs() < 1e-6, "{tree} vs {exact}");
+    }
+
+    #[test]
+    fn tree_reduce_f32_uses_the_gpu_grouping() {
+        // In f32, 1e8 + 4 rounds back to 1e8. Like the GPU kernel, the
+        // tree pairs element 0 with 2 and 1 with 3 first, so the two 4s
+        // meet before they reach 1e8; one by one, both are lost.
+        assert_eq!(
+            tree_reduce_f32(&[1e8, 4.0, 0.0, 4.0], RedOp::Sum),
+            1e8 + 8.0
+        );
+        assert_eq!(tree_reduce_f32(&[], RedOp::Sum), 0.0);
+        assert_eq!(tree_reduce_f32(&[2.0, 3.0, 4.0], RedOp::Product), 24.0);
+        assert_eq!(tree_reduce_f32(&[3.5], RedOp::Sum), 3.5);
     }
 }

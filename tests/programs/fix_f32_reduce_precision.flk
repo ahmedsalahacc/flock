@@ -1,0 +1,25 @@
+// Inline f32 `+` / `*` reductions add in a tree, like pod[gpu] (issue #34).
+// One by one, the rounding error grew with the array's length.
+fn sum32(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+
+// 100,000 x 0.1: one by one, f32 drifted to 9998.557.
+let tenths: [f32] = map(0..100_000, (i) => f32(0.1))
+show(sum32(tenths))
+
+// The issue's example: the exact sum is 199800000 (one by one: 199544400).
+let xs: [f32] = map(0..4_000_000, (i) => f32((i * 7919) % 1000) / 10.0)
+show(sum32(xs), reduce(xs, (b, a) => a + b))
+
+// 1e8 + 4 rounds back to 1e8 in f32. The GPU's tree pairs element 0 with 2
+// and 1 with 3, so the two 4s meet first: 1e8 + 8 (shown as 100000010.0,
+// the shortest form of that f32), not 1e8.
+let small: [f32] = [100000000.0, 4.0, 0.0, 4.0]
+show(sum32(small))
+
+// Products too.
+let ps: [f32] = [2.0, 3.0, 4.0]
+show(reduce(ps, (a, b) => a * b))
+
+// Other reductions and other element types are unchanged.
+show(reduce([1, 2, 3], (a, b) => a + b), reduce([0.5, 0.25], (a, b) => a + b))
+show(reduce(ps, max), reduce(ps, (a, b) => a - b))

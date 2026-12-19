@@ -495,8 +495,12 @@ impl Interpreter {
                         Value::Int(acc)
                     }
                     Some(Value::F32(_)) => {
-                        let it = xs.iter().map(|x| float(x) as f32);
-                        Value::F32(if sum { it.sum() } else { it.product() })
+                        // The same tree as `reduce(xs, (a, b) => a + b)` and
+                        // pod[gpu], so all three agree (issue #34).
+                        use crate::gpu::{tree_reduce_f32, RedOp};
+                        let xs: Vec<f32> = xs.iter().map(|x| float(x) as f32).collect();
+                        let op = if sum { RedOp::Sum } else { RedOp::Product };
+                        Value::F32(tree_reduce_f32(&xs, op))
                     }
                     Some(_) => {
                         let it = xs.iter().map(float);

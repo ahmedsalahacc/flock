@@ -1609,6 +1609,24 @@ impl Interpreter {
                         span,
                     ));
                 };
+                // An f32 `+` or `*` reduction adds in a tree, the same way
+                // pod[gpu] does: more accurate than one by one, and inline
+                // and GPU results agree.
+                if let (Value::F32(_), Value::Func(f)) = (first, &args[1]) {
+                    use crate::gpu::{lambda_reduction_op, tree_reduce_f32, RedOp};
+                    if let Some(op @ (RedOp::Sum | RedOp::Product)) = lambda_reduction_op(&f.def) {
+                        let xs: Option<Vec<f32>> = items
+                            .iter()
+                            .map(|v| match v {
+                                Value::F32(x) => Some(*x),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some(xs) = xs {
+                            return Ok(Value::F32(tree_reduce_f32(&xs, op)));
+                        }
+                    }
+                }
                 let mut acc = first.clone();
                 for v in rest {
                     acc = self.call_value(args[1].clone(), vec![acc, v.clone()], span)?;

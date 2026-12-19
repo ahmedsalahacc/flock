@@ -1,0 +1,14 @@
+// Inline f32 sums and products use the GPU's grouping, so the results are
+// the same, not just close (issue #34).
+fn sum32(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+fn prod32(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a * b) }
+fn sum_sq(xs: [f32]) -> f32 { return reduce(map(xs, (x) => x * x), (a, b) => a + b) }
+let xs: [f32] = map(0..4_000_000, (i) => f32((i * 7919) % 1000) / 10.0)
+show(sum32(xs), await pod[gpu] sum32(xs))
+show(sum_sq(xs) == await pod[gpu] sum_sq(xs))
+let tenths: [f32] = map(0..100_000, (i) => f32(0.1))
+show(sum32(tenths) == await pod[gpu] sum32(tenths))
+let near1: [f32] = map(0..70_000, (i) => 1.0 + f32(i % 3) / 100000.0)
+show(prod32(near1) == await pod[gpu] prod32(near1))
+let small: [f32] = [100000000.0, 4.0, 0.0, 4.0]
+show(sum32(small) == await pod[gpu] sum32(small))
