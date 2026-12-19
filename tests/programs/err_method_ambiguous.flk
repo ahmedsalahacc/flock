@@ -1,0 +1,4 @@
+// `repeat` is in both `std.list` and `std.string`, and an int belongs to neither.
+import std.list
+import std.string
+show(5.repeat(2))

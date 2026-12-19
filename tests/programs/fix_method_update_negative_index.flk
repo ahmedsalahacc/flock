@@ -1,0 +1,4 @@
+// `grid[-1].push(x)` gets the normal index error, not the "computed index" hint.
+var grid = [[1], [2]]
+grid[-1].push(3)
+show(grid)

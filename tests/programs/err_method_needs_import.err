@@ -1,0 +1,5 @@
+error[check]: there's no function `sum` to call on a [int]: it's in `std.list`, so add `import std.list` (`x.sum(...)` calls `sum(x, ...)`)
+ --> tests/programs/err_method_needs_import.flk:3:8
+  |
+3 | show(xs.sum())
+  |        ^

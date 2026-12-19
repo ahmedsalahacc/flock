@@ -16,7 +16,7 @@ use crate::ast::{Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, S
 /// Can reading `e` change anything, or give a different value when read
 /// again with no assignment in between? `false` for literals, variables
 /// and field, index and arithmetic on those: no calls, no blocks.
-fn pure(e: &Expr) -> bool {
+pub fn pure(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
         ExprKind::Var { res, .. } => matches!(res, Res::Local(_) | Res::Global(_)),
@@ -30,7 +30,7 @@ fn pure(e: &Expr) -> bool {
     }
 }
 
-/// Are `a` and `b` the same pure expression (see `pure`), so evaluating
+/// Are `a` and `b` the same pure expression (see [`pure`]), so evaluating
 /// both, with nothing changed in between, gives the same value?
 pub fn same_index(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {

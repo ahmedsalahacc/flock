@@ -1,0 +1,5 @@
+error[check]: there's no function `total` to call on a [int] (`x.total(...)` calls `total(x, ...)`)
+ --> tests/programs/err_method_unknown.flk:3:8
+  |
+3 | show(xs.total())
+  |        ^

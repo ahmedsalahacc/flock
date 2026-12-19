@@ -1,0 +1,4 @@
+// On its own line a method call only changes its value when it returns
+// the same type; `len` returns an int.
+var xs = [1]
+xs.len()

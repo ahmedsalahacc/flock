@@ -1,0 +1,3 @@
+// The value before the dot isn't counted in the argument count.
+let xs = [1]
+show(xs.push(1, 2))

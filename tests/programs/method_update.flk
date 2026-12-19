@@ -1,0 +1,79 @@
+// A method call on its own line changes the value it's called on:
+// `place.f(args)` is `place = f(place, args)`.
+import std.list
+import std.string
+
+struct Bag { name: str, items: [int] }
+struct World { bag: Bag }
+
+var xs = [3, 1, 2]
+xs.push(4)
+xs.sort()
+xs.reverse()
+show(xs)
+
+// Fields, nested fields, elements and map values.
+var b = Bag { name: "  box ", items: [] }
+b.items.push(7)
+b.name.trim()
+b.name.upper()
+var w = World { bag: b }
+w.bag.items.push(8)
+var grid = [[1], [2]]
+let i = 1
+grid[i].push(5)
+grid[0].push(0)
+var m = {"a": [1]}
+m["a"].push(2)
+show(b, w.bag.items, grid, m)
+
+// Other copies don't change: values are copied, not shared.
+var ys = [1]
+let before = ys
+var bags = [b, b]
+ys.push(2)
+bags[0].items.push(99)
+show(before, ys, bags[1].items, bags[0].items)
+
+// In loops, `if`s, `match` arms and at the end of a function.
+fn evens(n: int) -> [int] {
+  var out: [int] = []
+  for k in 0..n {
+    if k % 2 == 0 { out.push(k) }
+  }
+  return out
+}
+fn add_one(bag: Bag) -> Bag {
+  var q = bag
+  q.items.push(1)
+  return q
+}
+var found: [int] = []
+for o in [Some(4), None, Some(6)] {
+  match o {
+    Some(v) => found.push(v),
+    None => {}
+  }
+}
+show(evens(7), add_one(b).items, found)
+
+// A function returning nothing is just called.
+fn report(zs: [int]) { show("report", zs.len()) }
+xs.report()
+
+// Maps and sets change the same way.
+var ages = {"ada": 36}
+ages.insert("bob", 41)
+ages.remove("ada")
+var seen = set([1, 2])
+seen.insert(3)
+show(ages, seen)
+
+// An update inside a lambda that is itself an argument of an update.
+var outer = [0]
+outer.push([1, 2].fold(0, (a, x) => {
+  var t = [a]
+  t.push(x)
+  len(t) + a
+}))
+show(outer)
