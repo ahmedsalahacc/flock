@@ -30,7 +30,7 @@ fn pure(e: &Expr) -> bool {
     }
 }
 
-/// Are `a` and `b` the same pure expression (see [`pure`]), so evaluating
+/// Are `a` and `b` the same pure expression (see `pure`), so evaluating
 /// both, with nothing changed in between, gives the same value?
 pub fn same_index(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
@@ -297,7 +297,7 @@ fn pure_place(e: &Expr) -> Option<(u32, Vec<u32>)> {
 
 /// Finds, in one block's statements, each `var s = ...` that is later
 /// written back with `P = s`, where `P` is a place like `m[k]` or `w.m[k]`
-/// (see [`pure_place`]), and the statements in between:
+/// (see `pure_place`), and the statements in between:
 ///
 /// - never mention `m` (not even through a lambda capturing it),
 /// - (and `k` doesn't read `s`, which isn't bound yet at the move-out),
