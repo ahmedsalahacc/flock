@@ -1,0 +1,5 @@
+error[runtime]: shift amount -1 is out of range (an int has 64 bits: use 0 to 63)
+ --> tests/programs/err_bits_shift_negative.flk:4:14
+  |
+4 | show(bits.shl(1, -1))
+  |              ^

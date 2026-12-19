@@ -1,0 +1,3 @@
+// ushr is checked too: a huge amount is not taken modulo 64.
+import std.bits
+show((-1).ushr(1000))

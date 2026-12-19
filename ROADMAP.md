@@ -236,6 +236,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 | `std.list` | `sort`, `sort_by`, `reverse`, `slice`, `concat`, `zip`, `enumerate`, `any`, `all`, `find`, `index_of`, `sum`, `product`, `unique`, `flatten`, `take`, `drop`, `chunks`, `set_at`; appending must be amortized O(1) |
 | `std.map`, `std.set` | `get` → `Option`, `insert`, `remove`, `contains`, `keys`, `values`, `entries`, `merge`, `union`, `intersect` |
 | `std.math` | integer `div`/`mod`, `floor`, `ceil`, `round`, `trunc`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `atan2`, `hypot`, `clamp`, `lerp`, `sign`, constants `pi`, `e`, `inf` |
+| `std.bits` | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` (arithmetic), `ushr` (logical), `wrapping_add`/`sub`/`mul`, `count_ones`, `leading_zeros`, `trailing_zeros`; shifts outside 0 to 63 are errors |
 | `std.vec` | `Vec2`/`Vec3` structs with `add`, `sub`, `scale`, `dot`, `length`, `normalize`, `distance`, `rotate` (needed by games and simulations) |
 | `std.random` | **Seeded generator as a value**: `let (n, rng) = next_int(rng, 1, 6)`. Deterministic, so it's `pure` and the same seed gives the same result in any pod. `random_seed()` (OS randomness) is the only `nondet` part. |
 | `std.json` | `parse` → `Result`, `stringify` (config files, save games) |

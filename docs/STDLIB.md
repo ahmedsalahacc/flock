@@ -101,6 +101,33 @@ Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place),
 | `lerp(a, b, t)` | `a + (b - a) * t` |
 | `div(a, b)`, `mod(a, b)` | Euclidean integer division and remainder: `mod` is never negative and `a == div(a, b) * b + mod(a, b)`. With a positive divisor `div` rounds down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1`; with a negative divisor it rounds up: `div(7, -3)` is `-2`, `mod(7, -3)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
 
+## `std.bits`
+
+Bitwise operations and wrapping arithmetic on `int` (64 bits, two's complement). Flock has no `&`, `|`, `^`, `<<`, `>>` or `~` operators; these functions take their place. `and`, `or` and `not` are keywords, so the bitwise ones are named `band`, `bor`, `bxor` and `bnot`. All are pure and take O(1) time.
+
+```
+import std.bits
+
+let read = 1
+let write = bits.shl(1, 1)                  // 2
+let perms = bits.bor(read, write)           // 3
+show(perms.band(write) != 0)                // true (method syntax)
+show(bits.wrapping_mul(4294967296, 4294967296))  // 0
+```
+
+| Function | Result |
+|---|---|
+| `band(a, b)`, `bor(a, b)`, `bxor(a, b)` | bitwise AND, OR, XOR |
+| `bnot(a)` | every bit flipped: `bnot(x)` is `-x - 1` |
+| `shl(a, n)` | `a` shifted left by `n` bits; bits shifted out are lost, and the result can change sign (`shl(1, 63)` is the smallest int) |
+| `shr(a, n)` | **arithmetic** shift right: keeps the sign, so `shr(-8, 1)` is `-4` and `shr(-1, 63)` is `-1` (rounds down, like `math.div(a, 2^n)`) |
+| `ushr(a, n)` | **logical** shift right: fills with zeros, so `ushr(-1, 60)` is `15`. Use it to treat an int as 64 unsigned bits (hashes, checksums) |
+| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | `a + b`, `a - b`, `a * b`, wrapping around on overflow (modulo 2^64) instead of stopping with "integer overflow" |
+| `count_ones(a)` | how many bits are 1 (`count_ones(-1)` is `64`) |
+| `leading_zeros(a)`, `trailing_zeros(a)` | 0 bits above the highest 1 bit, or below the lowest; both `64` for `0` |
+
+A shift amount must be from `0` to `63`: shifting by a negative amount or by 64 or more is a runtime error, as integer overflow is, rather than silently giving `0` or wrapping the amount.
+
 ## `std.vec`
 
 `Vec2 { x, y }` and `Vec3 { x, y, z }`, with floats.

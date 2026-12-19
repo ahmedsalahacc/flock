@@ -1,0 +1,22 @@
+// std.bits: shl, shr (arithmetic) and ushr (logical), for shifts 0 to 63.
+import std.bits
+
+let min = -9223372036854775807 - 1
+
+show(bits.shl(1, 0))
+show(bits.shl(1, 10))
+show(bits.shl(3, 62))
+show(bits.shl(1, 63))
+show(bits.shl(-1, 63))
+show(bits.shl(min, 1))
+show(bits.shr(1024, 3))
+show(bits.shr(-8, 1))
+show(bits.shr(-7, 1))
+show(bits.shr(-1, 63))
+show(bits.shr(min, 63))
+show(bits.shr(min, 0))
+show(bits.ushr(1024, 3))
+show(bits.ushr(-1, 60))
+show(bits.ushr(-1, 1))
+show(bits.ushr(min, 63))
+show(bits.ushr(-8, 0))

@@ -1,0 +1,25 @@
+// std.bits: wrapping_add, wrapping_sub and wrapping_mul wrap around where
+// `+`, `-` and `*` stop with "integer overflow".
+import std.bits
+
+let min = -9223372036854775807 - 1
+let max = 9223372036854775807
+
+show(bits.wrapping_add(2, 3))
+show(bits.wrapping_add(max, 1))
+show(bits.wrapping_add(min, -1))
+show(bits.wrapping_add(max, max))
+show(bits.wrapping_sub(5, 7))
+show(bits.wrapping_sub(min, 1))
+show(bits.wrapping_sub(max, -1))
+show(bits.wrapping_sub(0, min))
+show(bits.wrapping_mul(6, -7))
+show(bits.wrapping_mul(4294967296, 4294967296))
+show(bits.wrapping_mul(max, 2))
+show(bits.wrapping_mul(min, -1))
+// FNV-1a over the bytes of "ab", 64-bit (the offset basis written as a signed int).
+var h = -3750763034362895579
+for c in [97, 98] {
+  h = bits.wrapping_mul(bits.bxor(h, c), 1099511628211)
+}
+show(h)
