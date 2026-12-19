@@ -1,0 +1,32 @@
+// limit: 20s
+// Issue #30: taking a record out of a map or array, pushing onto one of
+// its fields and putting it back copied the whole array on every push,
+// because the collection still held the record. Now the record is moved
+// out while it's being changed, so these loops are linear.
+import std.map
+struct S { xs: [int], n: int }
+
+fn group(n: int) -> {str: S} {
+  var m: {str: S} = {:}
+  for i in 0..n {
+    let k = if i % 2 == 0 { "even" } else { "odd" }
+    var s = map.get_or(m, k, S { xs: [], n: 0 })
+    s.xs = push(s.xs, i)
+    s.n = s.n + 1
+    m[k] = s
+  }
+  return m
+}
+
+var m: {str: S} = {"k": S { xs: [], n: 0 }}
+var held = [S { xs: [], n: 0 }]
+for i in 0..60_000 {
+  var s = m["k"]
+  s.xs = push(s.xs, i)
+  m["k"] = s
+  var t = held[0]
+  t.xs = push(t.xs, i)
+  held[0] = t
+}
+let g = group(60_000)
+show(len(m["k"].xs), len(held[0].xs), len(g["even"].xs), g["odd"].n, g["odd"].xs[29_999])

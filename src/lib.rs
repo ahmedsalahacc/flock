@@ -13,6 +13,7 @@ pub mod interp;
 pub mod lexer;
 pub mod modules;
 pub mod parser;
+pub mod place;
 pub mod types;
 pub mod value;
 pub mod wire;

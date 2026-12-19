@@ -1558,6 +1558,9 @@ impl Checker {
             self.check_stmt(stmt, true)?;
         }
         self.module = None;
+        if !self.repl {
+            crate::place::mark_write_backs(&mut program.stmts);
+        }
 
         // 4. Element types of values that weren't known when they were
         //    looped over, then values discarded before their type was known.
@@ -2102,6 +2105,7 @@ impl Checker {
                 ty,
                 value,
                 target,
+                ..
             } => {
                 let t = match ty {
                     Some(ann) => {
@@ -2579,6 +2583,12 @@ impl Checker {
                     self.check_stmt(stmt, true)?;
                 }
             }
+        }
+        // In the REPL, a runtime error keeps the top level's variables for
+        // the next entry, so a value moved out of one must not be left
+        // behind: no write-backs there.
+        if !(self.repl && self.ctxs.len() == 1) {
+            crate::place::mark_write_backs(&mut block.stmts);
         }
         Ok(ty)
     }
