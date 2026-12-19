@@ -1,0 +1,5 @@
+error[syntax]: a width can't start with `0` in `:05`: to pad with zeros, write a fill and an alignment, like `0>5`
+ --> tests/programs/err_interp_format_width_zero.flk:3:9
+  |
+3 | show("{n:05}")
+  |         ^^^

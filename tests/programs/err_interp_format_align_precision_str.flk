@@ -1,0 +1,4 @@
+// A width works on a string, but a number format still needs a number.
+let name = "Ada"
+show("[{name:>8}]")
+show("[{name:>8.2}]")

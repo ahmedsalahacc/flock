@@ -1,0 +1,3 @@
+// An alignment needs a width after it.
+let name = "Ada"
+show("[{name:>}]")

@@ -1,0 +1,5 @@
+error[syntax]: the width in `:>99999` is too large (at most 10000)
+ --> tests/programs/err_interp_format_width_too_large.flk:3:9
+  |
+3 | show("{x:>99999}")
+  |         ^^^^^^^

@@ -1316,7 +1316,7 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
 
 - Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
 - `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
-- **Number formats:** a `:` at the end of the braces picks how a number is written. A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
+- **Formats:** a `:` at the end of the braces picks how a value is written: a number format, a width and alignment, or both (`{price:>10.2}`). A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
 
   | Format | Means | Example |
   |---|---|---|
@@ -1325,7 +1325,25 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
   | `.2e` | an exponent and that many decimals | `"{1234:.1e}"` → `1.2e3` |
   | `full` | every digit, never an exponent | `"{1e20:full}"` → `100000000000000000000.0` |
 
-  Up to 300 decimals. A format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+  Up to 300 decimals. A number format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+
+  **Width and alignment:** before the number format, a format can give a width, so the value takes at least that many characters. This works on any value, strings included, which makes tables and reports line up:
+
+  | Format | Means | Example |
+  |---|---|---|
+  | `>8` | right-aligned in 8 characters | `"[{"ab":>5}]"` → `[   ab]` |
+  | `<8` | left-aligned | `"[{"ab":<5}]"` → `[ab   ]` |
+  | `^8` | centered (an odd extra space goes on the right) | `"[{"ab":^5}]"` → `[ ab  ]` |
+  | `8` | numbers right-aligned, everything else left | `"[{42:5}]"` → `[   42]` |
+  | `0>5` | a fill character, then the alignment | `"{7:0>3}"` → `007`, `"{"ab":*^6}"` → `**ab**` |
+  | `>10.2` | width and a number format together | `"[{3.14159:>8.2}]"` → `[    3.14]` |
+
+  - The width counts characters (Unicode scalar values), as `len` does, not bytes: `"[{"né":>4}]"` is `[  né]`. A character that takes two columns on screen (most CJK characters, many emoji) still counts as one.
+  - A value wider than the width is written in full, never cut.
+  - The fill is any one character except `{`, `}` and `"`; without one it is a space. An alignment needs a width after it, and a width can't start with `0` (write `0>5` to pad with zeros). Widths go up to 10,000.
+  - Width and alignment work on any value; a number format (`.2`, `e`, `.2e`, `full`) still needs a number, so `"{name:>8.2}"` is a check error when `name` is a string.
+  - A format that doesn't fit these rules is a syntax error pointing at it, which lists what a format can be.
+  - For a width known only at run time, use `std.string`'s `pad_left(s, width, fill)` and `pad_right(s, width, fill)`.
 
   **Rounding:** a number exactly halfway rounds to the even digit, as in Python: `"{2.5:.0}"` is `2`, `"{3.5:.0}"` is `4`, `"{0.125:.2}"` is `0.12`. Most decimals aren't stored exactly, so they round by the value actually stored: `0.15` is a little less than 0.15, so `"{0.15:.1}"` is `0.1`.
 - A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.

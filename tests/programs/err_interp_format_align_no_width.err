@@ -1,0 +1,5 @@
+error[syntax]: `:>` has an alignment but no width: write the width after it, like `>8`
+ --> tests/programs/err_interp_format_align_no_width.flk:3:13
+  |
+3 | show("[{name:>}]")
+  |             ^^

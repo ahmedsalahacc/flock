@@ -1,0 +1,5 @@
+error[runtime]: the fill must be one character, got "ab"
+ --> tests/programs/err_string_pad_fill.flk:4:21
+  |
+4 | show(string.pad_left("7", 3, "ab"))
+  |                     ^
