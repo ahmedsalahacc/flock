@@ -167,16 +167,30 @@ pub struct TestResult {
     pub error: Option<FlockError>,
 }
 
+/// The outcome of the tests in one file: the tests that ran, and how many
+/// were skipped because their name didn't match the filter.
+pub struct TestRun {
+    pub results: Vec<TestResult>,
+    pub skipped: usize,
+}
+
 impl Session {
     /// `flock test`: check and run `source` (its top-level code, not
     /// `main`), then call each `test_*` function that takes no parameters.
     /// A test fails when it stops with an error (like a failed `assert`).
-    pub fn run_tests(&mut self, source: &str) -> Result<Vec<TestResult>, FlockError> {
+    /// With a `filter`, only the tests whose name contains it are called;
+    /// the others are counted as skipped.
+    pub fn run_tests(&mut self, source: &str, filter: Option<&str>) -> Result<TestRun, FlockError> {
         self.test_mode = true;
         self.interp.runtime().set_testing();
         self.run(source)?;
         let mut results = Vec::new();
+        let mut skipped = 0;
         for (name, slot, span) in std::mem::take(&mut self.tests) {
+            if filter.is_some_and(|f| !name.contains(f)) {
+                skipped += 1;
+                continue;
+            }
             let r = self.interp.call_global(slot, span);
             self.interp.runtime().wait_for_pods();
             results.push(TestResult {
@@ -185,7 +199,7 @@ impl Session {
                 error: r.err(),
             });
         }
-        Ok(results)
+        Ok(TestRun { results, skipped })
     }
 }
 
