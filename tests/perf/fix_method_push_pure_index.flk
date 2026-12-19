@@ -1,0 +1,19 @@
+// limit: 20s
+// `m[e.key].xs.push(x)` on its own line is
+// `m[e.key].xs = push(m[e.key].xs, x)`, so with a pure index (a field, an
+// index, arithmetic) it must grow in place like that assignment (#31),
+// not copy the array on every push.
+struct S { xs: [int] }
+struct E { key: str }
+var m: {str: S} = {"k": S { xs: [] }}
+let e = E { key: "k" }
+let keys = ["k"]
+let j = 0
+var grid: [[int]] = [[], []]
+let i = 0
+for n in 0..60_000 {
+  m[e.key].xs.push(n)
+  m[keys[j]].xs.push(n)
+  grid[i + 1].push(n)
+}
+show(m["k"].xs.len(), grid[1].len(), grid[0].len(), m["k"].xs[1])

@@ -1,0 +1,5 @@
+error[check]: `.push(...)` on its own line changes the value it's called on, but its index calls a function here, which could pick a different element after the call: put the index in a variable first (`let i = ...`)
+ --> tests/programs/err_method_update_computed_index.flk:4:5
+  |
+4 | grid[row(1)].push(3)
+  |     ^

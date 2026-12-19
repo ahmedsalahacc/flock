@@ -1,0 +1,5 @@
+error[check]: the result of `.len(...)` (int) is unused: use it, or discard it with `let _ = ...` (on its own line, a method call changes the value it's called on only when it returns the same type, here [int])
+ --> tests/programs/err_method_update_wrong_type.flk:4:7
+  |
+4 | xs.len()
+  |       ^

@@ -1,0 +1,5 @@
+error[check]: `.push(...)` takes 1 argument, but 2 were given
+ --> tests/programs/err_method_arity.flk:3:13
+  |
+3 | show(xs.push(1, 2))
+  |             ^

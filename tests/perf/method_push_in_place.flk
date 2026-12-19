@@ -1,0 +1,20 @@
+// limit: 20s
+// Method syntax: `p.items.push(x)` on its own line is
+// `p.items = push(p.items, x)`, so it must push in place like that
+// assignment (O(1) per push), not copy the array each time.
+struct Bag { items: [int], n: int }
+struct World { bag: Bag }
+var xs: [int] = []
+var p = Bag { items: [], n: 0 }
+var grid: [[int]] = [[], []]
+var w = World { bag: Bag { items: [], n: 0 } }
+var m: {str: [int]} = {"k": []}
+let i = 1
+for k in 0..80_000 {
+  xs.push(k)
+  p.items.push(k)
+  grid[i].push(k)
+  w.bag.items.push(k)
+  m["k"].push(k)
+}
+show(xs.len(), p.items.len(), grid[1].len(), grid[0].len(), w.bag.items.len(), m["k"].len(), p.items[79_999])

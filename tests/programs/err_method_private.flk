@@ -1,0 +1,4 @@
+// A module's private function can't be called as a method from outside.
+import "modules/geometry"
+let p = geometry.Point { x: 1.0, y: 2.0 }
+show(p.x.sq())

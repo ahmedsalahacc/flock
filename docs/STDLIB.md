@@ -13,6 +13,8 @@ show(string.join(list.reverse(words), "-"))  // sat-cat-the
 
 `import std.list.{sort, sum}` lets you write `sort(...)` and `sum(...)` alone.
 
+Any of these can also be called with [method syntax](LANGUAGE.md#method-syntax-xf), with the value first: `words.sort()` is `list.sort(words)`, and `words.reverse().join("-")` is `string.join(list.reverse(words), "-")`. On its own line, a method call changes the value it's called on: `words.sort()` sorts `words`.
+
 In code you write a library type as `vec.Vec2`, but `show`, `str` and `type_of` print it with its full name, `std.vec.Vec2 { x: 1.0, y: 2.0 }` or `Result[std.json.Json, str]`, so it can't be confused with a project module that has the same name.
 
 Most functions here are **pure**: they only compute a new value from their arguments, so they work the same in every kind of pod. The ones that reach the outside world (`std.io`, `std.fs`, `time.sleep`) or read something that changes between runs (`time.now`, `env.args`, `random_seed`) have an **effect**; see [Effects](#effects). Things that can fail return an `Option` or a `Result` instead of stopping the program.

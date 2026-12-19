@@ -1,0 +1,5 @@
+error[check]: `repeat` is in both `std.list` and `std.string`, so `x.repeat(...)` doesn't say which: write `list.repeat(x, ...)` or `string.repeat(x, ...)`
+ --> tests/programs/err_method_ambiguous.flk:4:7
+  |
+4 | show(5.repeat(2))
+  |       ^

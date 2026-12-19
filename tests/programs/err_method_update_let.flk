@@ -1,0 +1,4 @@
+// `xs.push(x)` on its own line changes `xs`, so `xs` must be a `var`.
+let xs = [1]
+xs.push(2)
+show(xs)

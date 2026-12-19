@@ -12,6 +12,7 @@ This describes **everything Flock supports today (Phases 1–7)**. The standard 
 - [Blocks and `if`](#blocks-and-if)
 - [Loops](#loops)
 - [Functions](#functions)
+- [Method syntax: `x.f(...)`](#method-syntax-xf)
 - [Lambdas](#lambdas)
 - [Structs](#structs)
 - [Tuples](#tuples)
@@ -387,6 +388,63 @@ fn apply(f: fn(int) -> int, x: int) -> int {
 - Calling with the wrong number or types of arguments is a check error.
 - Recursion works. More than 10,000 nested calls is a runtime "stack overflow" error.
 - Functions are values: `let f = add`, `reduce(xs, max)`.
+
+---
+
+## Method syntax: `x.f(...)`
+
+`x.f(a, b)` is another way to write `f(x, a, b)`: the value before the dot becomes the first argument. Calls read left to right and chain:
+
+```
+import std.list
+import std.string
+
+let xs = [3, 1, 2]
+xs.len()                          // 3, the same as len(xs)
+xs.sort().map((x) => x * 10)      // [10, 20, 30]
+"a,b".split(",").join("-")        // "a-b"
+```
+
+Which `f` is called, in this order:
+
+1. **A field holding a function.** If `p` is a struct with a field `f`, `p.f(x)` calls the function stored there.
+2. **The module that defines the value's type**, if this file imports it: `std.list` for arrays, `std.string` for strings, `std.map` for maps, and a module's own functions for its own structs and enums (with `import "geo"`, `p.dist(q)` calls `geo.dist(p, q)`). So `xs.slice(0, 2)` is `list.slice` and `s.slice(0, 2)` is `string.slice`.
+3. **A function in scope:** a built-in (`len`, `push`, `map`, ...) or one of yours (after `fn inc(n: int) -> int`, `5.inc()` works).
+4. **Another imported module that has it:** `parts.join(",")` finds `string.join`. If two imported modules have it, it's a check error; write the call in full.
+
+Functions of a module this file doesn't import aren't found: `xs.sum()` needs `import std.list` (the error says so). A module's private functions can't be called as methods from outside it.
+
+### Changing a value with a method
+
+On its own line, a method call changes the value it's called on: `place.f(args)` means `place = f(place, args)`.
+
+```
+var xs = [3, 1]
+xs.push(2)            // xs = push(xs, 2), so xs is [3, 1, 2]
+xs.sort()             // xs = sort(xs), so xs is [1, 2, 3]
+
+var p = Player { name: "ada", items: [] }
+p.items.push(7)       // p.items = push(p.items, 7)
+p.name.upper()        // p.name = upper(p.name)
+grid[i].push(0)       // grid[i] = push(grid[i], 0)
+```
+
+- The place must be changeable: a `var`, or a field, element or map value of one. With `let xs = [1]`, `xs.push(2)` is a check error.
+- An element's index can't call anything: variables, literals, fields, indexes and arithmetic work (`grid[i]`, `m["k"]`, `m[e.key].xs`, `grid[i + 1]`), but `grid[f(i)]` is a check error: put the index in a variable first.
+- The function must return the same type as the value. `xs.len()` on its own line is an unused-value error, just like `len(xs)`.
+- A function that returns nothing is simply called: `xs.report()`.
+- It's as fast as `xs = push(xs, x)`: when nothing else holds the array, it grows in place.
+- Used as a value, a method call changes nothing: `let ys = xs.push(4)` leaves `xs` as it was.
+
+Only that place changes. Values are copied, never shared, so another variable or element that held the same array keeps the old one:
+
+```
+var a = [1]
+let b = a
+a.push(2)             // a is [1, 2]; b is still [1]
+```
+
+That's why Flock has no deep copy: `let b = a`, passing a value to a function or storing it in a struct always gives an independent value. (Under the hood the two share memory until one of them changes, so copying is cheap.)
 
 ---
 
@@ -892,6 +950,7 @@ let total = 10
 var scores = [90, 85]
 push(scores, 70)       // error: the result of `push` is unused; it returns a new array
                        //        (did you mean `scores = push(scores, ...)`?)
+scores.push(70)        // fine: on its own line, a method call changes `scores`
 ```
 
 Values that are used are fine: assigned, passed, returned, or the last expression of a lambda / `if` / block whose value is used. To throw a value away on purpose, write `let _ = expr`.
@@ -1281,7 +1340,7 @@ var grid = [[0, 0], [0, 0]]
 grid[1][0] = 5           // nested assignment works; so does `people[0].age = 37`
 ```
 
-Strings and ranges can't be modified in place. Functions like `push` and `map` return **new** arrays and never change the original.
+Strings and ranges can't be modified in place. Functions like `push` and `map` return **new** arrays and never change the original. To change an array (or a string) held in a `var`, assign the result, or call a method on its own line: `xs.push(4)` is `xs = push(xs, 4)` (see [Changing a value with a method](#changing-a-value-with-a-method)).
 
 ### Ranges
 
@@ -1302,7 +1361,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `filter(xs, f)` | iterable of `A`, `fn(A) -> bool` → `[A]` | New array of the elements where `f(x)` is `true`. |
 | `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. On `[f32]`, `(a, b) => a + b` and `(a, b) => a * b` instead combine in a tree, the same as `pod[gpu]` (see [Results and rounding](#results-and-rounding)), so `reduce([f32(-0.0)], (a, b) => a + b)` is `0.0`. |
 | `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
-| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` is fast when both sides name the same place: a variable, or a field, index or map value of one (`p.items = push(p.items, v)`, `grid[i] = push(grid[i], v)`, `m[e.key].xs = push(m[e.key].xs, v)`; the index can be any expression without calls: variables, literals, fields, indexes and arithmetic). When nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. Taking a record out, changing it and putting it back is fast too: `var s = m[k]` (or `map.get_or(m, k, d)`), then `s.xs = push(s.xs, v)`, then `m[k] = s`, as long as the lines in between don't use `m`. |
+| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` is fast when both sides name the same place: a variable, or a field, index or map value of one (`p.items = push(p.items, v)`, `grid[i] = push(grid[i], v)`, `m[e.key].xs = push(m[e.key].xs, v)`; the index can be any expression without calls: variables, literals, fields, indexes and arithmetic), and so is `p.items.push(v)` or `m[e.key].xs.push(v)` on its own line, with the same rule for indexes. When nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. Taking a record out, changing it and putting it back is fast too: `var s = m[k]` (or `map.get_or(m, k, d)`), then `s.xs = push(s.xs, v)`, then `m[k] = s`, as long as the lines in between don't use `m`. |
 | `zip_with(xs, ys, f)` | iterables of `A` and `B`, `fn(A, B) -> C` → `[C]` | New array of `f(x, y)` for each pair of elements. The two must have the same length (runtime error otherwise). |
 | `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |
@@ -1386,4 +1445,4 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |
 | Native compilation (`flock build`) | Phase 11 |
-| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, methods on structs, block comments, negative indexes | Not scheduled yet |
+| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, block comments, negative indexes | Not scheduled yet |

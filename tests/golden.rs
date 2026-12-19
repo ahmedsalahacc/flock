@@ -137,6 +137,101 @@ fn fix_repl_module_error_line() {
     );
 }
 
+// In the REPL every entry is on line 1, so two calls can have the same
+// span. A plain call must not be taken for an earlier line's method call
+// and turned into an update (#44 review).
+#[test]
+fn fix_repl_method_call_span_reused() {
+    let input = "import std.string\nvar qwert = \"  hi  \"\nvar s = \"  yo  \"\nqwert.upper()\nstring.trim(s)\ns\nstruct S { abc: fn(int) -> int }\nlet st = S { abc: (k) => k + 100 }\nvar n = 1\nshow(n.abs())\nst.abc(n)\nn\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches("> ").trim())
+        .filter(|l| !l.is_empty() && *l != ">" && !l.starts_with("flock "))
+        .collect();
+    for want in ["\"yo\"", "\"  yo  \"", "101", "1"] {
+        assert!(lines.contains(&want), "expected a line {want}, got:\n{out}");
+    }
+    let yo = lines.iter().position(|l| *l == "\"yo\"").unwrap();
+    assert_eq!(
+        lines.get(yo + 1),
+        Some(&"\"  yo  \""),
+        "`s` changed:\n{out}"
+    );
+    assert_eq!(lines.last(), Some(&"1"), "`n` changed:\n{out}");
+}
+
+// At the REPL's top level, an `if` or `match` whose branches end in a
+// method call updates, as in a file, instead of showing a value (#44
+// re-review).
+#[test]
+fn fix_repl_method_update_in_if_and_match() {
+    let input = "import std.string\nvar xs = [1]\nif len(xs) > 0 { xs.push(5) } else { xs.push(6) }\nif true { xs.push(3) }\nmatch Some(9) {\n  Some(v) => xs.push(v),\n  None => {}\n}\nxs\nlet n = if true { 1 } else { 2 }\nif n > 0 { \"shown\" } else { \"no\" }\n\
+        if true { xs.len() } else { 0 }\nif true { \"ab\".upper() } else { \"x\" }\nmatch Some(-4) { Some(v) => v.abs(), None => 0 }\n\
+        var zs = [1, 2]\nif true { zs.push(3)\n zs.len() } else { 0 }\nzs\nlet ys = [1]\nif true { ys.push(2) } else { ys }\nys\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches(['>', '.', ' ']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("flock "))
+        .collect();
+    // Branches that end in a method call that isn't an update (it returns
+    // another type, or the place can't change) show their value, as before.
+    assert_eq!(
+        lines,
+        [
+            "[1, 5, 3, 9]",
+            "\"shown\"",
+            "4",
+            "\"AB\"",
+            "4",
+            "3",
+            "[1, 2, 3]",
+            "[1, 2]",
+            "[1]"
+        ],
+        "stdout:\n{out}"
+    );
+}
+
+// In the REPL, an `if`/`match` line ending in a method call is first
+// checked as an update on a copy of the line. Lambdas in the line used to
+// be shared between the copy and the kept original, so checking them
+// panicked ("unshared AST") and ended the session.
+#[test]
+fn fix_repl_method_update_with_lambda() {
+    let input = "var xs = [1, 2, 3]\nif true { xs.filter((x) => x > 1) }\nxs\n\
+        if true { xs.map((x) => x * 10) } else { [0] }\nxs\n\
+        match Some(1) { Some(k) => xs.map((x) => fold([x], k, (a, b) => a + b)), None => xs }\nxs\n\
+        var ws = [3, 1]\nmatch Some(2) { Some(k) => ws.filter((w) => w > k), None => {} }\nws\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches(['>', '.', ' ']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("flock "))
+        .collect();
+    // The first and last are updates. The two between can't be (a branch is a
+    // plain value), so they show their value and leave `xs` as it was.
+    assert_eq!(
+        lines,
+        ["[2, 3]", "[20, 30]", "[2, 3]", "[3, 4]", "[2, 3]", "[3]"],
+        "stdout:\n{out}"
+    );
+}
+
+// In the REPL, a method call on a value that can't be changed (a `let`)
+// shows its result, as `push(ys, 6)` does, instead of failing as an update.
+#[test]
+fn fix_repl_method_call_on_let_shows_value() {
+    let (_, out, err) = flock_with_input(&["repl"], "let ys = [5]\nys.push(6)\nys\nexit\n");
+    assert!(err.is_empty(), "stderr: {err}");
+    assert!(out.contains("[5, 6]"), "stdout: {out}");
+    assert!(out.contains("[5]"), "stdout: {out}");
+}
+
 #[test]
 fn unawaited_pod_failure_is_a_warning() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

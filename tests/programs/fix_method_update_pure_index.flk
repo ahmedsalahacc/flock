@@ -1,0 +1,20 @@
+// A method call on its own line updates a place whose index is any pure
+// expression (a field, an index, arithmetic), the same places
+// `x = push(x, v)` grows in place since #31. It used to be a "computed
+// index" check error unless every index was a variable or a literal.
+struct S { xs: [int] }
+struct E { key: str }
+var m: {str: S} = {"a": S { xs: [] }, "b": S { xs: [9] }}
+let e = E { key: "a" }
+let keys = ["a", "b"]
+let j = 1
+var grid: [[int]] = [[], [], []]
+let i = 0
+m[e.key].xs.push(1)
+m[keys[j]].xs.push(2)
+grid[i + 1].push(3)
+grid[2 - i].push(4)
+m["k{i}"] = S { xs: [] }
+m["k{i}"].xs.push(6)
+show(m["a"].xs, m["b"].xs, m["k0"].xs)
+show(grid)

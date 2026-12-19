@@ -225,6 +225,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
 - ✅ **Number formats**: floats print with an exponent when very large or very small (`1e308`, `1.5e-7`); `"{x:.2}"`, `"{x:e}"`, `"{x:.2e}"`, `"{x:full}"` pick a format, and `std.string` has `fixed`, `sci` and `full`.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
+- ✅ **Method syntax**: `x.f(a)` is `f(x, a)`, looked up in the module that defines `x`'s type (`std.list` for arrays, `std.string` for strings, a module's own structs), then among the names in scope: `xs.sort().take(3)`, `"a,b".split(",")`, `v.add(w)`. On its own line it changes the value it's called on (`p.items.push(x)` is `p.items = push(p.items, x)`, in place), so values stay values and no deep copy is needed.
 
 **Step B: pure library** (all `pure`, so usable in every kind of pod; `f32` versions where it makes sense)  ✅ done: see [docs/STDLIB.md](docs/STDLIB.md)
 
