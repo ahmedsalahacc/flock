@@ -270,6 +270,15 @@ tests/std/list_test.flk
 
 A test fails when it stops with an error, usually a failed `assert` or `assert_eq`; calling `exit()` while testing fails it too. The file's top-level code runs first; `main` is not called. In a folder, every `.flk` file is tested, in the folders inside it too (but not through a symlinked folder). The exit code is non-zero when anything fails, and 2 when a folder can't be read. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
 
+To run one test or a few, add part of their name after the path, or use `--filter`:
+
+```
+flock test tests/bank_test.flk deposit      # test_deposit, test_deposit_twice, ...
+flock test --filter deposit tests/          # the same, in every file in tests/
+```
+
+Only the tests whose name contains the text run; the summary line adds how many were skipped (`2 passed, 0 failed, 5 skipped`). Each file's top-level code still runs. If no test matches, `flock test` prints an error and exits non-zero, so a typo in the name doesn't look like a pass.
+
 ---
 
 ## Generic bounds

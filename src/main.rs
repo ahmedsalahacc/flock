@@ -16,6 +16,8 @@ USAGE:
     flock run --trace <f>   ...and log when pods start, finish and are awaited
     flock check <file.flk>  Check a program for errors without running it
     flock test <file|dir>   Run every test_* function in the file(s)
+    flock test <f> <name>   ...only the tests whose name contains <name>
+                            (same as `--filter <name>`)
     flock gpus              List the GPUs Flock can use for pod[gpu]
     flock gpu-plan <f> [--wgsl]  Show how pod[gpu] functions become GPU kernels
     flock bench <file.flk>  Run a program with every pod call inline, on threads,
@@ -71,10 +73,10 @@ fn cli() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Some("test") => match args.get(1) {
-            Some(path) => test(path),
-            None => {
-                eprintln!("error: `flock test` needs a file or a folder, e.g. `flock test tests/`");
+        Some("test") => match test_args(&args[1..]) {
+            Ok((path, filter)) => test(&path, filter.as_deref()),
+            Err(msg) => {
+                eprintln!("error: {msg}");
                 ExitCode::from(2)
             }
         },
@@ -204,9 +206,49 @@ fn run_file(path: &str, trace: bool) -> ExitCode {
     }
 }
 
+/// Reads the words after `flock test`: a file or folder, and optionally a
+/// name filter, given either as a second word or with `--filter <name>`
+/// (or `--filter=<name>`), before or after the path.
+fn test_args(args: &[String]) -> Result<(String, Option<String>), String> {
+    let mut path = None;
+    let mut filter = None;
+    let mut set_filter = |f: String| match filter.replace(f) {
+        None => Ok(()),
+        Some(_) => Err("`flock test` takes one name filter".to_string()),
+    };
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "--filter" {
+            match words.next() {
+                Some(f) => set_filter(f.clone())?,
+                None => {
+                    return Err(
+                        "`--filter` needs a name, e.g. `flock test tests/ --filter deposit`".into(),
+                    )
+                }
+            }
+        } else if let Some(f) = word.strip_prefix("--filter=") {
+            set_filter(f.to_string())?;
+        } else if word.starts_with("--") {
+            return Err(format!(
+                "unknown option `{word}` for `flock test` (it has `--filter <name>`)"
+            ));
+        } else if path.is_none() {
+            path = Some(word.clone());
+        } else {
+            set_filter(word.clone())?;
+        }
+    }
+    match path {
+        Some(p) => Ok((p, filter)),
+        None => Err("`flock test` needs a file or a folder, e.g. `flock test tests/`".into()),
+    }
+}
+
 /// `flock test`: runs every `test_*` function in a file, or in every
-/// `.flk` file in a folder (and the folders inside it).
-fn test(path: &str) -> ExitCode {
+/// `.flk` file in a folder (and the folders inside it). With a `filter`,
+/// only the tests whose name contains it run.
+fn test(path: &str, filter: Option<&str>) -> ExitCode {
     // A folder it can't read is an error, not "0 passed". Symlinked
     // folders are skipped: `loop -> ..` would recurse forever.
     fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
@@ -244,7 +286,7 @@ fn test(path: &str) -> ExitCode {
     } else {
         files.push(root.to_path_buf());
     }
-    let (mut passed, mut failed) = (0, 0);
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     for file in files {
         let shown = file.to_string_lossy().replace('\\', "/");
         let source = match flock::modules::read_program_file(&shown) {
@@ -255,8 +297,11 @@ fn test(path: &str) -> ExitCode {
             }
         };
         let mut session = Session::new(Box::new(io::stdout()), false, false);
-        let results = match session.run_tests(&source) {
-            Ok(r) => r,
+        let results = match session.run_tests(&source, filter) {
+            Ok(run) => {
+                skipped += run.skipped;
+                run.results
+            }
             Err(err) => {
                 eprint!("{}", err.render(&shown, &source));
                 failed += 1;
@@ -284,7 +329,17 @@ fn test(path: &str) -> ExitCode {
             }
         }
     }
-    println!("{passed} passed, {failed} failed");
+    match filter {
+        None => println!("{passed} passed, {failed} failed"),
+        Some(f) => {
+            println!("{passed} passed, {failed} failed, {skipped} skipped");
+            // A typo in the filter must not pass silently.
+            if passed + failed == 0 {
+                eprintln!("error: no test name contains `{f}`");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     if failed > 0 {
         ExitCode::FAILURE
     } else {

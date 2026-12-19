@@ -42,6 +42,8 @@ flock run <file.flk> [args]  Check, then run a program (args: see std.env)
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
 flock test <file|folder>  Run every test_* function (see STDLIB.md)
+flock test <f> <name>     ...only the tests whose name contains <name>
+                          (or --filter <name>)
 flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)

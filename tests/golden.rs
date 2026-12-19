@@ -1008,6 +1008,76 @@ fn flock_test_reports_failures() {
     assert!(out.contains("1 passed, 1 failed"), "{out}");
 }
 
+// `flock test <path> <name>` and `--filter <name>` run only the tests whose
+// name contains <name>, report the rest as skipped, and fail when nothing
+// matched (so a typo doesn't pass silently).
+#[test]
+fn flock_test_filter() {
+    let dir = std::env::temp_dir().join(format!("flock-test-filter-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("bank_test.flk"),
+        "fn test_deposit() { assert_eq(1 + 1, 2) }\n\
+         fn test_deposit_twice() { assert_eq(2 + 2, 4) }\n\
+         fn test_withdraw() { assert(false) }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("other_test.flk"),
+        "fn test_other() { assert(false) }\n",
+    )
+    .unwrap();
+    let file = dir.join("bank_test.flk");
+    let file = file.to_str().unwrap();
+    let folder = dir.to_str().unwrap();
+
+    // A second word after the file.
+    let (ok, out, err) = flock_with_input(&["test", file, "deposit"], "");
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  ok    test_deposit\n"), "{out}");
+    assert!(out.contains("  ok    test_deposit_twice\n"), "{out}");
+    assert!(!out.contains("test_withdraw"), "{out}");
+    assert!(out.ends_with("2 passed, 0 failed, 1 skipped\n"), "{out}");
+
+    // `--filter` on a folder, before or after the path; a file with no
+    // matching test isn't listed.
+    for args in [
+        ["test", "--filter", "deposit_twice", folder],
+        ["test", folder, "--filter", "deposit_twice"],
+    ] {
+        let (ok, out, err) = flock_with_input(&args, "");
+        assert!(ok, "{args:?}: {out}{err}");
+        assert!(out.contains("  ok    test_deposit_twice\n"), "{out}");
+        assert!(!out.contains("other_test.flk"), "{out}");
+        assert!(out.ends_with("1 passed, 0 failed, 3 skipped\n"), "{out}");
+    }
+    let (ok, out, _) = flock_with_input(&["test", folder, "--filter=withdraw"], "");
+    assert!(!ok, "a failing test still fails the run:\n{out}");
+    assert!(out.contains("  FAIL  test_withdraw (line 3)"), "{out}");
+    assert!(out.ends_with("0 passed, 1 failed, 3 skipped\n"), "{out}");
+
+    // Nothing matched: an error, not a silent pass.
+    let (ok, out, err) = flock_with_input(&["test", folder, "depsoit"], "");
+    assert!(!ok, "{out}{err}");
+    assert!(out.ends_with("0 passed, 0 failed, 4 skipped\n"), "{out}");
+    assert!(
+        err.contains("error: no test name contains `depsoit`"),
+        "{err}"
+    );
+
+    // Bad arguments are reported, not read as a path.
+    let (ok, _, err) = flock_with_input(&["test", folder, "--filter"], "");
+    assert!(!ok);
+    assert!(err.contains("`--filter` needs a name"), "{err}");
+    let (ok, _, err) = flock_with_input(&["test", folder, "a", "b"], "");
+    assert!(!ok);
+    assert!(err.contains("`flock test` takes one name filter"), "{err}");
+    let (ok, _, err) = flock_with_input(&["test", folder, "--filtr", "a"], "");
+    assert!(!ok);
+    assert!(err.contains("unknown option `--filtr`"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // `flock run file.flk a b`: the words after the file are `env.args()`.
 #[test]
 fn program_arguments() {

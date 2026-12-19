@@ -134,7 +134,7 @@ match count_words("notes.txt") {
 }
 ```
 
-Modules (`import`, `pub`), string interpolation, maps, sets, tuples, seeded random numbers, JSON and files: see [docs/STDLIB.md](docs/STDLIB.md). `flock test tests/std/` runs the library's own tests.
+Modules (`import`, `pub`), string interpolation, maps, sets, tuples, seeded random numbers, JSON and files: see [docs/STDLIB.md](docs/STDLIB.md). `flock test tests/std/` runs the library's own tests; `flock test tests/std/ sort` runs only the ones whose name contains `sort`.
 
 ## Pods
 
