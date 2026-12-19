@@ -1,43 +1,62 @@
 // std.list: working with arrays. Every function returns a new array.
 
+// Sorted, smallest first (numbers or strings); NaNs go last.
 pub extern fn sort[T: ord](xs: [T]) -> [T]
 // Sorted by `key(x)`; equal keys keep their order.
 pub extern fn sort_by[T, K: ord](xs: [T], key: fn(T) -> K) -> [T]
+// The elements in reverse order.
 pub extern fn reverse[T](xs: [T]) -> [T]
 // The elements from `start` up to (not including) `end`, kept inside the array.
 pub extern fn slice[T](xs: [T], start: int, end: int) -> [T]
+// `xs` then `ys` (`xs + ys` does the same).
 pub extern fn concat[T](xs: [T], ys: [T]) -> [T]
+// Pairs of elements, one from each array, as long as the shorter one.
 pub extern fn zip[A, B](xs: [A], ys: [B]) -> [(A, B)]
+// Each element with its position.
 pub extern fn enumerate[T](xs: [T]) -> [(int, T)]
+// Whether `f(x)` is true for some element; stops at the first true.
 pub extern fn any[T](xs: [T], f: fn(T) -> bool) -> bool
+// Whether `f(x)` is true for every element; stops at the first false.
 pub extern fn all[T](xs: [T], f: fn(T) -> bool) -> bool
+// The first element where `f(x)` is true, or None.
 pub extern fn find[T](xs: [T], f: fn(T) -> bool) -> Option[T]
+// The position of the first element where `f(x)` is true, or None.
 pub extern fn index_of[T](xs: [T], f: fn(T) -> bool) -> Option[int]
+// The numbers added up (0, or 0.0 for floats, when empty).
 pub extern fn sum[T: num](xs: [T]) -> T
+// The numbers multiplied together (1, or 1.0 for floats, when empty).
 pub extern fn product[T: num](xs: [T]) -> T
 // The first of each value, in order.
 pub extern fn unique[T](xs: [T]) -> [T]
+// The inner arrays joined into one.
 pub extern fn flatten[T](xss: [[T]]) -> [T]
+// The first `n` elements (all of them if there are fewer).
 pub extern fn take[T](xs: [T], n: int) -> [T]
+// The elements after the first `n`.
 pub extern fn drop[T](xs: [T], n: int) -> [T]
+// Pieces of `size` elements (the last can be shorter).
 pub extern fn chunks[T](xs: [T], size: int) -> [[T]]
 // A copy with element `i` replaced.
 pub extern fn set_at[T](xs: [T], i: int, x: T) -> [T]
 // `x`, `n` times.
 pub extern fn repeat[T](x: T, n: int) -> [T]
 
+// The first element, or None when empty.
 pub fn first[T](xs: [T]) -> Option[T] {
   if len(xs) == 0 { return None }
   return Some(xs[0])
 }
 
+// The last element, or None when empty.
 pub fn last[T](xs: [T]) -> Option[T] {
   if len(xs) == 0 { return None }
   return Some(xs[len(xs) - 1])
 }
 
+// How many elements `f(x)` is true for.
 pub fn count[T](xs: [T], f: fn(T) -> bool) -> int {
   return len(filter(xs, f))
 }
 
+// Whether the array has no elements.
 pub fn is_empty[T](xs: [T]) -> bool { return len(xs) == 0 }

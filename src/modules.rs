@@ -581,6 +581,160 @@ fn decode_bundle(rest: &str) -> (String, HashMap<String, String>, String) {
 mod tests {
     use super::*;
 
+    /// Every `pub fn` / `pub extern fn` in a std source: its name, its
+    /// signature (the declaration without `pub extern fn` and the body) and
+    /// the `//` comment lines directly above it, joined by spaces. The
+    /// generator in `vscode-flock/scripts/gen-std-docs.js` reads the files
+    /// the same way.
+    fn std_fns(text: &str) -> Vec<(String, String, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line
+                .strip_prefix("pub extern fn ")
+                .or_else(|| line.strip_prefix("pub fn "))
+            else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            // The signature ends at the body's `{`, which is at depth 0 and
+            // doesn't follow `->` (a map return type, `-> {K: V}`, does).
+            let mut sig = String::new();
+            let mut depth = 0i32;
+            for c in rest.chars() {
+                match c {
+                    '{' if depth == 0 && !sig.trim_end().ends_with("->") => break,
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+                sig.push(c);
+            }
+            let mut doc = Vec::new();
+            for above in lines[..i].iter().rev() {
+                let Some(c) = above.trim().strip_prefix("//") else {
+                    break;
+                };
+                doc.push(c.strip_prefix(' ').unwrap_or(c).trim_end());
+            }
+            doc.reverse();
+            out.push((name, sig.trim().to_string(), doc.join(" ")));
+        }
+        out
+    }
+
+    // Every public std function says what it does, in a comment directly
+    // above it: the editor's hover and completion docs come from these.
+    #[test]
+    fn every_public_std_function_has_a_doc_comment() {
+        let mut missing = Vec::new();
+        for (module, text) in STD {
+            for (name, _, doc) in std_fns(text) {
+                if doc.trim().is_empty() {
+                    missing.push(format!("std.{module}.{name}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "these public std functions need a `// ...` comment directly above them \
+             (see docs/STDLIB.md): {}",
+            missing.join(", ")
+        );
+    }
+
+    #[test]
+    fn std_fns_reads_signatures_and_comments() {
+        let text = "// Two\n// lines.\npub extern fn a[T](xs: [T]) -> [T]\n\n\
+                    pub fn b(m: {str: int}) -> {str: int} { return m }\n\
+                    fn hidden() {}\n";
+        assert_eq!(
+            std_fns(text),
+            vec![
+                (
+                    "a".into(),
+                    "a[T](xs: [T]) -> [T]".into(),
+                    "Two lines.".into()
+                ),
+                (
+                    "b".into(),
+                    "b(m: {str: int}) -> {str: int}".into(),
+                    String::new()
+                ),
+            ]
+        );
+    }
+
+    /// `s` as a JSON string, escaped the way JavaScript's `JSON.stringify`
+    /// does it.
+    fn json_str(s: &str) -> String {
+        let mut out = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\u{8}' => out.push_str("\\b"),
+                '\u{c}' => out.push_str("\\f"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    // vscode-flock/std-docs.json is generated from std/*.flk and committed.
+    // This fails when a std function (or its comment) changes without
+    // running `node vscode-flock/scripts/gen-std-docs.js`.
+    #[test]
+    fn editor_std_docs_are_up_to_date() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vscode-flock/std-docs.json");
+        let json = std::fs::read_to_string(&path).expect("vscode-flock/std-docs.json exists");
+        let json = json.replace("\r\n", "\n");
+        let mut stale = Vec::new();
+        let mut total = 0;
+        for (module, text) in STD {
+            for (name, sig, doc) in std_fns(text) {
+                total += 1;
+                let entry = format!(
+                    "{{\"module\":{},\"name\":{},\"kind\":\"function\",\"signature\":{},\"doc\":{}}}",
+                    json_str(module),
+                    json_str(&name),
+                    json_str(&sig),
+                    json_str(&doc)
+                );
+                if !json.contains(&entry) {
+                    stale.push(format!("std.{module}.{name}"));
+                }
+            }
+        }
+        let listed = json.matches("\"kind\":\"function\"").count();
+        assert!(
+            stale.is_empty() && listed == total,
+            "vscode-flock/std-docs.json is out of date ({listed} functions listed, \
+             {total} in std; missing or changed: {}). Run `node vscode-flock/scripts/gen-std-docs.js`.",
+            stale.join(", ")
+        );
+        // Every built-in a program can call is there too.
+        for name in crate::check::BUILTINS {
+            if name.starts_with('#') {
+                continue;
+            }
+            let entry = format!("{{\"name\":{},\"kind\":\"builtin\"", json_str(name));
+            assert!(
+                json.contains(&entry),
+                "built-in `{name}` is missing from vscode-flock/std-docs.json; \
+                 add it to BUILTINS in vscode-flock/scripts/gen-std-docs.js"
+            );
+        }
+    }
+
     // The "add `import std.list`" hint for a method call: whole names only,
     // `pub` functions only, standard-library modules only.
     #[test]

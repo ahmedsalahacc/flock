@@ -19,6 +19,7 @@ pub enum Json {
   Obj({str: Json}),
 }
 
+// The JSON value in `text`, or Err saying what is wrong and where. Nesting deeper than 500 is an Err.
 pub fn parse(text: str) -> Result[Json, str] {
   // Work on an array of characters: indexing it is O(1) whatever the
   // text contains, so parsing is linear.
@@ -42,6 +43,7 @@ pub fn field(j: Json, key: str) -> Option[Json] {
   }
 }
 
+// Compact JSON text, object keys sorted. inf and NaN are written as null.
 pub fn stringify(j: Json) -> str {
   return match j {
     Null => "null",

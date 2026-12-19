@@ -1,18 +1,32 @@
 {
   "name": "flock-lang",
   "displayName": "Flock",
-  "description": "Syntax highlighting for the Flock language (.flk)",
+  "description": "Syntax highlighting, hover docs, completion and snippets for the Flock language (.flk)",
   "version": "0.0.1",
   "publisher": "flock-lang",
   "license": "MIT",
-  "engines": { "vscode": "^1.60.0" },
-  "categories": ["Programming Languages"],
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:flock"
+  ],
   "contributes": {
     "languages": [
       {
         "id": "flock",
-        "aliases": ["Flock", "flock"],
-        "extensions": [".flk"],
+        "aliases": [
+          "Flock",
+          "flock"
+        ],
+        "extensions": [
+          ".flk"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -22,6 +36,16 @@
         "scopeName": "source.flock",
         "path": "./syntaxes/flock.tmLanguage.json"
       }
+    ],
+    "snippets": [
+      {
+        "language": "flock",
+        "path": "./snippets/flock.json"
+      }
     ]
+  },
+  "scripts": {
+    "generate": "node scripts/gen-std-docs.js",
+    "test": "node --test"
   }
 }

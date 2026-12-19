@@ -1,0 +1,627 @@
+{
+  "env.args": {
+    "prefix": "args",
+    "body": "env.args()",
+    "description": "args() -> [str]\n\nThe words after the file name: `flock run main.flk a b` gives [\"a\", \"b\"]. (needs import std.env)"
+  },
+  "env.env": {
+    "prefix": "env",
+    "body": "env.env(${1:name})",
+    "description": "env(name: str) -> Option[str]\n\nAn environment variable, or None. (needs import std.env)"
+  },
+  "fs.read_file": {
+    "prefix": "read_file",
+    "body": "fs.read_file(${1:path})",
+    "description": "read_file(path: str) -> Result[str, str]\n\nThe whole file as text. (needs import std.fs)"
+  },
+  "fs.write_file": {
+    "prefix": "write_file",
+    "body": "fs.write_file(${1:path}, ${2:text})",
+    "description": "write_file(path: str, text: str) -> Result[(), str]\n\nCreates the file, or replaces what it had. (needs import std.fs)"
+  },
+  "fs.append_file": {
+    "prefix": "append_file",
+    "body": "fs.append_file(${1:path}, ${2:text})",
+    "description": "append_file(path: str, text: str) -> Result[(), str]\n\nAdds to the end of the file (creating it if needed). (needs import std.fs)"
+  },
+  "fs.exists": {
+    "prefix": "exists",
+    "body": "fs.exists(${1:path})",
+    "description": "exists(path: str) -> bool\n\nWhether a file or folder is at `path`. (needs import std.fs)"
+  },
+  "fs.list_dir": {
+    "prefix": "list_dir",
+    "body": "fs.list_dir(${1:path})",
+    "description": "list_dir(path: str) -> Result[[str], str]\n\nThe names in a folder, sorted. (needs import std.fs)"
+  },
+  "fs.remove": {
+    "prefix": "remove",
+    "body": "fs.remove(${1:path})",
+    "description": "remove(path: str) -> Result[(), str]\n\nDeletes a file (or an empty folder). (needs import std.fs)"
+  },
+  "fs.read_lines": {
+    "prefix": "read_lines",
+    "body": "fs.read_lines(${1:path})",
+    "description": "read_lines(path: str) -> Result[[str], str]\n\nThe file's lines, without their line endings. (needs import std.fs)"
+  },
+  "io.print": {
+    "prefix": "print",
+    "body": "io.print(${1:text})",
+    "description": "print(text: str)\n\nPrints the text without a newline after it. (needs import std.io)"
+  },
+  "io.eprint": {
+    "prefix": "eprint",
+    "body": "io.eprint(${1:text})",
+    "description": "eprint(text: str)\n\nPrints the text and a newline to standard error. (needs import std.io)"
+  },
+  "io.read_line": {
+    "prefix": "read_line",
+    "body": "io.read_line()",
+    "description": "read_line() -> Option[str]\n\nThe next line typed (or piped) in, without its newline; None at the end of the input. (needs import std.io)"
+  },
+  "json.parse": {
+    "prefix": "parse",
+    "body": "json.parse(${1:text})",
+    "description": "parse(text: str) -> Result[Json, str]\n\nThe JSON value in `text`, or Err saying what is wrong and where. Nesting deeper than 500 is an Err. (needs import std.json)"
+  },
+  "json.field": {
+    "prefix": "field",
+    "body": "json.field(${1:j}, ${2:key})",
+    "description": "field(j: Json, key: str) -> Option[Json]\n\nThe value of `key` in an object (None for a missing key or a non-object). (needs import std.json)"
+  },
+  "json.stringify": {
+    "prefix": "stringify",
+    "body": "json.stringify(${1:j})",
+    "description": "stringify(j: Json) -> str\n\nCompact JSON text, object keys sorted. inf and NaN are written as null. (needs import std.json)"
+  },
+  "list.sort": {
+    "prefix": "sort",
+    "body": "list.sort(${1:xs})",
+    "description": "sort[T: ord](xs: [T]) -> [T]\n\nSorted, smallest first (numbers or strings); NaNs go last. (needs import std.list)"
+  },
+  "list.sort_by": {
+    "prefix": "sort_by",
+    "body": "list.sort_by(${1:xs}, ${2:key})",
+    "description": "sort_by[T, K: ord](xs: [T], key: fn(T) -> K) -> [T]\n\nSorted by `key(x)`; equal keys keep their order. (needs import std.list)"
+  },
+  "list.reverse": {
+    "prefix": "reverse",
+    "body": "list.reverse(${1:xs})",
+    "description": "reverse[T](xs: [T]) -> [T]\n\nThe elements in reverse order. (needs import std.list)"
+  },
+  "list.slice": {
+    "prefix": "slice",
+    "body": "list.slice(${1:xs}, ${2:start}, ${3:end})",
+    "description": "slice[T](xs: [T], start: int, end: int) -> [T]\n\nThe elements from `start` up to (not including) `end`, kept inside the array. (needs import std.list)"
+  },
+  "list.concat": {
+    "prefix": "concat",
+    "body": "list.concat(${1:xs}, ${2:ys})",
+    "description": "concat[T](xs: [T], ys: [T]) -> [T]\n\n`xs` then `ys` (`xs + ys` does the same). (needs import std.list)"
+  },
+  "list.zip": {
+    "prefix": "zip",
+    "body": "list.zip(${1:xs}, ${2:ys})",
+    "description": "zip[A, B](xs: [A], ys: [B]) -> [(A, B)]\n\nPairs of elements, one from each array, as long as the shorter one. (needs import std.list)"
+  },
+  "list.enumerate": {
+    "prefix": "enumerate",
+    "body": "list.enumerate(${1:xs})",
+    "description": "enumerate[T](xs: [T]) -> [(int, T)]\n\nEach element with its position. (needs import std.list)"
+  },
+  "list.any": {
+    "prefix": "any",
+    "body": "list.any(${1:xs}, ${2:f})",
+    "description": "any[T](xs: [T], f: fn(T) -> bool) -> bool\n\nWhether `f(x)` is true for some element; stops at the first true. (needs import std.list)"
+  },
+  "list.all": {
+    "prefix": "all",
+    "body": "list.all(${1:xs}, ${2:f})",
+    "description": "all[T](xs: [T], f: fn(T) -> bool) -> bool\n\nWhether `f(x)` is true for every element; stops at the first false. (needs import std.list)"
+  },
+  "list.find": {
+    "prefix": "find",
+    "body": "list.find(${1:xs}, ${2:f})",
+    "description": "find[T](xs: [T], f: fn(T) -> bool) -> Option[T]\n\nThe first element where `f(x)` is true, or None. (needs import std.list)"
+  },
+  "list.index_of": {
+    "prefix": "index_of",
+    "body": "list.index_of(${1:xs}, ${2:f})",
+    "description": "index_of[T](xs: [T], f: fn(T) -> bool) -> Option[int]\n\nThe position of the first element where `f(x)` is true, or None. (needs import std.list)"
+  },
+  "list.sum": {
+    "prefix": "sum",
+    "body": "list.sum(${1:xs})",
+    "description": "sum[T: num](xs: [T]) -> T\n\nThe numbers added up (0, or 0.0 for floats, when empty). (needs import std.list)"
+  },
+  "list.product": {
+    "prefix": "product",
+    "body": "list.product(${1:xs})",
+    "description": "product[T: num](xs: [T]) -> T\n\nThe numbers multiplied together (1, or 1.0 for floats, when empty). (needs import std.list)"
+  },
+  "list.unique": {
+    "prefix": "unique",
+    "body": "list.unique(${1:xs})",
+    "description": "unique[T](xs: [T]) -> [T]\n\nThe first of each value, in order. (needs import std.list)"
+  },
+  "list.flatten": {
+    "prefix": "flatten",
+    "body": "list.flatten(${1:xss})",
+    "description": "flatten[T](xss: [[T]]) -> [T]\n\nThe inner arrays joined into one. (needs import std.list)"
+  },
+  "list.take": {
+    "prefix": "take",
+    "body": "list.take(${1:xs}, ${2:n})",
+    "description": "take[T](xs: [T], n: int) -> [T]\n\nThe first `n` elements (all of them if there are fewer). (needs import std.list)"
+  },
+  "list.drop": {
+    "prefix": "drop",
+    "body": "list.drop(${1:xs}, ${2:n})",
+    "description": "drop[T](xs: [T], n: int) -> [T]\n\nThe elements after the first `n`. (needs import std.list)"
+  },
+  "list.chunks": {
+    "prefix": "chunks",
+    "body": "list.chunks(${1:xs}, ${2:size})",
+    "description": "chunks[T](xs: [T], size: int) -> [[T]]\n\nPieces of `size` elements (the last can be shorter). (needs import std.list)"
+  },
+  "list.set_at": {
+    "prefix": "set_at",
+    "body": "list.set_at(${1:xs}, ${2:i}, ${3:x})",
+    "description": "set_at[T](xs: [T], i: int, x: T) -> [T]\n\nA copy with element `i` replaced. (needs import std.list)"
+  },
+  "list.repeat": {
+    "prefix": "repeat",
+    "body": "list.repeat(${1:x}, ${2:n})",
+    "description": "repeat[T](x: T, n: int) -> [T]\n\n`x`, `n` times. (needs import std.list)"
+  },
+  "list.first": {
+    "prefix": "first",
+    "body": "list.first(${1:xs})",
+    "description": "first[T](xs: [T]) -> Option[T]\n\nThe first element, or None when empty. (needs import std.list)"
+  },
+  "list.last": {
+    "prefix": "last",
+    "body": "list.last(${1:xs})",
+    "description": "last[T](xs: [T]) -> Option[T]\n\nThe last element, or None when empty. (needs import std.list)"
+  },
+  "list.count": {
+    "prefix": "count",
+    "body": "list.count(${1:xs}, ${2:f})",
+    "description": "count[T](xs: [T], f: fn(T) -> bool) -> int\n\nHow many elements `f(x)` is true for. (needs import std.list)"
+  },
+  "list.is_empty": {
+    "prefix": "is_empty",
+    "body": "list.is_empty(${1:xs})",
+    "description": "is_empty[T](xs: [T]) -> bool\n\nWhether the array has no elements. (needs import std.list)"
+  },
+  "map.entries": {
+    "prefix": "entries",
+    "body": "map.entries(${1:m})",
+    "description": "entries[K, V](m: {K: V}) -> [(K, V)]\n\nThe `(key, value)` pairs, in key order. (needs import std.map)"
+  },
+  "map.merge": {
+    "prefix": "merge",
+    "body": "map.merge(${1:a}, ${2:b})",
+    "description": "merge[K, V](a: {K: V}, b: {K: V}) -> {K: V}\n\nBoth maps' keys; where both have a key, `b`'s value wins. (needs import std.map)"
+  },
+  "map.from_entries": {
+    "prefix": "from_entries",
+    "body": "map.from_entries(${1:pairs})",
+    "description": "from_entries[K, V](pairs: [(K, V)]) -> {K: V}\n\nA map from `(key, value)` pairs (a later pair wins). (needs import std.map)"
+  },
+  "map.get_or": {
+    "prefix": "get_or",
+    "body": "map.get_or(${1:m}, ${2:k}, ${3:default})",
+    "description": "get_or[K, V](m: {K: V}, k: K, default: V) -> V\n\n`m[k]`, or `default` if `k` isn't there. (needs import std.map)"
+  },
+  "math.floor": {
+    "prefix": "floor",
+    "body": "math.floor(${1:x})",
+    "description": "floor(x: float) -> float\n\n`x` rounded down, as a float (use `int(...)` for an int). (needs import std.math)"
+  },
+  "math.ceil": {
+    "prefix": "ceil",
+    "body": "math.ceil(${1:x})",
+    "description": "ceil(x: float) -> float\n\n`x` rounded up, as a float (use `int(...)` for an int). (needs import std.math)"
+  },
+  "math.round": {
+    "prefix": "round",
+    "body": "math.round(${1:x})",
+    "description": "round(x: float) -> float\n\n`x` rounded to the nearest whole number (halves away from zero), as a float. (needs import std.math)"
+  },
+  "math.trunc": {
+    "prefix": "trunc",
+    "body": "math.trunc(${1:x})",
+    "description": "trunc(x: float) -> float\n\n`x` without its fraction (toward zero), as a float. (needs import std.math)"
+  },
+  "math.log": {
+    "prefix": "log",
+    "body": "math.log(${1:x})",
+    "description": "log(x: float) -> float\n\nThe natural logarithm: -inf for 0, NaN below 0. (needs import std.math)"
+  },
+  "math.log2": {
+    "prefix": "log2",
+    "body": "math.log2(${1:x})",
+    "description": "log2(x: float) -> float\n\nThe base-2 logarithm: -inf for 0, NaN below 0. (needs import std.math)"
+  },
+  "math.log10": {
+    "prefix": "log10",
+    "body": "math.log10(${1:x})",
+    "description": "log10(x: float) -> float\n\nThe base-10 logarithm: -inf for 0, NaN below 0. (needs import std.math)"
+  },
+  "math.sin": {
+    "prefix": "sin",
+    "body": "math.sin(${1:x})",
+    "description": "sin(x: float) -> float\n\nThe sine of `x` radians. (needs import std.math)"
+  },
+  "math.cos": {
+    "prefix": "cos",
+    "body": "math.cos(${1:x})",
+    "description": "cos(x: float) -> float\n\nThe cosine of `x` radians. (needs import std.math)"
+  },
+  "math.tan": {
+    "prefix": "tan",
+    "body": "math.tan(${1:x})",
+    "description": "tan(x: float) -> float\n\nThe tangent of `x` radians. (needs import std.math)"
+  },
+  "math.asin": {
+    "prefix": "asin",
+    "body": "math.asin(${1:x})",
+    "description": "asin(x: float) -> float\n\nThe angle in radians whose sine is `x`. (needs import std.math)"
+  },
+  "math.acos": {
+    "prefix": "acos",
+    "body": "math.acos(${1:x})",
+    "description": "acos(x: float) -> float\n\nThe angle in radians whose cosine is `x`. (needs import std.math)"
+  },
+  "math.atan": {
+    "prefix": "atan",
+    "body": "math.atan(${1:x})",
+    "description": "atan(x: float) -> float\n\nThe angle in radians whose tangent is `x`. (needs import std.math)"
+  },
+  "math.atan2": {
+    "prefix": "atan2",
+    "body": "math.atan2(${1:y}, ${2:x})",
+    "description": "atan2(y: float, x: float) -> float\n\nThe angle in radians from the x axis to the point (x, y). (needs import std.math)"
+  },
+  "math.hypot": {
+    "prefix": "hypot",
+    "body": "math.hypot(${1:x}, ${2:y})",
+    "description": "hypot(x: float, y: float) -> float\n\nThe length of (x, y): sqrt(x * x + y * y). (needs import std.math)"
+  },
+  "math.clamp": {
+    "prefix": "clamp",
+    "body": "math.clamp(${1:x}, ${2:lo}, ${3:hi})",
+    "description": "clamp[T: num](x: T, lo: T, hi: T) -> T\n\n`x`, moved into the range `lo` to `hi`. (needs import std.math)"
+  },
+  "math.sign": {
+    "prefix": "sign",
+    "body": "math.sign(${1:x})",
+    "description": "sign[T: num](x: T) -> T\n\n-1, 0 or 1 (of the same type as `x`). (needs import std.math)"
+  },
+  "math.is_nan": {
+    "prefix": "is_nan",
+    "body": "math.is_nan(${1:x})",
+    "description": "is_nan[T: num](x: T) -> bool\n\nWhether `x` is NaN, the only value not equal to itself (an int never is). (needs import std.math)"
+  },
+  "math.is_inf": {
+    "prefix": "is_inf",
+    "body": "math.is_inf(${1:x})",
+    "description": "is_inf[T: num](x: T) -> bool\n\nWhether `x` is inf or -inf (an int never is). (needs import std.math)"
+  },
+  "math.is_finite": {
+    "prefix": "is_finite",
+    "body": "math.is_finite(${1:x})",
+    "description": "is_finite[T: num](x: T) -> bool\n\nWhether `x` is neither NaN nor inf nor -inf (an int always is). (needs import std.math)"
+  },
+  "math.div": {
+    "prefix": "div",
+    "body": "math.div(${1:a}, ${2:b})",
+    "description": "div(a: int, b: int) -> int\n\nEuclidean integer division, so `a == div(a, b) * b + mod(a, b)` with `mod` never negative: div(-7, 2) is -4, and div(7, -3) is -2. Division by zero is an error. (needs import std.math)"
+  },
+  "math.mod": {
+    "prefix": "mod",
+    "body": "math.mod(${1:a}, ${2:b})",
+    "description": "mod(a: int, b: int) -> int\n\nThe Euclidean remainder of `a / b`, never negative: mod(-7, 2) is 1, mod(7, -3) is 1. (needs import std.math)"
+  },
+  "math.lerp": {
+    "prefix": "lerp",
+    "body": "math.lerp(${1:a}, ${2:b}, ${3:t})",
+    "description": "lerp(a: float, b: float, t: float) -> float\n\nThe value `t` of the way from `a` to `b` (t = 0.0 gives a, 1.0 gives b). (needs import std.math)"
+  },
+  "math.radians": {
+    "prefix": "radians",
+    "body": "math.radians(${1:degrees})",
+    "description": "radians(degrees: float) -> float\n\nDegrees to radians. (needs import std.math)"
+  },
+  "math.degrees": {
+    "prefix": "degrees",
+    "body": "math.degrees(${1:radians})",
+    "description": "degrees(radians: float) -> float\n\nRadians to degrees. (needs import std.math)"
+  },
+  "pods.await_all": {
+    "prefix": "await_all",
+    "body": "pods.await_all(${1:fs})",
+    "description": "await_all[T](fs: [Future[T]]) -> [T]\n\nWaits for every future, and gives their values in the same order. (needs import std.pods)"
+  },
+  "pods.await_any": {
+    "prefix": "await_any",
+    "body": "pods.await_any(${1:fs})",
+    "description": "await_any[T](fs: [Future[T]]) -> (int, T)\n\nWaits for the first future to finish: its position and value. (needs import std.pods)"
+  },
+  "pods.await_timeout": {
+    "prefix": "await_timeout",
+    "body": "pods.await_timeout(${1:f}, ${2:seconds})",
+    "description": "await_timeout[T](f: Future[T], seconds: float) -> Option[T]\n\nThe future's value, or None if it isn't done within `seconds` (the pod keeps running; you can await it again later). (needs import std.pods)"
+  },
+  "pods.cores": {
+    "prefix": "cores",
+    "body": "pods.cores()",
+    "description": "cores() -> int\n\nHow many threads this computer can run at once. (needs import std.pods)"
+  },
+  "pods.pmap": {
+    "prefix": "pmap",
+    "body": "pods.pmap(${1:xs}, ${2:f})",
+    "description": "pmap[A, B](xs: [A], f: fn(A) -> B) -> [B]\n\nLike `map`, with the work split across thread pods, one part per core. The results are in the same order as `xs`. (needs import std.pods)"
+  },
+  "random.random_seed": {
+    "prefix": "random_seed",
+    "body": "random.random_seed()",
+    "description": "random_seed() -> int\n\nA seed from the operating system: different on every run. (needs import std.random)"
+  },
+  "random.new": {
+    "prefix": "new",
+    "body": "random.new(${1:seed})",
+    "description": "new(seed: int) -> Rng\n\nA generator that starts from `seed`. (needs import std.random)"
+  },
+  "random.next": {
+    "prefix": "next",
+    "body": "random.next(${1:rng})",
+    "description": "next(rng: Rng) -> (int, Rng)\n\nA number from 0 up to 2^63 - 1. (needs import std.random)"
+  },
+  "random.next_int": {
+    "prefix": "next_int",
+    "body": "random.next_int(${1:rng}, ${2:lo}, ${3:hi})",
+    "description": "next_int(rng: Rng, lo: int, hi: int) -> (int, Rng)\n\nA whole number from `lo` to `hi`, both included. (needs import std.random)"
+  },
+  "random.next_float": {
+    "prefix": "next_float",
+    "body": "random.next_float(${1:rng})",
+    "description": "next_float(rng: Rng) -> (float, Rng)\n\nA number from 0.0 up to (not including) 1.0. (needs import std.random)"
+  },
+  "random.shuffle": {
+    "prefix": "shuffle",
+    "body": "random.shuffle(${1:rng}, ${2:xs})",
+    "description": "shuffle[T](rng: Rng, xs: [T]) -> ([T], Rng)\n\nThe elements in a random order. (needs import std.random)"
+  },
+  "random.choice": {
+    "prefix": "choice",
+    "body": "random.choice(${1:rng}, ${2:xs})",
+    "description": "choice[T](rng: Rng, xs: [T]) -> (T, Rng)\n\nOne element, picked at random (the array must not be empty). (needs import std.random)"
+  },
+  "string.split": {
+    "prefix": "split",
+    "body": "string.split(${1:s}, ${2:sep})",
+    "description": "split(s: str, sep: str) -> [str]\n\nThe parts between each `sep`: split(\"a,,b\", \",\") is [\"a\", \"\", \"b\"]. An empty `sep` gives the characters. (needs import std.string)"
+  },
+  "string.join": {
+    "prefix": "join",
+    "body": "string.join(${1:parts}, ${2:sep})",
+    "description": "join(parts: [str], sep: str) -> str\n\nThe parts with `sep` between them. (needs import std.string)"
+  },
+  "string.trim": {
+    "prefix": "trim",
+    "body": "string.trim(${1:s})",
+    "description": "trim(s: str) -> str\n\n`s` without spaces, tabs and line breaks at either end. (needs import std.string)"
+  },
+  "string.replace": {
+    "prefix": "replace",
+    "body": "string.replace(${1:s}, ${2:old}, ${3:new})",
+    "description": "replace(s: str, old: str, new: str) -> str\n\n`s` with every `old` replaced by `new`. (needs import std.string)"
+  },
+  "string.starts_with": {
+    "prefix": "starts_with",
+    "body": "string.starts_with(${1:s}, ${2:prefix})",
+    "description": "starts_with(s: str, prefix: str) -> bool\n\nWhether `s` starts with `prefix`. (needs import std.string)"
+  },
+  "string.ends_with": {
+    "prefix": "ends_with",
+    "body": "string.ends_with(${1:s}, ${2:suffix})",
+    "description": "ends_with(s: str, suffix: str) -> bool\n\nWhether `s` ends with `suffix`. (needs import std.string)"
+  },
+  "string.upper": {
+    "prefix": "upper",
+    "body": "string.upper(${1:s})",
+    "description": "upper(s: str) -> str\n\n`s` in upper case. (needs import std.string)"
+  },
+  "string.lower": {
+    "prefix": "lower",
+    "body": "string.lower(${1:s})",
+    "description": "lower(s: str) -> str\n\n`s` in lower case. (needs import std.string)"
+  },
+  "string.repeat": {
+    "prefix": "repeat",
+    "body": "string.repeat(${1:s}, ${2:n})",
+    "description": "repeat(s: str, n: int) -> str\n\n`s`, `n` times (up to 268,435,456 characters in all). (needs import std.string)"
+  },
+  "string.slice": {
+    "prefix": "slice",
+    "body": "string.slice(${1:s}, ${2:start}, ${3:end})",
+    "description": "slice(s: str, start: int, end: int) -> str\n\nThe characters from `start` up to (not including) `end`, kept inside the string. (needs import std.string)"
+  },
+  "string.find": {
+    "prefix": "find",
+    "body": "string.find(${1:s}, ${2:part})",
+    "description": "find(s: str, part: str) -> Option[int]\n\nWhere `part` first appears, or None. (needs import std.string)"
+  },
+  "string.chars": {
+    "prefix": "chars",
+    "body": "string.chars(${1:s})",
+    "description": "chars(s: str) -> [str]\n\nEach character, as a one-character string. (needs import std.string)"
+  },
+  "string.parse_int": {
+    "prefix": "parse_int",
+    "body": "string.parse_int(${1:s})",
+    "description": "parse_int(s: str) -> Result[int, str]\n\nThe int in `s` (spaces around it are fine), or Err with a message if it isn't one. (needs import std.string)"
+  },
+  "string.parse_float": {
+    "prefix": "parse_float",
+    "body": "string.parse_float(${1:s})",
+    "description": "parse_float(s: str) -> Result[float, str]\n\nThe float in `s` (spaces around it are fine), or Err with a message if it isn't one. (needs import std.string)"
+  },
+  "string.char_code": {
+    "prefix": "char_code",
+    "body": "string.char_code(${1:c})",
+    "description": "char_code(c: str) -> int\n\nThe Unicode number of a string's first character. (needs import std.string)"
+  },
+  "string.from_char_code": {
+    "prefix": "from_char_code",
+    "body": "string.from_char_code(${1:n})",
+    "description": "from_char_code(n: int) -> str\n\nThe character with Unicode number `n`. (needs import std.string)"
+  },
+  "string.fixed": {
+    "prefix": "fixed",
+    "body": "string.fixed(${1:x}, ${2:digits})",
+    "description": "fixed[T: num](x: T, digits: int) -> str\n\nA number as text, in a chosen format (`show` and \"{x}\" pick one for you): `fixed(3.14159, 2)` is \"3.14\", always with that many decimals. (needs import std.string)"
+  },
+  "string.sci": {
+    "prefix": "sci",
+    "body": "string.sci(${1:x})",
+    "description": "sci[T: num](x: T) -> str\n\nWith an exponent: `sci(1500.0)` is \"1.5e3\". (needs import std.string)"
+  },
+  "string.full": {
+    "prefix": "full",
+    "body": "string.full(${1:x})",
+    "description": "full[T: num](x: T) -> str\n\nEvery digit, never an exponent: `full(1e20)` is \"100000000000000000000.0\". (needs import std.string)"
+  },
+  "string.contains": {
+    "prefix": "contains",
+    "body": "string.contains(${1:s}, ${2:part})",
+    "description": "contains(s: str, part: str) -> bool\n\nWhether `part` appears in `s`. (needs import std.string)"
+  },
+  "string.is_empty": {
+    "prefix": "is_empty",
+    "body": "string.is_empty(${1:s})",
+    "description": "is_empty(s: str) -> bool\n\nWhether `s` has no characters. (needs import std.string)"
+  },
+  "string.lines": {
+    "prefix": "lines",
+    "body": "string.lines(${1:s})",
+    "description": "lines(s: str) -> [str]\n\nThe lines of a text, without their line endings. (needs import std.string)"
+  },
+  "string.is_digit": {
+    "prefix": "is_digit",
+    "body": "string.is_digit(${1:c})",
+    "description": "is_digit(c: str) -> bool\n\nWhether `c` is one digit, 0 to 9. (needs import std.string)"
+  },
+  "string.is_space": {
+    "prefix": "is_space",
+    "body": "string.is_space(${1:c})",
+    "description": "is_space(c: str) -> bool\n\nWhether `c` is a space, tab or line break. (needs import std.string)"
+  },
+  "time.now": {
+    "prefix": "now",
+    "body": "time.now()",
+    "description": "now() -> float\n\nSeconds since 1970-01-01 UTC (with a fraction). (needs import std.time)"
+  },
+  "time.clock": {
+    "prefix": "clock",
+    "body": "time.clock()",
+    "description": "clock() -> float\n\nSeconds since the program started: for measuring how long things take. (needs import std.time)"
+  },
+  "time.sleep": {
+    "prefix": "sleep",
+    "body": "time.sleep(${1:seconds})",
+    "description": "sleep(seconds: float)\n\nWaits this many seconds. (needs import std.time)"
+  },
+  "vec.vec2": {
+    "prefix": "vec2",
+    "body": "vec.vec2(${1:x}, ${2:y})",
+    "description": "vec2(x: float, y: float) -> Vec2\n\nA Vec2 from `x` and `y`. (needs import std.vec)"
+  },
+  "vec.add": {
+    "prefix": "add",
+    "body": "vec.add(${1:a}, ${2:b})",
+    "description": "add(a: Vec2, b: Vec2) -> Vec2\n\n`a + b`. (needs import std.vec)"
+  },
+  "vec.sub": {
+    "prefix": "sub",
+    "body": "vec.sub(${1:a}, ${2:b})",
+    "description": "sub(a: Vec2, b: Vec2) -> Vec2\n\n`a - b`. (needs import std.vec)"
+  },
+  "vec.scale": {
+    "prefix": "scale",
+    "body": "vec.scale(${1:a}, ${2:k})",
+    "description": "scale(a: Vec2, k: float) -> Vec2\n\n`a` times `k`. (needs import std.vec)"
+  },
+  "vec.dot": {
+    "prefix": "dot",
+    "body": "vec.dot(${1:a}, ${2:b})",
+    "description": "dot(a: Vec2, b: Vec2) -> float\n\nThe dot product of `a` and `b`. (needs import std.vec)"
+  },
+  "vec.length": {
+    "prefix": "length",
+    "body": "vec.length(${1:a})",
+    "description": "length(a: Vec2) -> float\n\nThe length of `a`. (needs import std.vec)"
+  },
+  "vec.distance": {
+    "prefix": "distance",
+    "body": "vec.distance(${1:a}, ${2:b})",
+    "description": "distance(a: Vec2, b: Vec2) -> float\n\nThe distance between `a` and `b`. (needs import std.vec)"
+  },
+  "vec.normalize": {
+    "prefix": "normalize",
+    "body": "vec.normalize(${1:a})",
+    "description": "normalize(a: Vec2) -> Vec2\n\nThe same direction with length 1 (the zero vector stays zero). (needs import std.vec)"
+  },
+  "vec.rotate": {
+    "prefix": "rotate",
+    "body": "vec.rotate(${1:a}, ${2:angle})",
+    "description": "rotate(a: Vec2, angle: float) -> Vec2\n\nTurned by `angle` radians, counterclockwise. (needs import std.vec)"
+  },
+  "vec.vec3": {
+    "prefix": "vec3",
+    "body": "vec.vec3(${1:x}, ${2:y}, ${3:z})",
+    "description": "vec3(x: float, y: float, z: float) -> Vec3\n\nA Vec3 from `x`, `y` and `z`. (needs import std.vec)"
+  },
+  "vec.add3": {
+    "prefix": "add3",
+    "body": "vec.add3(${1:a}, ${2:b})",
+    "description": "add3(a: Vec3, b: Vec3) -> Vec3\n\n`a + b`. (needs import std.vec)"
+  },
+  "vec.sub3": {
+    "prefix": "sub3",
+    "body": "vec.sub3(${1:a}, ${2:b})",
+    "description": "sub3(a: Vec3, b: Vec3) -> Vec3\n\n`a - b`. (needs import std.vec)"
+  },
+  "vec.scale3": {
+    "prefix": "scale3",
+    "body": "vec.scale3(${1:a}, ${2:k})",
+    "description": "scale3(a: Vec3, k: float) -> Vec3\n\n`a` times `k`. (needs import std.vec)"
+  },
+  "vec.dot3": {
+    "prefix": "dot3",
+    "body": "vec.dot3(${1:a}, ${2:b})",
+    "description": "dot3(a: Vec3, b: Vec3) -> float\n\nThe dot product of `a` and `b`. (needs import std.vec)"
+  },
+  "vec.cross": {
+    "prefix": "cross",
+    "body": "vec.cross(${1:a}, ${2:b})",
+    "description": "cross(a: Vec3, b: Vec3) -> Vec3\n\nThe cross product of `a` and `b`. (needs import std.vec)"
+  },
+  "vec.length3": {
+    "prefix": "length3",
+    "body": "vec.length3(${1:a})",
+    "description": "length3(a: Vec3) -> float\n\nThe length of `a`. (needs import std.vec)"
+  },
+  "vec.distance3": {
+    "prefix": "distance3",
+    "body": "vec.distance3(${1:a}, ${2:b})",
+    "description": "distance3(a: Vec3, b: Vec3) -> float\n\nThe distance between `a` and `b`. (needs import std.vec)"
+  },
+  "vec.normalize3": {
+    "prefix": "normalize3",
+    "body": "vec.normalize3(${1:a})",
+    "description": "normalize3(a: Vec3) -> Vec3\n\nThe same direction with length 1 (the zero vector stays zero). (needs import std.vec)"
+  }
+}

@@ -3,12 +3,19 @@
 pub struct Vec2 { x: float, y: float }
 pub struct Vec3 { x: float, y: float, z: float }
 
+// A Vec2 from `x` and `y`.
 pub fn vec2(x: float, y: float) -> Vec2 { return Vec2 { x: x, y: y } }
+// `a + b`.
 pub fn add(a: Vec2, b: Vec2) -> Vec2 { return Vec2 { x: a.x + b.x, y: a.y + b.y } }
+// `a - b`.
 pub fn sub(a: Vec2, b: Vec2) -> Vec2 { return Vec2 { x: a.x - b.x, y: a.y - b.y } }
+// `a` times `k`.
 pub fn scale(a: Vec2, k: float) -> Vec2 { return Vec2 { x: a.x * k, y: a.y * k } }
+// The dot product of `a` and `b`.
 pub fn dot(a: Vec2, b: Vec2) -> float { return a.x * b.x + a.y * b.y }
+// The length of `a`.
 pub fn length(a: Vec2) -> float { return sqrt(dot(a, a)) }
+// The distance between `a` and `b`.
 pub fn distance(a: Vec2, b: Vec2) -> float { return length(sub(a, b)) }
 
 // The same direction with length 1 (the zero vector stays zero).
@@ -25,16 +32,25 @@ pub fn rotate(a: Vec2, angle: float) -> Vec2 {
   return Vec2 { x: a.x * c - a.y * s, y: a.x * s + a.y * c }
 }
 
+// A Vec3 from `x`, `y` and `z`.
 pub fn vec3(x: float, y: float, z: float) -> Vec3 { return Vec3 { x: x, y: y, z: z } }
+// `a + b`.
 pub fn add3(a: Vec3, b: Vec3) -> Vec3 { return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+// `a - b`.
 pub fn sub3(a: Vec3, b: Vec3) -> Vec3 { return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+// `a` times `k`.
 pub fn scale3(a: Vec3, k: float) -> Vec3 { return Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+// The dot product of `a` and `b`.
 pub fn dot3(a: Vec3, b: Vec3) -> float { return a.x * b.x + a.y * b.y + a.z * b.z }
+// The cross product of `a` and `b`.
 pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
   return Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
 }
+// The length of `a`.
 pub fn length3(a: Vec3) -> float { return sqrt(dot3(a, a)) }
+// The distance between `a` and `b`.
 pub fn distance3(a: Vec3, b: Vec3) -> float { return length3(sub3(a, b)) }
+// The same direction with length 1 (the zero vector stays zero).
 pub fn normalize3(a: Vec3) -> Vec3 {
   let l = length3(a)
   if l == 0.0 { return a }
