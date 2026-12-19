@@ -1,0 +1,2 @@
+// The checker types `()` as unit, so it is not an int.
+let x: int = ()

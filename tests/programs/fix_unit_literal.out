@@ -1,0 +1,15 @@
+()
+()
+Ok(())
+Some(())
+Ok(())
+Err("negative")
+Ok(())
+Err("negative")
+()
+()
+true
+Ok(())
+[(), ()]
+()
+()

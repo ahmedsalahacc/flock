@@ -171,7 +171,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
 | map | `{K: V}` | `{"a": 1}` is `{str: int}` | Values looked up by key. See [Maps and sets](#maps-and-sets). |
 | set | `{T}` | `set([1, 2])` is `{int}` | Values without duplicates. See [Maps and sets](#maps-and-sets). |
-| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
+| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. Write it as `()`: `Ok(())`, `let u = ()`. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
@@ -473,7 +473,7 @@ show(t)                          // (1, "one", 2.5)
 ```
 
 - **Writing one:** values in brackets, separated by commas: `(a, b)`. A tuple has **at least two** values; `(x)` is just `x` in brackets.
-- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value").
+- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value"), and `()` is also its one value.
 - **Reading a value:** `.0`, `.1`, ... by position: `t.0` is the first value. `pair.0.1` reads inside a nested tuple. Using a position the tuple doesn't have is a check error.
 - **Unpacking:** `let (a, b) = t` gives each value a name in one go. It nests (`let (x, (y, z)) = ...`), `_` skips a value, and `var (a, b) = ...` makes the names reassignable. The tuple must have exactly as many values as there are names.
 - **Changing one value** of a `var` tuple: `p.0 = 5` (like a struct field).
@@ -780,6 +780,20 @@ fn older(a: str, b: str) -> Result[int, str] {
 ```
 
 `?` works the same on an `Option` inside a function that returns an `Option`: it takes the value out of `Some(...)`, or returns `None`. The function's own return type must be the same kind: `?` on a `Result[int, str]` needs a function that returns some `Result[..., str]`. In a lambda, `?` returns from the lambda.
+
+A check that either passes or fails returns `Result[(), str]`. Succeed with `Ok(())`, where `()` is the unit value:
+
+```
+fn validate(n: int) -> Result[(), str] {
+  if n < 0 { return Err("negative") }
+  return Ok(())
+}
+
+fn check_all(xs: [int]) -> Result[(), str] {
+  for x in xs { validate(x)? }
+  return Ok(())
+}
+```
 
 ---
 
