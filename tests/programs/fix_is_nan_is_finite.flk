@@ -1,0 +1,10 @@
+// #37: std.math has is_nan, is_inf and is_finite, for ints, floats and f32s.
+import std.math
+let zero = 0.0
+let nan = zero / zero
+let inf = 1.0 / zero
+show(math.is_nan(nan), math.is_nan(inf), math.is_nan(1.5), math.is_nan(3))
+show(math.is_inf(inf), math.is_inf(-inf), math.is_inf(nan), math.is_inf(1e308))
+show(math.is_finite(1.5), math.is_finite(7), math.is_finite(inf), math.is_finite(nan))
+show(math.is_nan(f32("nan")), math.is_inf(f32("-inf")), math.is_finite(f32(2.0)))
+show(math.is_inf(math.inf), math.is_nan(sqrt(-1.0)))

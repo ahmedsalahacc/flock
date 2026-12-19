@@ -1,0 +1,22 @@
+// #37: NaN in `==`, comparisons, `sort`, `sort_by` and `clamp`.
+import std.list
+import std.math
+let zero = 0.0
+let nan = zero / zero
+let inf = 1.0 / zero
+// `==` follows IEEE: NaN isn't equal to anything, itself included, also
+// inside arrays. `x != x` is true only for NaN.
+show(nan == nan, nan != nan, [nan] == [nan], inf == inf, -inf < inf)
+show(nan < 1.0, nan > 1.0, nan <= nan, nan >= nan)
+// sort uses a total order: -inf first, inf after every number, and every
+// NaN last, whatever its sign bit (0.0 / 0.0 is a negative NaN on most
+// CPUs, and -nan flips the sign).
+show(list.sort([2.0, nan, -inf, 1.0, -nan, inf, float("nan"), -1.0]))
+show(list.sort([f32(1.0), f32(0.0) / f32(0.0), f32(-1.0) / f32(0.0)]))
+let pts = [("a", nan), ("b", 2.0), ("c", -nan), ("d", -inf)]
+show(map(list.sort_by(pts, (p) => p.1), (p) => p.0))
+// Sorting twice gives the same order, so the order is consistent.
+let once = list.sort([nan, 3.0, -nan, 1.0])
+show(str(list.sort(once)) == str(once))
+// clamp passes NaN through, like other IEEE operations.
+show(math.clamp(nan, 0.0, 1.0), math.clamp(inf, 0.0, 1.0), math.clamp(-inf, 0.0, 1.0))

@@ -1795,28 +1795,14 @@ impl Interpreter {
                 Value::F32(x) => Ok(Value::F32(x.abs())),
                 v => Ok(Value::Float(num(v).abs())),
             },
+            // IEEE 754, as on the GPU: `sqrt` of a negative number is NaN.
             "sqrt" | "exp" if matches!(args[0], Value::F32(_)) => {
                 let Value::F32(x) = args[0] else {
                     unreachable!()
                 };
-                if name == "sqrt" && x < 0.0 {
-                    return Err(rt(
-                        format!("`sqrt` of a negative number ({})", args[0]),
-                        span,
-                    ));
-                }
                 Ok(Value::F32(if name == "sqrt" { x.sqrt() } else { x.exp() }))
             }
-            "sqrt" => {
-                let x = num(&args[0]);
-                if x < 0.0 {
-                    return Err(rt(
-                        format!("`sqrt` of a negative number ({})", args[0]),
-                        span,
-                    ));
-                }
-                Ok(Value::Float(x.sqrt()))
-            }
+            "sqrt" => Ok(Value::Float(num(&args[0]).sqrt())),
             "exp" => Ok(Value::Float(num(&args[0]).exp())),
             "pow" => match (&args[0], &args[1]) {
                 (Value::Int(b), Value::Int(e)) => {
@@ -2186,19 +2172,16 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
         (Int(x), Float(y)) => float_op(op, x as f64, y),
         (Float(x), Int(y)) => float_op(op, x, y as f64),
         (Float(x), Float(y)) => float_op(op, x, y),
-        (F32(x), F32(y)) => {
-            if matches!(op, BinOp::Div | BinOp::Rem) && y == 0.0 {
-                return Err("division by zero".into());
-            }
-            Ok(F32(match op {
-                BinOp::Add => x + y,
-                BinOp::Sub => x - y,
-                BinOp::Mul => x * y,
-                BinOp::Div => x / y,
-                BinOp::Rem => x % y,
-                _ => unreachable!(),
-            }))
-        }
+        // Floats follow IEEE 754, as on the GPU: dividing by zero gives
+        // inf, -inf or NaN rather than an error.
+        (F32(x), F32(y)) => Ok(F32(match op {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            BinOp::Rem => x % y,
+            _ => unreachable!(),
+        })),
         (Str(x), Str(y)) if op == BinOp::Add => Ok(Value::str(&format!("{x}{y}"))),
         (Array(x), Array(y)) if op == BinOp::Add => {
             let mut v = x.as_ref().clone();
@@ -2222,10 +2205,9 @@ fn to_f64(v: &Value) -> f64 {
     }
 }
 
+/// Float arithmetic follows IEEE 754 (as the GPU does): `1.0 / 0.0` is inf,
+/// `0.0 / 0.0` and `1.0 % 0.0` are NaN. Only int `/` and `%` by zero are errors.
 fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
-    if matches!(op, BinOp::Div | BinOp::Rem) && y == 0.0 {
-        return Err("division by zero".into());
-    }
     Ok(Value::Float(match op {
         BinOp::Add => x + y,
         BinOp::Sub => x - y,

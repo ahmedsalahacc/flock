@@ -54,7 +54,7 @@ Every function returns a new array; the original is unchanged.
 
 | Function | Result |
 |---|---|
-| `sort(xs)` | sorted, smallest first (numbers or strings) |
+| `sort(xs)` | sorted, smallest first (numbers or strings); `NaN`s go last |
 | `sort_by(xs, key)` | sorted by `key(x)` (a number or string); equal keys keep their order |
 | `reverse(xs)` | |
 | `slice(xs, start, end)`, `take(xs, n)`, `drop(xs, n)` | a part of `xs` (out-of-range positions are clamped) |
@@ -90,10 +90,11 @@ Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place),
 |---|---|
 | `pi`, `tau`, `e`, `inf` | constants (floats) |
 | `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)` | floats (use `int(...)` for an int) |
-| `log(x)`, `log2(x)`, `log10(x)` | runtime error for `x <= 0` |
+| `log(x)`, `log2(x)`, `log10(x)` | `-inf` for `0`, `NaN` below `0` (IEEE 754) |
+| `is_nan(x)`, `is_inf(x)`, `is_finite(x)` | `bool`: whether `x` is `NaN`, `inf` or `-inf`, or neither (an int is always finite) |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `hypot(x, y)` | radians |
 | `radians(deg)`, `degrees(rad)` | |
-| `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats) |
+| `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats); `NaN` stays `NaN` |
 | `sign(x)` | `-1`, `0` or `1`, of the same type |
 | `lerp(a, b, t)` | `a + (b - a) * t` |
 | `div(a, b)`, `mod(a, b)` | Euclidean integer division and remainder: `mod` is never negative and `a == div(a, b) * b + mod(a, b)`. With a positive divisor `div` rounds down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1`; with a negative divisor it rounds up: `div(7, -3)` is `-2`, `mod(7, -3)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |

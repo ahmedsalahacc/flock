@@ -1,0 +1,5 @@
+// #37: only floats follow IEEE. Int `/` and `%` by zero stay errors.
+import std.math
+show(math.div(7, 2))
+let n = 0
+show(1 / n)

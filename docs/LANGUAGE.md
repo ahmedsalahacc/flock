@@ -159,7 +159,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). Follows **IEEE 754**, as on the GPU: `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0`, `sqrt(-1.0)` and `math.log(-1.0)` are `NaN`. These are shown as `inf`, `-inf` and `NaN`, and `float(...)` reads that text back. `math.is_nan`, `math.is_inf` and `math.is_finite` test for them. See [inf and NaN](#inf-and-nan). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
 | string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
@@ -250,7 +250,8 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `10 / 4`, `9 / 3` | `2.5`, `3.0` | **`/` always gives a float** |
 | `7 % 3`, `-7 % 3` | `1`, `-1` | remainder takes the sign of the left side |
 | `2 * 1.5` | `3.0` | mixing int and float gives a float |
-| `1 / 0`, `5 % 0` | runtime error | division by zero is always an error |
+| `1 / 0`, `5 % 0` | runtime error | an **int** divided by zero is an error |
+| `1.0 / 0.0`, `0.0 / 0.0`, `5.0 % 0.0` | `inf`, `NaN`, `NaN` | floats follow IEEE 754 (see [inf and NaN](#inf-and-nan)) |
 | `9223372036854775807 + 1` | runtime error | integer overflow is an error |
 
 For exact integer division, import `std.math` and use `math.div(a, b)`.
@@ -274,6 +275,18 @@ Use `math.mod(a, b)` for the matching nonnegative remainder: both
 - `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
+
+### inf and NaN
+
+Floats (and f32s) follow IEEE 754 everywhere, so a function gives the same answer inline and on the GPU:
+
+- `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`; `0.0 / 0.0` and `5.0 % 0.0` are `NaN`. Only an **int** `/` or `%` by zero (`1 / 0`) is a runtime error.
+- `sqrt(-1.0)` is `NaN`; `math.log(0.0)` is `-inf` and `math.log(-1.0)` is `NaN` (also `log2`, `log10`). Overflow gives `inf`: `2.0 * 1e308`, `exp(1000.0)`.
+- `show` and `str` write `inf`, `-inf` and `NaN`, and `float(...)` / `f32(...)` read them back.
+- `==` follows IEEE: `NaN` isn't equal to anything, itself included, also inside arrays (`[nan] == [nan]` is `false`). Every `<`, `<=`, `>`, `>=` with a `NaN` is `false`. Use `math.is_nan(x)` to test for one.
+- `list.sort` and `sort_by` use a total order, so they never give an inconsistent result: `-inf` first, `inf` after every other number, and every `NaN` last. `math.clamp(nan, lo, hi)` is `NaN`.
+- A float can't be a map key or set value (a check error), so a `NaN` key that could never be found again can't happen.
+- `json.stringify` writes `inf` and `NaN` as `null`, as JavaScript does, because JSON can't hold them.
 
 ### Logic
 
@@ -1081,7 +1094,7 @@ let diff = reduce(zip_with(inline, on_gpu, (a, b) => abs(a - b)), max)
 show(diff < 0.000001)
 ```
 
-Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error. (`pow` matches inline, including a negative base: `pow(-3, 2)` is 9 on both.)
+Division by zero and `sqrt` of a negative number give infinity or NaN both inline and on the GPU (see [inf and NaN](#inf-and-nan)). (`pow` matches inline, including a negative base: `pow(-3, 2)` is 9 on both.)
 
 If the GPU itself reports a problem (it runs out of memory, or the driver rejects the work), that is an error at `await` like any other pod error, and `else` recovers from it.
 
@@ -1295,7 +1308,7 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |
 | `float(x)` | int, float or str → `float` | |
 | `abs(x)` | number → same type | |
-| `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
+| `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is `NaN`; `exp` of a large number is `inf`. |
 | `pow(a, b)` | numbers → `int` if both ints, else `float` | An int power must not be negative: `pow(2, -1)` is a check error, a negative int exponent computed at run time is a runtime error; `pow(2.0, -1)` works. |
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |

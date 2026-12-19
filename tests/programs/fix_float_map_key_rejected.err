@@ -1,0 +1,5 @@
+error[check]: a float can't be a map key or set value: use an int, str, bool, or a tuple of those
+ --> tests/programs/fix_float_map_key_rejected.flk:6:6
+  |
+6 | show(one(zero / zero))
+  |      ^^^

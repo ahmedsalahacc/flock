@@ -1,0 +1,5 @@
+error[runtime]: division by zero
+ --> tests/programs/fix_int_div_by_zero_still_error.flk:5:8
+  |
+5 | show(1 / n)
+  |        ^
