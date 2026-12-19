@@ -2548,9 +2548,10 @@ impl Checker {
         self.ctx().scopes.push(HashMap::new());
         let r = self.check_block_inner(block, used, expected, fn_name);
         self.ctx().scopes.pop();
-        // A block that always returns never produces a value, so it fits
-        // whatever type is expected (like `if c { return 1 } else { x }`).
-        if r.is_ok() && used && always_returns(block) {
+        // A block that always leaves (by `return`, `break` or `continue`)
+        // never produces a value, so it fits whatever type is expected (like
+        // `if c { return 1 } else { x }` or `None => { break }`).
+        if r.is_ok() && used && always_leaves(block) {
             return Ok(self.tt.fresh());
         }
         r
@@ -5129,6 +5130,31 @@ fn wrap_to_float(e: &mut Expr) {
         kind: ExprKind::ToFloat(Box::new(inner)),
         span,
     };
+}
+
+/// Does this block leave on every path, by `return`, `break` or `continue`,
+/// so that it never produces a value?
+fn always_leaves(block: &Block) -> bool {
+    match block.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue) => true,
+        Some(StmtKind::Expr(e)) => expr_always_leaves(e),
+        _ => false,
+    }
+}
+
+fn expr_always_leaves(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If {
+            then,
+            otherwise: Some(o),
+            ..
+        } => always_leaves(then) && expr_always_leaves(o),
+        ExprKind::Block(b) => always_leaves(b),
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_always_leaves(&a.body))
+        }
+        _ => false,
+    }
 }
 
 /// Does this block return a value on every path?
