@@ -1,0 +1,32 @@
+// Issue #31: `xs = push(xs, v)` pushes in place with any pure index
+// (fields, indexes, arithmetic). It behaves exactly like `push`.
+struct S { xs: [int] }
+struct E { path: str }
+var m: {str: S} = {"a": S { xs: [1] }, "b": S { xs: [2] }}
+var e = E { path: "a" }
+
+// Another copy keeps its array.
+let before = m
+m[e.path].xs = push(m[e.path].xs, 10)
+show(m["a"].xs, before["a"].xs)
+
+// The item changes the index: the push uses the array as read, stored at
+// the new place (as `m[e.path].xs = push(...)` always did).
+m[e.path].xs = push(m[e.path].xs, {
+  e = E { path: "b" }
+  11
+})
+show(m["a"].xs, m["b"].xs)
+
+// Arithmetic and nested indexes.
+var grid: [[int]] = [[], [], []]
+let keys = [0, 2]
+var i = 0
+grid[i + 1] = push(grid[i + 1], 5)
+grid[keys[1]] = push(grid[keys[1]], 6)
+grid[keys[i] * 2] = push(grid[keys[i] * 2], 7)
+show(grid)
+
+// Different indexes on the two sides: a normal assignment.
+grid[i + 1] = push(grid[i + 2], 8)
+show(grid)

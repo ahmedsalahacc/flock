@@ -1752,6 +1752,9 @@ impl Checker {
             self.check_stmt(stmt, true)?;
         }
         self.module = None;
+        if !self.repl {
+            crate::place::mark_write_backs(&mut program.stmts);
+        }
 
         // 4. Element types of values that weren't known when they were
         //    looped over, then values discarded before their type was known.
@@ -2300,6 +2303,7 @@ impl Checker {
                 ty,
                 value,
                 target,
+                ..
             } => {
                 let t = match ty {
                     Some(ann) => {
@@ -2579,7 +2583,7 @@ impl Checker {
             None => return Err(self.unused_error(e, &t, fn_name)),
             Some(false) => {
                 return err(
-                    format!("`.{method}(...)` on its own line changes the value it's called on, but that's picked by a computed index here: put the index in a variable first (`let i = ...`)"),
+                    format!("`.{method}(...)` on its own line changes the value it's called on, but its index calls a function here, which could pick a different element after the call: put the index in a variable first (`let i = ...`)"),
                     args[0].span,
                 )
             }
@@ -2885,9 +2889,10 @@ impl Checker {
         self.ctx().scopes.push(HashMap::new());
         let r = self.check_block_inner(block, used, expected, fn_name);
         self.ctx().scopes.pop();
-        // A block that always returns never produces a value, so it fits
-        // whatever type is expected (like `if c { return 1 } else { x }`).
-        if r.is_ok() && used && always_returns(block) {
+        // A block that always leaves (by `return`, `break` or `continue`)
+        // never produces a value, so it fits whatever type is expected (like
+        // `if c { return 1 } else { x }` or `None => { break }`).
+        if r.is_ok() && used && always_leaves(block) {
             return Ok(self.tt.fresh());
         }
         r
@@ -2920,6 +2925,12 @@ impl Checker {
                     self.check_stmt(stmt, true)?;
                 }
             }
+        }
+        // In the REPL, a runtime error keeps the top level's variables for
+        // the next entry, so a value moved out of one must not be left
+        // behind: no write-backs there.
+        if !(self.repl && self.ctxs.len() == 1) {
+            crate::place::mark_write_backs(&mut block.stmts);
         }
         Ok(ty)
     }
@@ -5424,24 +5435,19 @@ fn is_method_syntax(callee: &Expr) -> bool {
 }
 
 /// Can `e` be updated by a method call on its own line? `Some(true)` for
-/// a variable, or a field or element of one whose indexes are variables or
-/// literals (`grid[i]`, `m["k"]`), so the place is found the same way
-/// before and after the call; `Some(false)` for a place with a computed
-/// index (`grid[f(i)]`); `None` if it isn't a place at all.
+/// a variable, or a field or element of one whose indexes are pure (see
+/// [`crate::place::pure`]: variables, literals, fields, indexes and
+/// arithmetic, no calls), so the place is found the same way before and
+/// after the call, the same rule `x = push(x, v)` uses to grow in place;
+/// `Some(false)` for a place whose index calls something (`grid[f(i)]`);
+/// `None` if it isn't a place at all.
 fn update_place(e: &Expr) -> Option<bool> {
     match &e.kind {
         ExprKind::Var { .. } => Some(true),
         ExprKind::Field { target, .. } => update_place(target),
         ExprKind::Index { target, index } => {
             let inner = update_place(target)?;
-            // A negative literal (`grid[-1]`) counts too: it fails the
-            // same way either way, with the normal index error.
-            let simple = match &index.kind {
-                ExprKind::Var { .. } | ExprKind::Int(_) | ExprKind::Str(_) => true,
-                ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_)),
-                _ => false,
-            };
-            Some(inner && simple)
+            Some(inner && crate::place::pure(index))
         }
         _ => None,
     }
@@ -5543,6 +5549,31 @@ fn wrap_to_float(e: &mut Expr) {
         kind: ExprKind::ToFloat(Box::new(inner)),
         span,
     };
+}
+
+/// Does this block leave on every path, by `return`, `break` or `continue`,
+/// so that it never produces a value?
+fn always_leaves(block: &Block) -> bool {
+    match block.stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue) => true,
+        Some(StmtKind::Expr(e)) => expr_always_leaves(e),
+        _ => false,
+    }
+}
+
+fn expr_always_leaves(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If {
+            then,
+            otherwise: Some(o),
+            ..
+        } => always_leaves(then) && expr_always_leaves(o),
+        ExprKind::Block(b) => always_leaves(b),
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_always_leaves(&a.body))
+        }
+        _ => false,
+    }
 }
 
 /// Does this block return a value on every path?

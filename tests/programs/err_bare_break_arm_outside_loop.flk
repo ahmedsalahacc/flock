@@ -1,0 +1,4 @@
+// Issue #33: a bare `break` arm is still checked like `{ break }`.
+let o: Option[int] = None
+let v = match o { Some(x) => x, None => break }
+show(v)

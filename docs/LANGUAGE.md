@@ -160,7 +160,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | Type | Written | Examples | Notes |
 |---|---|---|---|
 | integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
-| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). |
+| float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). Follows **IEEE 754**, as on the GPU: `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0`, `sqrt(-1.0)` and `math.log(-1.0)` are `NaN`. These are shown as `inf`, `-inf` and `NaN`, and `float(...)` reads that text back. `math.is_nan`, `math.is_inf` and `math.is_finite` test for them. See [inf and NaN](#inf-and-nan). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
 | string | `str` | `"hello"`, `"line\n"`, `"score: {score}"` | UTF-8 text. Escapes: `\n` `\r` `\t` `\"` `\\`. `{...}` puts a value in the string; `{{` and `}}` are literal braces. See [String interpolation](#string-interpolation). Immutable. |
@@ -172,7 +172,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
 | map | `{K: V}` | `{"a": 1}` is `{str: int}` | Values looked up by key. See [Maps and sets](#maps-and-sets). |
 | set | `{T}` | `set([1, 2])` is `{int}` | Values without duplicates. See [Maps and sets](#maps-and-sets). |
-| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. |
+| unit | `()` | `()` | "No value". What `show` and functions without a return value produce. Write it as `()`: `Ok(())`, `let u = ()`. |
 
 `type_of(x)` returns the **exact type** of any expression, written the same way as in annotations:
 
@@ -251,10 +251,17 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `10 / 4`, `9 / 3` | `2.5`, `3.0` | **`/` always gives a float** |
 | `7 % 3`, `-7 % 3` | `1`, `-1` | remainder takes the sign of the left side |
 | `2 * 1.5` | `3.0` | mixing int and float gives a float |
-| `1 / 0`, `5 % 0` | runtime error | division by zero is always an error |
+| `1 / 0`, `5 % 0` | runtime error | an **int** divided by zero is an error |
+| `1.0 / 0.0`, `0.0 / 0.0`, `5.0 % 0.0` | `inf`, `NaN`, `NaN` | floats follow IEEE 754 (see [inf and NaN](#inf-and-nan)) |
 | `9223372036854775807 + 1` | runtime error | integer overflow is an error |
 
-To get whole-number division, use `int(a / b)`.
+For exact integer division, import `std.math` and use `math.div(a, b)`.
+With a positive divisor it rounds down: `math.div(-7, 3)` is `-3`.
+In contrast, `int(a / b)`
+converts a floating-point quotient by truncating toward zero and can lose
+precision (for example, `int(9007199254740993 / 1)` gives `9007199254740992`).
+Use `math.mod(a, b)` for the matching nonnegative remainder: both
+`math.mod(-7, 3)` and `math.mod(-7, -3)` are `2`, while `-7 % 3` is `-1`.
 
 ### Joining
 
@@ -269,6 +276,18 @@ To get whole-number division, use `int(a / b)`.
 - `==` and `!=` compare deeply: `[1, [2]] == [1, [2]]` is `true`. Ints and floats compare by value (`1 == 1.0` is `true`), also inside arrays, tuples and enums (`[1] == [1.0]` is `true`). Comparing two **different** types (`1 == "1"`) is a check error, because it would always be false.
 - `<` `<=` `>` `>=` work on numbers (int and float can be mixed) and on strings (alphabetical by Unicode code point).
 - Chaining is not allowed: write `0 < x and x < 10`, not `0 < x < 10`.
+
+### inf and NaN
+
+Floats (and f32s) follow IEEE 754 everywhere, so a function gives the same answer inline and on the GPU:
+
+- `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`; `0.0 / 0.0` and `5.0 % 0.0` are `NaN`. Only an **int** `/` or `%` by zero (`1 / 0`) is a runtime error.
+- `sqrt(-1.0)` is `NaN`; `math.log(0.0)` is `-inf` and `math.log(-1.0)` is `NaN` (also `log2`, `log10`). Overflow gives `inf`: `2.0 * 1e308`, `exp(1000.0)`.
+- `show` and `str` write `inf`, `-inf` and `NaN`, and `float(...)` / `f32(...)` read them back.
+- `==` follows IEEE: `NaN` isn't equal to anything, itself included, also inside arrays (`[nan] == [nan]` is `false`). Every `<`, `<=`, `>`, `>=` with a `NaN` is `false`. Use `math.is_nan(x)` to test for one.
+- `list.sort` and `sort_by` use a total order, so they never give an inconsistent result: `-inf` first, `inf` after every other number, and every `NaN` last. `math.clamp(nan, lo, hi)` is `NaN`.
+- A float can't be a map key or set value (a check error), so a `NaN` key that could never be found again can't happen.
+- `json.stringify` writes `inf` and `NaN` as `null`, as JavaScript does, because JSON can't hold them.
 
 ### Logic
 
@@ -294,7 +313,7 @@ if ready { show("go") }            // used as a statement
 ```
 
 - The condition must be a `bool`. Braces are required; no parentheses around the condition.
-- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always `return`s doesn't count: `if x > 10 { return 10 } else { x }` is fine.
+- When the `if` is used as a value, **both branches must have the same type** (an int branch next to a float branch becomes a float), and it needs an `else`. A branch that always leaves with `return`, `break` or `continue` doesn't count: `if x > 10 { return 10 } else { x }` is fine, and so is `let y = if j == 2 { continue } else { j }` inside a loop.
 - A bare block can also be an expression:
   ```
   let area = {
@@ -411,7 +430,7 @@ grid[i].push(0)       // grid[i] = push(grid[i], 0)
 ```
 
 - The place must be changeable: a `var`, or a field, element or map value of one. With `let xs = [1]`, `xs.push(2)` is a check error.
-- An element must be picked by a variable or a literal (`grid[i]`, `m["k"]`), not by a computed index like `grid[f(i)]`: put the index in a variable first.
+- An element's index can't call anything: variables, literals, fields, indexes and arithmetic work (`grid[i]`, `m["k"]`, `m[e.key].xs`, `grid[i + 1]`), but `grid[f(i)]` is a check error: put the index in a variable first.
 - The function must return the same type as the value. `xs.len()` on its own line is an unused-value error, just like `len(xs)`.
 - A function that returns nothing is simply called: `xs.report()`.
 - It's as fast as `xs = push(xs, x)`: when nothing else holds the array, it grows in place.
@@ -512,8 +531,10 @@ struct Line { from: Point, to: Point, label: str }
 A tuple groups a fixed number of values, each with its own type, without declaring a struct. It's the easy way for a function to return two things:
 
 ```
+import std.math
+
 fn divmod(a: int, b: int) -> (int, int) {
-  return (int(a / b), a % b)
+  return (math.div(a, b), math.mod(a, b))
 }
 
 let (q, r) = divmod(17, 5)       // unpacks: q = 3, r = 2
@@ -523,7 +544,7 @@ show(t)                          // (1, "one", 2.5)
 ```
 
 - **Writing one:** values in brackets, separated by commas: `(a, b)`. A tuple has **at least two** values; `(x)` is just `x` in brackets.
-- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value").
+- **The type** is written the same way: `(int, str)`. `()` is the unit type ("no value"), and `()` is also its one value.
 - **Reading a value:** `.0`, `.1`, ... by position: `t.0` is the first value. `pair.0.1` reads inside a nested tuple. Using a position the tuple doesn't have is a check error.
 - **Unpacking:** `let (a, b) = t` gives each value a name in one go. It nests (`let (x, (y, z)) = ...`), `_` skips a value, and `var (a, b) = ...` makes the names reassignable. The tuple must have exactly as many values as there are names.
 - **Changing one value** of a `var` tuple: `p.0 = 5` (like a struct field).
@@ -658,6 +679,17 @@ fn floor_area(room: Room) -> float {
 ```
 
 Each arm is `pattern => result`. The result is any expression, or a `{ ... }` block whose last line is the result (like an `if` branch). Arms are separated by commas or new lines.
+
+An arm can also leave instead of giving a result: `break`, `continue` or `return` (with or without a value) can be written as the arm, without braces. Such an arm doesn't count when the arms' types are compared, which makes it easy to unwrap an `Option` or loop over input:
+
+```
+import std.io
+
+while true {
+  let line = match io.read_line() { Some(l) => l, None => break }
+  show(line)
+}
+```
 
 When the `match` is used as a value, **every arm must give the same type**. As with `if`, int arms next to a float arm (or where a float is expected) become floats: `match b { true => 1, false => 2.5 }` is a float.
 
@@ -820,6 +852,20 @@ fn older(a: str, b: str) -> Result[int, str] {
 
 `?` works the same on an `Option` inside a function that returns an `Option`: it takes the value out of `Some(...)`, or returns `None`. The function's own return type must be the same kind: `?` on a `Result[int, str]` needs a function that returns some `Result[..., str]`. In a lambda, `?` returns from the lambda.
 
+A check that either passes or fails returns `Result[(), str]`. Succeed with `Ok(())`, where `()` is the unit value:
+
+```
+fn validate(n: int) -> Result[(), str] {
+  if n < 0 { return Err("negative") }
+  return Ok(())
+}
+
+fn check_all(xs: [int]) -> Result[(), str] {
+  for x in xs { validate(x)? }
+  return Ok(())
+}
+```
+
 ---
 
 ## Generics
@@ -938,9 +984,11 @@ show(await f, await g)           // wait for them and get the ints
 ### Splitting work
 
 ```
+import std.math
+
 fn work(a: int, b: int) -> int { ... }
 
-let size = int(n / 4)
+let size = math.div(n, 4)
 let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))
 let total = fold(jobs, 0, (acc, job) => acc + await job)
 ```
@@ -1098,14 +1146,14 @@ fn softmax(x: [f32]) -> [f32] {
 
 ### Results and rounding
 
-The same function gives the same answer inline and on the GPU, **within f32 rounding**. Simple arithmetic usually matches exactly. `exp`, `sqrt` and sums of many values can differ in the last digits, because GPUs implement these functions slightly differently and add values in a tree rather than one by one. Compare with a tolerance when that matters:
+The same function gives the same answer inline and on the GPU, **within f32 rounding**. Simple arithmetic usually matches exactly. On `[f32]`, `reduce(xs, (a, b) => a + b)`, `reduce(xs, (a, b) => a * b)` (either argument order), `list.sum(xs)` and `list.product(xs)` add in the same tree as the GPU (pairs within blocks of 256, then the block results), inline too, so they match it exactly and stay accurate on large arrays. Other reducers, including a named function such as `reduce(xs, add)`, combine one by one. Like the GPU, the tree starts from 0 (or 1), so the sum of `[f32(-0.0)]` is `0.0`. `exp` and `sqrt` can differ in the last digits, because GPUs implement them slightly differently. Compare with a tolerance when that matters:
 
 ```
 let diff = reduce(zip_with(inline, on_gpu, (a, b) => abs(a - b)), max)
 show(diff < 0.000001)
 ```
 
-Two differences from running inline: on the GPU, division by zero gives infinity or NaN instead of an error, and `sqrt` of a negative number gives NaN. A GPU can't stop a kernel halfway to report an error. (`pow` matches inline, including a negative base: `pow(-3, 2)` is 9 on both.)
+Division by zero and `sqrt` of a negative number give infinity or NaN both inline and on the GPU (see [inf and NaN](#inf-and-nan)). (`pow` matches inline, including a negative base: `pow(-3, 2)` is 9 on both.)
 
 If the GPU itself reports a problem (it runs out of memory, or the driver rejects the work), that is an error at `await` like any other pod error, and `else` recovers from it.
 
@@ -1311,15 +1359,15 @@ Strings and ranges can't be modified in place. Functions like `push` and `map` r
 | `len(xs)` | iterable → `int` | Number of elements, characters, or numbers in a range. Instant, except on strings with non-ASCII characters, which are counted. |
 | `map(xs, f)` | iterable of `A`, `fn(A) -> B` → `[B]` | New array of `f(x)` for each element. |
 | `filter(xs, f)` | iterable of `A`, `fn(A) -> bool` → `[A]` | New array of the elements where `f(x)` is `true`. |
-| `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. |
+| `reduce(xs, f)` | iterable of `A`, `fn(A, A) -> A` → `A` | Combines elements left to right, starting from the first: `reduce([1,2,3], f)` is `f(f(1, 2), 3)`. Runtime error on an empty array. On `[f32]`, `(a, b) => a + b` and `(a, b) => a * b` instead combine in a tree, the same as `pod[gpu]` (see [Results and rounding](#results-and-rounding)), so `reduce([f32(-0.0)], (a, b) => a + b)` is `0.0`. |
 | `fold(xs, start, f)` | iterable of `A`, `B`, `fn(B, A) -> B` → `B` | Like `reduce` but starts from `start`. Works on empty arrays. The result can be a different type from the elements. |
-| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` is fast when both sides name the same place: a variable, or a field, index or map value of one (`p.items = push(p.items, v)`, `grid[i] = push(grid[i], v)`, with a variable or literal as the index), and so is `p.items.push(v)` on its own line. When nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. |
+| `push(xs, v)` | `[A]`, `A` → `[A]` | New array with `v` added at the end. The original is unchanged. `xs = push(xs, v)` is fast when both sides name the same place: a variable, or a field, index or map value of one (`p.items = push(p.items, v)`, `grid[i] = push(grid[i], v)`, `m[e.key].xs = push(m[e.key].xs, v)`; the index can be any expression without calls: variables, literals, fields, indexes and arithmetic), and so is `p.items.push(v)` or `m[e.key].xs.push(v)` on its own line, with the same rule for indexes. When nothing else holds the array, it grows in place instead of being copied, so building an array in a loop is linear. Taking a record out, changing it and putting it back is fast too: `var s = m[k]` (or `map.get_or(m, k, d)`), then `s.xs = push(s.xs, v)`, then `m[k] = s`, as long as the lines in between don't use `m`. |
 | `zip_with(xs, ys, f)` | iterables of `A` and `B`, `fn(A, B) -> C` → `[C]` | New array of `f(x, y)` for each pair of elements. The two must have the same length (runtime error otherwise). |
 | `str(x)` | any → `str` | Text form of any value (same as `show` prints it). |
 | `int(x)` | int, float, bool or str → `int` | Float: drops the fraction (`int(-3.9)` is `-3`). Bool: `1`/`0`. String: parses it (runtime error if it isn't a number). |
 | `float(x)` | int, float or str → `float` | |
 | `abs(x)` | number → same type | |
-| `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is a runtime error. |
+| `sqrt(x)`, `exp(x)` | number → `float` | `sqrt` of a negative number is `NaN`; `exp` of a large number is `inf`. |
 | `pow(a, b)` | numbers → `int` if both ints, else `float` | An int power must not be negative: `pow(2, -1)` is a check error, a negative int exponent computed at run time is a runtime error; `pow(2.0, -1)` works. |
 | `min(a, b)`, `max(a, b)` | numbers → `int` if both ints, else `float` | For a whole array: `reduce(xs, min)`. |
 | `thread_id()` | → `int` | `0` in the main program; the pod's number inside a pod. |

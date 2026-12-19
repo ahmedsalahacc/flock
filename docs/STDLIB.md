@@ -56,7 +56,7 @@ Every function returns a new array; the original is unchanged.
 
 | Function | Result |
 |---|---|
-| `sort(xs)` | sorted, smallest first (numbers or strings) |
+| `sort(xs)` | sorted, smallest first (numbers or strings); `NaN`s go last |
 | `sort_by(xs, key)` | sorted by `key(x)` (a number or string); equal keys keep their order |
 | `reverse(xs)` | |
 | `slice(xs, start, end)`, `take(xs, n)`, `drop(xs, n)` | a part of `xs` (out-of-range positions are clamped) |
@@ -92,13 +92,14 @@ Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place),
 |---|---|
 | `pi`, `tau`, `e`, `inf` | constants (floats) |
 | `floor(x)`, `ceil(x)`, `round(x)`, `trunc(x)` | floats (use `int(...)` for an int) |
-| `log(x)`, `log2(x)`, `log10(x)` | runtime error for `x <= 0` |
+| `log(x)`, `log2(x)`, `log10(x)` | `-inf` for `0`, `NaN` below `0` (IEEE 754) |
+| `is_nan(x)`, `is_inf(x)`, `is_finite(x)` | `bool`: whether `x` is `NaN`, `inf` or `-inf`, or neither (an int is always finite) |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `hypot(x, y)` | radians |
 | `radians(deg)`, `degrees(rad)` | |
-| `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats) |
+| `clamp(x, lo, hi)` | `x` kept between `lo` and `hi` (ints or floats); `NaN` stays `NaN` |
 | `sign(x)` | `-1`, `0` or `1`, of the same type |
 | `lerp(a, b, t)` | `a + (b - a) * t` |
-| `div(a, b)`, `mod(a, b)` | integer division and remainder rounding down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
+| `div(a, b)`, `mod(a, b)` | Euclidean integer division and remainder: `mod` is never negative and `a == div(a, b) * b + mod(a, b)`. With a positive divisor `div` rounds down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1`; with a negative divisor it rounds up: `div(7, -3)` is `-2`, `mod(7, -3)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
 
 ## `std.vec`
 
@@ -160,10 +161,12 @@ enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj({str: Json}
 | Function | Result |
 |---|---|
 | `parse(text)` | `Result[Json, str]`: the error says what's wrong and where. Takes time in proportion to the text's length. Arrays and objects nested more than 500 deep are an `Err`, as are half of a `\uD83D\uDE00` surrogate pair on its own |
-| `stringify(j)` | compact JSON text (object keys in sorted order). Control characters are escaped; infinity and NaN, which JSON can't hold, are written as `null` |
+| `stringify(j)` | compact JSON text (object keys in sorted order). Control characters are escaped; infinity and NaN, which JSON can't hold, are written as `null`. Whole numbers are written as integers (`3`, `1000000000000000`) up to 2^53 (9007199254740992) and with an exponent above it (`1e16`) |
 | `field(j, key)` | `Option[Json]`: an object's value for `key` |
 
 Match on a value with the module's variants: `json.Num(x)`, or `json.Json.Num(x)`.
+
+Numbers are floats, as in JavaScript, so integers are exact only up to 2^53. A larger integer, such as a 64-bit ID, is rounded to the nearest float when parsed: `9007199254740993` reads as `9007199254740992`. If you need such IDs exactly, have the service send them as strings.
 
 ## `std.io`
 

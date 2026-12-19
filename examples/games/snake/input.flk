@@ -1,0 +1,59 @@
+// The player's commands.
+//
+// Flock reads input a line at a time, so a `pod[thread]` waits for the next
+// line in the background and `poll` waits for it only as long as the caller
+// can spare. The game keeps moving whether or not anyone types.
+import std.io
+import std.pods
+import std.string
+import std.time
+import "direction".{Dir}
+
+pub enum Command { Turn(Dir), Quit }
+
+pub struct Input {
+  reader: Future[Option[str]],   // the line being waited for
+  open: bool,                    // false once the input has ended
+}
+
+fn next_line() -> Option[str] {
+  return io.read_line()
+}
+
+pub fn start() -> Input {
+  return Input { reader: pod[thread] next_line(), open: true }
+}
+
+// The commands in a typed line: w/a/s/d turn, q quits, anything else is ignored.
+pub fn parse(line: str) -> [Command] {
+  var out: [Command] = []
+  for ch in string.lower(line) {
+    let cmd = match ch {
+      "w" => Some(Turn(Up)),
+      "s" => Some(Turn(Down)),
+      "a" => Some(Turn(Left)),
+      "d" => Some(Turn(Right)),
+      "q" => Some(Quit),
+      _ => None,
+    }
+    match cmd {
+      Some(c) => { out = push(out, c) },
+      None => {},
+    }
+  }
+  return out
+}
+
+// Waits up to `seconds` for a line. Returns the input to poll next time and
+// the commands typed (none if nothing came in time).
+pub fn poll(inp: Input, seconds: float) -> (Input, [Command]) {
+  if not inp.open {
+    time.sleep(seconds)
+    return (inp, [])
+  }
+  return match pods.await_timeout(inp.reader, seconds) {
+    Some(Some(line)) => (start(), parse(line)),
+    Some(None) => (Input { reader: inp.reader, open: false }, []),
+    None => (inp, []),
+  }
+}

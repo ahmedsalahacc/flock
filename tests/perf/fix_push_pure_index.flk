@@ -1,0 +1,19 @@
+// limit: 20s
+// Issue #31: `xs = push(xs, v)` grew the array in place only when the
+// index was a variable or a literal. With a field (`m[e.path]`), an index
+// (`m[keys[j]]`) or arithmetic (`grid[i + 1]`) it copied the array on
+// every push. Any pure index expression now takes the fast path.
+struct S { xs: [int] }
+struct E { path: str }
+var m: {str: S} = {"k": S { xs: [] }}
+let e = E { path: "k" }
+let keys = ["k"]
+let j = 0
+var grid: [[int]] = [[], []]
+let i = 0
+for n in 0..60_000 {
+  m[e.path].xs = push(m[e.path].xs, n)
+  m[keys[j]].xs = push(m[keys[j]].xs, n)
+  grid[i + 1] = push(grid[i + 1], n)
+}
+show(len(m["k"].xs), len(grid[1]), len(grid[0]), m["k"].xs[1])

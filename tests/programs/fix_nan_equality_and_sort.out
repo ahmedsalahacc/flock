@@ -1,0 +1,7 @@
+false true false true true
+false false false false
+[-inf, -1.0, 1.0, 2.0, inf, NaN, NaN, NaN]
+[-inf, 1.0, NaN]
+["d", "b", "a", "c"]
+true
+NaN 1.0 0.0

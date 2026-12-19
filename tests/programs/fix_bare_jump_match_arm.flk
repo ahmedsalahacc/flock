@@ -1,0 +1,33 @@
+// Issue #33: a bare `break`, `continue` or `return` (with or without a
+// value) is accepted as a `match` arm without braces.
+fn line_at(lines: [str], i: int) -> Option[str] {
+  if i < len(lines) { return Some(lines[i]) }
+  return None
+}
+
+fn unwrap_or_zero(o: Option[int]) -> int {
+  let v = match o { Some(x) => x, None => return 0 }
+  return v * 2
+}
+
+fn say(o: Option[str]) {
+  let s = match o {
+    Some(x) => x
+    None => return
+  }
+  show("say " + s)
+}
+
+fn main() {
+  let lines = ["a", "", "b"]
+  var i = 0
+  while true {
+    let line = match line_at(lines, i) { Some(l) => l, None => break }
+    i = i + 1
+    let word = match line { "" => continue, w => w }
+    show(word)
+  }
+  show(unwrap_or_zero(Some(21)), unwrap_or_zero(None))
+  say(Some("hi"))
+  say(None)
+}

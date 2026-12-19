@@ -592,6 +592,11 @@ pub enum StmtKind {
         ty: Option<TypeExpr>,
         value: Expr,
         target: Res,
+        /// `m[k]` when this `let` is later followed by `m[k] = name` with
+        /// nothing in between using `m` (set by the checker, see
+        /// `place::mark_write_backs`): the value can be moved out of `m[k]`
+        /// meanwhile, so changing it doesn't copy it.
+        write_back: Option<Box<Expr>>,
     },
     /// `let (a, b) = ...` / `var (x, y) = ...`: unpacks a tuple.
     LetTuple {

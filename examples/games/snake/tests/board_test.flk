@@ -1,0 +1,14 @@
+import "board".{Board}
+
+fn test_inside() {
+  let b = Board { width: 3, height: 2 }
+  assert(board.inside(b, (0, 0)))
+  assert(board.inside(b, (2, 1)))
+  assert(not board.inside(b, (3, 0)))
+  assert(not board.inside(b, (0, 2)))
+  assert(not board.inside(b, (-1, 0)))
+}
+
+fn test_cells() {
+  assert_eq(board.cells(Board { width: 2, height: 2 }), [(0, 0), (1, 0), (0, 1), (1, 1)])
+}

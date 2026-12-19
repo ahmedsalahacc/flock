@@ -1,0 +1,23 @@
+// ANSI escape codes for drawing in the terminal. These only build text;
+// printing it is up to the caller.
+import std.string
+
+pub let ESC = string.from_char_code(27)
+
+pub let GREY = 90
+pub let RED = 91
+pub let GREEN = 32
+pub let BRIGHT_GREEN = 92
+
+pub fn clear_screen() -> str { return "{ESC}[2J" }
+// Moves the cursor to the top left corner.
+pub fn home() -> str { return "{ESC}[H" }
+// Moves the cursor to the start of its line.
+pub fn line_start() -> str { return "{ESC}[1G" }
+// Clears from the cursor to the end of the line.
+pub fn clear_line() -> str { return "{ESC}[K" }
+// Clears from the cursor to the end of the screen.
+pub fn clear_below() -> str { return "{ESC}[J" }
+
+pub fn color(code: int, text: str) -> str { return "{ESC}[{code}m{text}{ESC}[0m" }
+pub fn bold(text: str) -> str { return "{ESC}[1m{text}{ESC}[0m" }

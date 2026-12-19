@@ -1,0 +1,6 @@
+[inf, -inf, NaN, NaN]
+inf inf true
+-inf -inf true
+NaN NaN true
+NaN NaN true
+-inf -inf NaN

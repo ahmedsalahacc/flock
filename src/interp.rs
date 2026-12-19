@@ -607,8 +607,16 @@ impl Interpreter {
 
     fn exec(&mut self, stmt: &Stmt) -> R<Value> {
         match &stmt.kind {
-            StmtKind::Let { value, target, .. } => {
+            StmtKind::Let {
+                value,
+                target,
+                write_back,
+                ..
+            } => {
                 let v = self.eval(value)?;
+                if let Some(place) = write_back {
+                    self.move_out(place, &v);
+                }
                 match target {
                     Res::Local(s) => self.frame()[*s as usize] = v,
                     Res::Global(g) => self.globals[*g as usize] = v,
@@ -859,6 +867,25 @@ impl Interpreter {
         let place = self.place_mut(slot, &steps, true, target.span)?;
         *place = Value::array(items);
         Ok(Value::Unit)
+    }
+
+    /// `var s = ...` that will be written back with `place = s` (see
+    /// `place::mark_write_backs`): if `place` holds this very value (the
+    /// same reference, as after `var s = m[k]`), leave a placeholder there
+    /// until the write-back, so `s` holds the only reference and changing
+    /// it (`s.xs = push(s.xs, v)`) doesn't copy it. Nothing reads `place`
+    /// before the write-back. If the place can't be reached (a missing key)
+    /// this does nothing: the write-back reports or adds it as usual.
+    fn move_out(&mut self, place: &Expr, v: &Value) {
+        let Some(id) = heap_id(v) else { return };
+        let Ok((slot, steps)) = self.place_path(place) else {
+            return;
+        };
+        if let Ok(p) = self.place_mut(slot, &steps, false, place.span) {
+            if heap_id(p) == Some(id) {
+                *p = Value::Unit;
+            }
+        }
     }
 
     fn assign(&mut self, target: &Expr, value: Value) -> R<()> {
@@ -1609,6 +1636,24 @@ impl Interpreter {
                         span,
                     ));
                 };
+                // An f32 `+` or `*` reduction adds in a tree, the same way
+                // pod[gpu] does: more accurate than one by one, and inline
+                // and GPU results agree.
+                if let (Value::F32(_), Value::Func(f)) = (first, &args[1]) {
+                    use crate::gpu::{lambda_reduction_op, tree_reduce_f32, RedOp};
+                    if let Some(op @ (RedOp::Sum | RedOp::Product)) = lambda_reduction_op(&f.def) {
+                        let xs: Option<Vec<f32>> = items
+                            .iter()
+                            .map(|v| match v {
+                                Value::F32(x) => Some(*x),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some(xs) = xs {
+                            return Ok(Value::F32(tree_reduce_f32(&xs, op)));
+                        }
+                    }
+                }
                 let mut acc = first.clone();
                 for v in rest {
                     acc = self.call_value(args[1].clone(), vec![acc, v.clone()], span)?;
@@ -1795,28 +1840,14 @@ impl Interpreter {
                 Value::F32(x) => Ok(Value::F32(x.abs())),
                 v => Ok(Value::Float(num(v).abs())),
             },
+            // IEEE 754, as on the GPU: `sqrt` of a negative number is NaN.
             "sqrt" | "exp" if matches!(args[0], Value::F32(_)) => {
                 let Value::F32(x) = args[0] else {
                     unreachable!()
                 };
-                if name == "sqrt" && x < 0.0 {
-                    return Err(rt(
-                        format!("`sqrt` of a negative number ({})", args[0]),
-                        span,
-                    ));
-                }
                 Ok(Value::F32(if name == "sqrt" { x.sqrt() } else { x.exp() }))
             }
-            "sqrt" => {
-                let x = num(&args[0]);
-                if x < 0.0 {
-                    return Err(rt(
-                        format!("`sqrt` of a negative number ({})", args[0]),
-                        span,
-                    ));
-                }
-                Ok(Value::Float(x.sqrt()))
-            }
+            "sqrt" => Ok(Value::Float(num(&args[0]).sqrt())),
             "exp" => Ok(Value::Float(num(&args[0]).exp())),
             "pow" => match (&args[0], &args[1]) {
                 (Value::Int(b), Value::Int(e)) => {
@@ -1965,9 +1996,10 @@ fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, &'a Ex
 }
 
 /// Do `a` and `b` name the same place, rooted in a local variable? An index
-/// must be a variable or a literal on both sides, so reading it twice gives
-/// the same answer (unless the pushed item changes it, which `push_into`
-/// checks).
+/// must be the same pure expression on both sides (a variable, a literal,
+/// or fields, indexes and arithmetic on those, like `m[e.key]`), so reading
+/// it twice gives the same answer (unless the pushed item changes it, which
+/// `push_into` checks).
 fn same_place(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (
@@ -1999,34 +2031,19 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
                 target: tb,
                 index: ib,
             },
-        ) => {
-            let simple = match (&ia.kind, &ib.kind) {
-                (
-                    ExprKind::Var {
-                        res: Res::Local(x), ..
-                    },
-                    ExprKind::Var {
-                        res: Res::Local(y), ..
-                    },
-                ) => x == y,
-                // A top-level `let`: it never changes.
-                (
-                    ExprKind::Var {
-                        res: Res::Global(x),
-                        ..
-                    },
-                    ExprKind::Var {
-                        res: Res::Global(y),
-                        ..
-                    },
-                ) => x == y,
-                (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
-                (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
-                _ => false,
-            };
-            simple && same_place(ta, tb)
-        }
+        ) => crate::place::same_index(ia, ib) && same_place(ta, tb),
         _ => false,
+    }
+}
+
+/// Which shared value `v` is, for values that are a reference to one: two
+/// values with the same id are the same value, not just equal ones.
+fn heap_id(v: &Value) -> Option<*const ()> {
+    match v {
+        Value::Array(a) | Value::Tuple(a) => Some(Arc::as_ptr(a) as *const ()),
+        Value::Struct(s) => Some(Arc::as_ptr(s) as *const ()),
+        Value::Enum(e) => Some(Arc::as_ptr(e) as *const ()),
+        _ => None,
     }
 }
 
@@ -2186,19 +2203,16 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
         (Int(x), Float(y)) => float_op(op, x as f64, y),
         (Float(x), Int(y)) => float_op(op, x, y as f64),
         (Float(x), Float(y)) => float_op(op, x, y),
-        (F32(x), F32(y)) => {
-            if matches!(op, BinOp::Div | BinOp::Rem) && y == 0.0 {
-                return Err("division by zero".into());
-            }
-            Ok(F32(match op {
-                BinOp::Add => x + y,
-                BinOp::Sub => x - y,
-                BinOp::Mul => x * y,
-                BinOp::Div => x / y,
-                BinOp::Rem => x % y,
-                _ => unreachable!(),
-            }))
-        }
+        // Floats follow IEEE 754, as on the GPU: dividing by zero gives
+        // inf, -inf or NaN rather than an error.
+        (F32(x), F32(y)) => Ok(F32(match op {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            BinOp::Rem => x % y,
+            _ => unreachable!(),
+        })),
         (Str(x), Str(y)) if op == BinOp::Add => Ok(Value::str(&format!("{x}{y}"))),
         (Array(x), Array(y)) if op == BinOp::Add => {
             let mut v = x.as_ref().clone();
@@ -2222,10 +2236,9 @@ fn to_f64(v: &Value) -> f64 {
     }
 }
 
+/// Float arithmetic follows IEEE 754 (as the GPU does): `1.0 / 0.0` is inf,
+/// `0.0 / 0.0` and `1.0 % 0.0` are NaN. Only int `/` and `%` by zero are errors.
 fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
-    if matches!(op, BinOp::Div | BinOp::Rem) && y == 0.0 {
-        return Err("division by zero".into());
-    }
     Ok(Value::Float(match op {
         BinOp::Add => x + y,
         BinOp::Sub => x - y,

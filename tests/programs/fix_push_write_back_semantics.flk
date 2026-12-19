@@ -1,0 +1,95 @@
+// Issue #30: `var s = m[k]` ... `m[k] = s` moves the value out of `m[k]`
+// while `s` is changed. That must never be visible: every case below
+// prints what it would print if the value were copied.
+import std.map
+struct S { xs: [int], n: int }
+
+fn ret_early(m: {str: S}, stop: bool) -> int {
+  var mm = m
+  var s = mm["k"]
+  s.xs = push(s.xs, 9)
+  if stop { return len(s.xs) }
+  mm["k"] = s
+  return len(mm["k"].xs)
+}
+
+// Another copy of the map keeps the old record.
+var m: {str: S} = {"k": S { xs: [1], n: 0 }}
+let other = m
+var s = m["k"]
+s.xs = push(s.xs, 2)
+m["k"] = s
+show(m["k"].xs, other["k"].xs)
+
+// The record also held elsewhere: that copy keeps its value.
+let rec = m["k"]
+var t = m["k"]
+t.xs = push(t.xs, 3)
+m["k"] = t
+show(m["k"].xs, rec.xs)
+
+// A missing key with `get_or`: the default is added.
+var u = map.get_or(m, "new", S { xs: [], n: 0 })
+u.xs = push(u.xs, 7)
+m["new"] = u
+show(m["new"].xs, len(m))
+
+// The map is used in between: not moved, and reads see the full map.
+var v = m["k"]
+v.n = len(m)
+v.xs = push(v.xs, m["k"].xs[0])
+m["k"] = v
+show(m["k"])
+
+// A lambda made in between captures the map as it is.
+var w = m["k"]
+let f = () => len(m["k"].xs)
+w.xs = push(w.xs, 4)
+m["k"] = w
+show(f(), len(m["k"].xs))
+
+// The key changes in between: the value goes to the new key, the old one
+// keeps its record.
+var key = "k"
+var x = m[key]
+key = "x"
+x.n = 99
+m[key] = x
+show(m["k"].n, m["x"].n)
+
+// `s` replaced in between: the new value is stored.
+var y = m["k"]
+y = S { xs: [], n: -1 }
+m["k"] = y
+show(m["k"])
+
+// Written back to another key: the source keeps its value.
+m["a"] = S { xs: [5], n: 0 }
+var z = m["a"]
+z.xs = push(z.xs, 6)
+m["b"] = z
+show(m["a"].xs, m["b"].xs)
+
+// `continue` between the read and the write-back: the map is unchanged.
+var counts: {str: S} = {"c": S { xs: [], n: 0 }}
+for i in 0..4 {
+  var c = counts["c"]
+  c.xs = push(c.xs, i)
+  if i % 2 == 1 { continue }
+  counts["c"] = c
+}
+show(counts["c"].xs)
+
+// `return` between: the caller's map is unchanged.
+let base: {str: S} = {"k": S { xs: [1], n: 0 }}
+show(ret_early(base, true), ret_early(base, false), base["k"].xs)
+
+// Arrays of records.
+var held = [S { xs: [], n: 0 }, S { xs: [8], n: 0 }]
+let snap = held
+for i in 0..3 {
+  var r = held[1]
+  r.xs = push(r.xs, i)
+  held[1] = r
+}
+show(held[1].xs, snap[1].xs)

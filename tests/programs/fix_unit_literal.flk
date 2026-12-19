@@ -1,0 +1,42 @@
+// `()` is the unit value: it can be written wherever a value goes.
+
+fn validate(n: int) -> Result[(), str] {
+  if n < 0 { return Err("negative") }
+  return Ok(())
+}
+
+fn check_all(xs: [int]) -> Result[(), str] {
+  for x in xs {
+    validate(x)?
+  }
+  return Ok(())
+}
+
+fn nothing() -> () {
+  return ()
+}
+
+fn nothing_tail() -> () {
+  ()
+}
+
+let u = ()
+show(u)
+show(())
+show(Ok(()))
+show(Some(()))
+show(validate(3))
+show(validate(-1))
+show(check_all([1, 2, 3]))
+show(check_all([1, -2, 3]))
+show(nothing())
+show(nothing_tail())
+show(u == nothing())
+let r: Result[(), str] = Ok(())
+show(r)
+let items: [()] = [(), ()]
+show(items)
+let p = ( )
+show(p)
+let f = () => ()
+show(f())

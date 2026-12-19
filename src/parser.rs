@@ -382,6 +382,7 @@ impl Parser {
                     ty,
                     value,
                     target: Res::Unresolved,
+                    write_back: None,
                 }
             }
             TokenKind::Kw(Keyword::Fn) => {
@@ -1217,6 +1218,18 @@ impl Parser {
                 }
                 self.advance();
                 self.skip_newlines();
+                if self.at(&TokenKind::RParen) {
+                    // `()`: the unit value. It means the same as an empty
+                    // block, which the checker types as unit.
+                    self.advance();
+                    return Ok(Expr {
+                        kind: ExprKind::Block(Block {
+                            stmts: Vec::new(),
+                            span,
+                        }),
+                        span,
+                    });
+                }
                 let inner = self.nested(|p| p.expr(0))?;
                 self.skip_newlines();
                 if self.at(&TokenKind::Comma) {
@@ -1528,6 +1541,16 @@ impl Parser {
                     kind: ExprKind::Block(b),
                     span,
                 }
+            } else if let Some(stmt) = self.arm_jump()? {
+                // `None => break`: a one-statement block, like `{ break }`.
+                let span = stmt.span;
+                Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![stmt],
+                        span,
+                    }),
+                    span,
+                }
             } else {
                 self.expr(0)?
             };
@@ -1546,6 +1569,36 @@ impl Parser {
         }
         self.advance(); // `}`
         Ok(arms)
+    }
+
+    /// A `match` arm written as a bare `break`, `continue` or `return`
+    /// (with or without a value), without braces.
+    fn arm_jump(&mut self) -> Result<Option<Stmt>, FlockError> {
+        let span = self.peek().span;
+        let kind = match self.peek_kind() {
+            TokenKind::Kw(Keyword::Break) => {
+                self.advance();
+                StmtKind::Break
+            }
+            TokenKind::Kw(Keyword::Continue) => {
+                self.advance();
+                StmtKind::Continue
+            }
+            TokenKind::Kw(Keyword::Return) => {
+                self.advance();
+                let value = if matches!(
+                    self.peek_kind(),
+                    TokenKind::Comma | TokenKind::Newline | TokenKind::RBrace | TokenKind::Eof
+                ) {
+                    None
+                } else {
+                    Some(self.expr(0)?)
+                };
+                StmtKind::Return(value)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Stmt { kind, span }))
     }
 
     /// After `import`: `std.math` or `"game/enemies"`, then `.{a, b}` and

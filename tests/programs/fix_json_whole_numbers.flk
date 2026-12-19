@@ -1,0 +1,19 @@
+// `json.stringify` wrote whole numbers three ways depending on their size:
+// `123456789012345`, then `1000000000000000.0` (from 1e15, which strict
+// readers such as JSON Schema's "integer" reject), then `1e16`. Now whole
+// numbers are digits up to 2^53, where floats stop holding every integer,
+// and use an exponent above it.
+import std.json
+show(json.stringify(json.Arr([json.Num(123456789012345.0), json.Num(1e15), json.Num(1e16)])))
+show(json.stringify(json.Num(-1e15)))
+show(json.stringify(json.Num(9007199254740992.0)))
+show(json.stringify(json.Num(-9007199254740992.0)))
+show(json.stringify(json.Num(9007199254740994.0)))
+show(json.stringify(json.Num(1234567890123456.5)))
+show(json.stringify(json.Num(0.0)), json.stringify(json.Num(-0.0)))
+for t in ["1", "123456789012345", "1234567890123456", "12345678901234567", "9007199254740992", "1e300", "-2.5"] {
+  match json.parse(t) {
+    Ok(v) => show(t, json.stringify(v)),
+    Err(e) => show(e),
+  }
+}
