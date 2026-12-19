@@ -139,9 +139,11 @@ Modules (`import`, `pub`), string interpolation, maps, sets, tuples, seeded rand
 ## Pods
 
 ```
+import std.math
+
 fn work(a: int, b: int) -> int { ... }
 
-let size = int(n / 4)
+let size = math.div(n, 4)
 let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))   // 4 threads at once
 let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wait for each
 ```

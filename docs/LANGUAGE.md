@@ -887,9 +887,11 @@ show(await f, await g)           // wait for them and get the ints
 ### Splitting work
 
 ```
+import std.math
+
 fn work(a: int, b: int) -> int { ... }
 
-let size = int(n / 4)
+let size = math.div(n, 4)
 let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))
 let total = fold(jobs, 0, (acc, job) => acc + await job)
 ```
