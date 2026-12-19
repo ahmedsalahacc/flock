@@ -218,6 +218,10 @@ pub struct Checker {
     fn_type_bounds: HashMap<u32, Vec<u16>>,
     ctxs: Vec<Ctx>,
     repl: bool,
+    /// Checking a trial copy of a REPL line whose original is kept to go
+    /// back to: function definitions in it are still shared with that
+    /// original, so `own_def` copies them before changing them.
+    trial: bool,
     /// Types asked for by `type_of(...)`, in order; turned into names after checking.
     type_of_types: Vec<Ty>,
     /// Entries of `type_of_types` added by the checker (see
@@ -306,6 +310,7 @@ impl Checker {
             fn_type_bounds: HashMap::new(),
             ctxs: vec![Ctx::new(CtxKind::Top, None, Ty::Unit)],
             repl,
+            trial: false,
             type_of_types: Vec::new(),
             type_of_hidden: HashSet::new(),
             key_params: HashSet::new(),
@@ -2347,7 +2352,7 @@ impl Checker {
                 self.check_against(value, &t)
             }
             StmtKind::Fn(def) => {
-                let def = Arc::get_mut(def).expect("unshared AST");
+                let def = self.own_def(def);
                 self.check_fn(def)
             }
             StmtKind::Struct(_) | StmtKind::Enum(_) => Ok(()),
@@ -2438,8 +2443,14 @@ impl Checker {
                     && matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. })
                     && ends_in_method(e)
                 {
+                    // `line` shares each lambda's `FnDef` with `e`, so while
+                    // `e` is checked (`trial`), they're copied before being
+                    // changed and `line` stays as it was.
                     let (checker, line) = (self.clone(), e.clone());
-                    if self.check_discarded(e, None).is_ok() {
+                    self.trial = true;
+                    let tried = self.check_discarded(e, None);
+                    self.trial = false;
+                    if tried.is_ok() {
                         return Ok(());
                     }
                     *self = checker;
@@ -2452,6 +2463,17 @@ impl Checker {
                     self.check_discarded(e, None)
                 }
             }
+        }
+    }
+
+    /// The function definition `def`, to be filled in by the checker. Outside
+    /// a REPL trial nothing else holds it; in one, the kept original may
+    /// still share it, so it's copied first.
+    fn own_def<'a>(&self, def: &'a mut Arc<FnDef>) -> &'a mut FnDef {
+        if self.trial {
+            Arc::make_mut(def)
+        } else {
+            Arc::get_mut(def).expect("unshared AST")
         }
     }
 
@@ -3589,7 +3611,7 @@ impl Checker {
                 Ok(value_ty)
             }
             ExprKind::Lambda(def) => {
-                let def = Arc::get_mut(def).expect("unshared AST");
+                let def = self.own_def(def);
                 self.check_lambda(def, expected, span)
             }
             ExprKind::Match { value, arms } => self.check_match(value, arms, span, expected, None),

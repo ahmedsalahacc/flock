@@ -196,6 +196,32 @@ fn fix_repl_method_update_in_if_and_match() {
     );
 }
 
+// In the REPL, an `if`/`match` line ending in a method call is first
+// checked as an update on a copy of the line. Lambdas in the line used to
+// be shared between the copy and the kept original, so checking them
+// panicked ("unshared AST") and ended the session.
+#[test]
+fn fix_repl_method_update_with_lambda() {
+    let input = "var xs = [1, 2, 3]\nif true { xs.filter((x) => x > 1) }\nxs\n\
+        if true { xs.map((x) => x * 10) } else { [0] }\nxs\n\
+        match Some(1) { Some(k) => xs.map((x) => fold([x], k, (a, b) => a + b)), None => xs }\nxs\n\
+        var ws = [3, 1]\nmatch Some(2) { Some(k) => ws.filter((w) => w > k), None => {} }\nws\nexit\n";
+    let (_, out, err) = flock_with_input(&["repl"], input);
+    assert!(err.is_empty(), "stderr: {err}");
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim_start_matches(['>', '.', ' ']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with("flock "))
+        .collect();
+    // The first and last are updates. The two between can't be (a branch is a
+    // plain value), so they show their value and leave `xs` as it was.
+    assert_eq!(
+        lines,
+        ["[2, 3]", "[20, 30]", "[2, 3]", "[3, 4]", "[2, 3]", "[3]"],
+        "stdout:\n{out}"
+    );
+}
+
 // In the REPL, a method call on a value that can't be changed (a `let`)
 // shows its result, as `push(ys, 6)` does, instead of failing as an update.
 #[test]

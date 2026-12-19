@@ -117,7 +117,9 @@ pub struct Param {
 }
 
 /// A named function (`fn add(a, b) { ... }`) or a lambda (`(a, b) => a + b`).
-#[derive(Debug)]
+/// `Clone` only so the REPL can check a copy of a line (see
+/// `Checker::own_def`).
+#[derive(Debug, Clone)]
 pub struct FnDef {
     pub name: Option<String>,
     /// `fn first[T](...)`: the names of the type parameters.
