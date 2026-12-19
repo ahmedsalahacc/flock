@@ -1,0 +1,6 @@
+error[check]: `wide` can't be called in pod[gpu]: it doesn't return an `f32` or a `bool` (functions called from GPU code take and return single `f32` or `bool` values)
+ --> tests/programs/err_gpu_helper_return_type.flk:3:37
+  |
+3 | fn f(xs: [f32]) -> f32 { return f32(wide(reduce(xs, max))) }
+  |                                     ^^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 4

@@ -167,6 +167,37 @@ enum Imported {
 
 /// A module as a program imports it: `std.math` for the standard library,
 /// `game/util` for a project module (whose key is `game.util`).
+/// Why a call with an effect can't be in GPU code (design rule 9).
+fn gpu_effect_message(what: &str, effect: crate::interp::stdlib::Effect) -> String {
+    format!(
+        "{what} is not allowed in pod[gpu]: it's {} ({}), and GPU code can only compute",
+        effect.word(),
+        match effect {
+            crate::interp::stdlib::Effect::Io => "it reaches the outside world",
+            _ => "it can give a different answer on each run",
+        }
+    )
+}
+
+/// The GPU compiler looks up the functions GPU code calls here.
+impl crate::gpu::FnLookup for Checker {
+    fn function(&self, g: u32) -> Option<(Arc<FnDef>, Vec<Ty>, Ty)> {
+        let def = self.fn_defs.get(&g)?.clone();
+        let Ty::Fn(params, ret) = self.tt.zonk(self.fn_sigs.get(&g)?) else {
+            return None;
+        };
+        Some((def, params, *ret))
+    }
+
+    fn effect(&self, g: u32, name: &str) -> Option<String> {
+        let (inner, effect, _) = self.effect_of(g, &mut HashSet::new())?;
+        Some(gpu_effect_message(
+            &format!("`{name}` (which calls {inner})"),
+            effect,
+        ))
+    }
+}
+
 fn shown_module(key: &str) -> String {
     if key.starts_with("std.") {
         key.to_string()
@@ -1827,7 +1858,7 @@ impl Checker {
             let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
                 unreachable!("functions have function types")
             };
-            let gf = match crate::gpu::compile(&def, &params, &ret) {
+            let gf = match crate::gpu::compile(&def, &params, &ret, &*self) {
                 Ok(gf) => gf,
                 Err(mut e) => {
                     // Effects (design rule 9): GPU code can only compute. When
@@ -1836,14 +1867,7 @@ impl Checker {
                         // The GPU compiler's error is about that call (it
                         // points at the call or just after the callee).
                         if at.line == e.span.line && e.span.col >= at.col {
-                            e.message = format!(
-                                "{what} is not allowed in pod[gpu]: it's {} ({}), and GPU code can only compute",
-                                effect.word(),
-                                match effect {
-                                    crate::interp::stdlib::Effect::Io => "it reaches the outside world",
-                                    _ => "it can give a different answer on each run",
-                                }
-                            );
+                            e.message = gpu_effect_message(&what, effect);
                         }
                     }
                     e.notes.push(format!(
@@ -1928,7 +1952,7 @@ impl Checker {
             let Ty::Fn(params, ret) = self.tt.zonk(&self.fn_sigs[&slot]) else {
                 continue;
             };
-            match crate::gpu::compile(&def, &params, &ret) {
+            match crate::gpu::compile(&def, &params, &ret, &*self) {
                 Ok(gf) => {
                     fns.insert(slot, Arc::new(gf));
                 }

@@ -1131,7 +1131,8 @@ A function run with `pod[gpu]` is compiled to GPU code, so it has to stay within
 | `map(xs, f)`, `zip_with(xs, ys, f)` | indexing `xs[i]`, array literals, `filter`, `fold`, `push` |
 | `reduce(xs, f)` with `+`, `*`, `max` or `min`: `reduce(xs, (a, b) => a + b)`, `reduce(xs, max)` | other reductions (e.g. `a - b`) |
 | Inside a `map`/`zip_with` lambda: f32 arithmetic, comparisons, `and`/`or`/`not`, `if ... else ...`, `sqrt` `exp` `abs` `pow` `min` `max`, `let`s, the function's scalar parameters and reduction results, `f32(len(xs))` | a `map` or `reduce` inside a lambda, using a whole array inside a lambda |
-| `f32(len(xs))` for an array's length | `show` ("a GPU can't print"), calling other functions, starting pods |
+| Calling functions declared with `fn` that take and return `f32` or `bool` values, and passing them to `map` / `zip_with` (see [Calling functions](#calling-functions)) | recursive functions, functions with effects, functions on arrays, lambdas stored in variables |
+| `f32(len(xs))` for an array's length | `show` ("a GPU can't print"), starting pods |
 
 ```
 fn softmax(x: [f32]) -> [f32] {
@@ -1143,6 +1144,29 @@ fn softmax(x: [f32]) -> [f32] {
 ```
 
 `flock gpu-plan file.flk` prints this split for every `pod[gpu]` function in a program (`--wgsl` adds the generated shader code). Steps that feed one another are combined into one kernel (see [Fused kernels](#fused-kernels)).
+
+### Calling functions
+
+GPU code can call other functions declared with `fn`, so an activation or a distance function is written once and used in many kernels:
+
+```
+fn relu(x: f32) -> f32 { return if x > 0.0 { x } else { 0.0 } }
+fn scale(x: f32, k: f32) -> f32 { return relu(x) * k }
+
+fn layer(xs: [f32]) -> [f32] { return map(xs, (x) => scale(x, 2.0)) }
+fn clip(xs: [f32]) -> [f32] { return map(xs, relu) }      // passed directly
+let on_gpu = await pod[gpu] layer(xs)
+show(on_gpu == layer(xs))                                   // true
+```
+
+A function called from GPU code must:
+
+- take and return single `f32` or `bool` values (no arrays, `int`, `float` or structs);
+- only compute: no `show`, files, time or randomness, directly or through the functions it calls;
+- not be recursive, directly or through other functions;
+- follow the rules of a `map` lambda: a list of `let`s and a final `return`, with arithmetic, comparisons, `if ... else ...`, the math built-ins and calls to other such functions. It sees only its own parameters.
+
+Each one becomes one GPU function (in WGSL) that the kernels call, compiled once per `pod[gpu]` function however many times it's called. `flock gpu-plan` lists them (`calls: relu, scale`). Inline, the same functions run on the CPU, so the result is the same either way. A function passed directly, `map(xs, relu)` or `zip_with(xs, ys, add)`, works like the lambda `(x) => relu(x)`; `reduce` still takes only `+`, `*`, `max` or `min`.
 
 ### Results and rounding
 
