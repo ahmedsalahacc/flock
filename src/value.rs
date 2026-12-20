@@ -527,6 +527,10 @@ impl Value {
             }
         }
         /// What comparing two values' own parts found.
+        // Large since imbl 7 (its map iterator is bigger), but it only lives
+        // for one step of the work list: boxing `Parts` would allocate on
+        // every nested comparison instead.
+        #[allow(clippy::large_enum_variant)]
         enum Head<'a> {
             Differ,
             Same,
