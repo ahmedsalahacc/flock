@@ -1678,8 +1678,9 @@ impl Interpreter {
                     Value::Str(s) => s.to_string(),
                     _ => String::new(),
                 };
-                let format = crate::value::NumFormat::parse(&spec).map_err(|m| rt(m, span))?;
-                crate::value::format_number(&args[0], format)
+                let format = crate::value::Format::parse(&spec).map_err(|m| rt(m, span))?;
+                format
+                    .apply(&args[0])
                     .map(|s| Value::str(&s))
                     .ok_or_else(|| rt("a number format only works on a number", span))
             }

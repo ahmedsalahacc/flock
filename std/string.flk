@@ -28,6 +28,14 @@ pub extern fn sci[T: num](x: T) -> str
 // Every digit, never an exponent: `full(1e20)` is "100000000000000000000.0".
 pub extern fn full[T: num](x: T) -> str
 
+// `s` with `fill` added before it until it is `width` characters long:
+// `pad_left("7", 3, "0")` is "007". A string already that long is unchanged.
+// `fill` must be one character.
+pub extern fn pad_left(s: str, width: int, fill: str) -> str
+// `s` with `fill` added after it until it is `width` characters long:
+// `pad_right("ab", 4, ".")` is "ab..". `fill` must be one character.
+pub extern fn pad_right(s: str, width: int, fill: str) -> str
+
 pub fn contains(s: str, part: str) -> bool { return find(s, part) != None }
 pub fn is_empty(s: str) -> bool { return len(s) == 0 }
 

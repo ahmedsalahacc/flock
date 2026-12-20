@@ -32,6 +32,8 @@ const NAMES: &[&str] = &[
     "string.fixed",
     "string.sci",
     "string.full",
+    "string.pad_left",
+    "string.pad_right",
     // std.list
     "list.sort",
     "list.sort_by",
@@ -80,6 +82,20 @@ const NAMES: &[&str] = &[
     "math.is_finite",
     "math.div",
     "math.mod",
+    // std.bits
+    "bits.band",
+    "bits.bor",
+    "bits.bxor",
+    "bits.bnot",
+    "bits.shl",
+    "bits.shr",
+    "bits.ushr",
+    "bits.wrapping_add",
+    "bits.wrapping_sub",
+    "bits.wrapping_mul",
+    "bits.count_ones",
+    "bits.leading_zeros",
+    "bits.trailing_zeros",
     // std.random
     "random.mix",
     "random.random_seed",
@@ -183,6 +199,18 @@ fn io_error(e: std::io::Error, path: &str) -> String {
         PermissionDenied => format!("{path}: permission denied"),
         AlreadyExists => format!("{path}: it already exists"),
         _ => format!("{path}: {e}"),
+    }
+}
+
+/// A shift amount for `bits.shl` / `shr` / `ushr`: 0 to 63. Anything else
+/// is an error, as overflow is, rather than a silent wrap or zero.
+fn shift_amount(n: i64) -> Result<u32, String> {
+    if (0..64).contains(&n) {
+        Ok(n as u32)
+    } else {
+        Err(format!(
+            "shift amount {n} is out of range (an int has 64 bits: use 0 to 63)"
+        ))
     }
 }
 
@@ -393,6 +421,38 @@ impl Interpreter {
                     Some(s) => Value::str(&s),
                     None => return Err(rt(format!("`{name}` needs a number"), span)),
                 }
+            }
+
+            "string.pad_left" | "string.pad_right" => {
+                let fill = text(&a[2]);
+                let mut fill_chars = fill.chars();
+                let c = match (fill_chars.next(), fill_chars.next()) {
+                    (Some(c), None) => c,
+                    _ => {
+                        return Err(rt(
+                            format!("the fill must be one character, got {fill:?}"),
+                            span,
+                        ))
+                    }
+                };
+                let width = int(&a[1]);
+                if width > MAX_REPEAT as i64 {
+                    return Err(rt(
+                        format!("a width of {width} is too large (the limit is {MAX_REPEAT} characters)"),
+                        span,
+                    ));
+                }
+                let align = if name == "string.pad_left" {
+                    crate::value::Align::Right
+                } else {
+                    crate::value::Align::Left
+                };
+                Value::str(&crate::value::pad(
+                    text(&a[0]),
+                    width.max(0) as usize,
+                    c,
+                    align,
+                ))
             }
 
             // ---------- std.list ----------
@@ -665,6 +725,27 @@ impl Interpreter {
                 Value::Int(r.ok_or_else(|| rt("integer overflow", span))?)
             }
 
+            // ---------- std.bits ----------
+            "bits.band" => Value::Int(int(&a[0]) & int(&a[1])),
+            "bits.bor" => Value::Int(int(&a[0]) | int(&a[1])),
+            "bits.bxor" => Value::Int(int(&a[0]) ^ int(&a[1])),
+            "bits.bnot" => Value::Int(!int(&a[0])),
+            "bits.shl" | "bits.shr" | "bits.ushr" => {
+                let (x, n) = (int(&a[0]), int(&a[1]));
+                let n = shift_amount(n).map_err(|m| rt(m, span))?;
+                Value::Int(match name {
+                    "bits.shl" => x << n,
+                    "bits.shr" => x >> n,
+                    _ => ((x as u64) >> n) as i64,
+                })
+            }
+            "bits.wrapping_add" => Value::Int(int(&a[0]).wrapping_add(int(&a[1]))),
+            "bits.wrapping_sub" => Value::Int(int(&a[0]).wrapping_sub(int(&a[1]))),
+            "bits.wrapping_mul" => Value::Int(int(&a[0]).wrapping_mul(int(&a[1]))),
+            "bits.count_ones" => Value::Int(int(&a[0]).count_ones() as i64),
+            "bits.leading_zeros" => Value::Int(int(&a[0]).leading_zeros() as i64),
+            "bits.trailing_zeros" => Value::Int(int(&a[0]).trailing_zeros() as i64),
+
             // ---------- std.random ----------
             "random.mix" => {
                 // SplitMix64: the next number and the next state.
@@ -855,5 +936,16 @@ mod tests {
         assert!(string_repeat_count("ab", max / 2 + 1, span).is_err());
         assert_eq!(string_repeat_count("", i64::MAX, span).ok(), Some(0));
         assert!(string_repeat_count("", -1, span).is_err());
+    }
+
+    // Issue #39: shifts outside 0 to 63 are errors, never taken modulo 64.
+    #[test]
+    fn shift_amount_range() {
+        assert_eq!(shift_amount(0), Ok(0));
+        assert_eq!(shift_amount(63), Ok(63));
+        assert!(shift_amount(64).is_err());
+        assert!(shift_amount(-1).is_err());
+        assert!(shift_amount(i64::MIN).is_err());
+        assert!(shift_amount(i64::MAX).is_err());
     }
 }

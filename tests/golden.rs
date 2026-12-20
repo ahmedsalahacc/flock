@@ -972,6 +972,47 @@ fn gpu_plan_command() {
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");
 }
 
+// Issue #40: functions that pod[gpu] code calls become WGSL functions; the
+// plan names them and the kernels call them.
+#[test]
+fn gpu_plan_shows_helper_functions() {
+    let (ok, stdout, stderr) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/helpers.flk"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("pod[gpu] total: 1 array parameter(s), 1 scalar parameter(s), 1 kernel(s)\n  calls: positive, relu, scale (each one a GPU function)"),
+        "{stdout}"
+    );
+    // `map(xs, relu)` calls the function directly.
+    assert!(stdout.contains("fn fk_h0(a0: f32) -> f32 {"), "{stdout}");
+    assert!(stdout.contains("fk_out[i] = fk_h0(e0);"), "{stdout}");
+    // A helper returning bool, and one calling another.
+    assert!(stdout.contains("fn fk_h0(a0: f32) -> bool {"), "{stdout}");
+    assert!(
+        stdout.contains("fn fk_h2(a0: f32, a1: f32) -> f32 {\n  return (fk_h1(a0) * a1);"),
+        "{stdout}"
+    );
+    // A helper used by two fused maps is one function.
+    let fused = stdout.split("pod[gpu] fused:").nth(1).unwrap();
+    let fused = fused.split("pod[gpu] ").next().unwrap();
+    assert!(fused.contains("calls: relu, scale"), "{fused}");
+    assert_eq!(fused.matches("\n// relu\n").count(), 1, "{fused}");
+}
+
+// Issue #40 and rule 7: with no GPU, `else` runs the same function on the
+// CPU, calling the same helpers, and prints the same as with a GPU.
+#[test]
+fn gpu_helper_fns_without_a_gpu() {
+    let (ok, stdout, stderr) = flock_env(
+        &["run", "tests/programs/gpu_helper_fns.flk"],
+        &[("FLOCK_GPU", "off")],
+    );
+    assert!(ok, "{stderr}");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected =
+        normalize(&fs::read_to_string(root.join("tests/programs/gpu_helper_fns.out")).unwrap());
+    assert_eq!(stdout, expected);
+}
+
 // `flock test`: the standard library's own tests pass.
 #[test]
 fn std_library_tests_pass() {

@@ -1,0 +1,8 @@
+error[check]: `ping` is recursive (`ping` calls `pong` calls `ping`), and recursive functions can't run on the GPU
+ --> tests/programs/err_gpu_helper_mutual.flk:3:33
+  |
+3 | fn pong(x: f32) -> f32 { return ping(x * 0.5) }
+  |                                 ^^^^
+  = note: `pong` is called from pod[gpu] code at line 2
+  = note: `ping` is called from pod[gpu] code at line 4
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 5

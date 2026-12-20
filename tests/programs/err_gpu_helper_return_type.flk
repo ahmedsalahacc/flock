@@ -1,0 +1,4 @@
+// ... and return one.
+fn wide(x: f32) -> float { return 1.5 }
+fn f(xs: [f32]) -> f32 { return f32(wide(reduce(xs, max))) }
+show(await pod[gpu] f([f32(1)]))

@@ -1,0 +1,7 @@
+// A function passed to map in pod[gpu] code must only compute.
+fn noisy(x: f32) -> f32 {
+  show("value")
+  return x
+}
+fn f(xs: [f32]) -> [f32] { return map(xs, noisy) }
+show(await pod[gpu] f([f32(1)]))

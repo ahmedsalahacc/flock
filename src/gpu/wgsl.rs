@@ -46,7 +46,34 @@ fn expr(gf: &GpuFn, e: &GExpr) -> String {
         GExpr::Select(c, t, o) => {
             format!("select({}, {}, {})", expr(gf, o), expr(gf, t), expr(gf, c))
         }
+        GExpr::Arg(k) => format!("a{k}"),
+        GExpr::Helper(h, args) => {
+            let a: Vec<String> = args.iter().map(|x| expr(gf, x)).collect();
+            format!("fk_h{h}({})", a.join(", "))
+        }
     }
+}
+
+/// The helper functions the kernels call (`fn fk_h0(a0: f32) -> f32`),
+/// one WGSL function per Flock function. Empty when there are none.
+fn helper_fns(gf: &GpuFn) -> String {
+    let mut s = String::new();
+    for (i, h) in gf.helpers.iter().enumerate() {
+        let params: Vec<String> = h
+            .params
+            .iter()
+            .enumerate()
+            .map(|(k, t)| format!("a{k}: {}", t.wgsl()))
+            .collect();
+        s.push_str(&format!(
+            "// {}\nfn fk_h{i}({}) -> {} {{\n  return {};\n}}\n",
+            h.name,
+            params.join(", "),
+            h.ret.wgsl(),
+            expr(gf, &h.body)
+        ));
+    }
+    s
 }
 
 const HEADER: &str = "struct FkMeta {\n  n: u32,\n  out_slot: u32,\n  is_final: u32,\n  pad: u32,\n}\n@group(0) @binding(0) var<uniform> fk_meta: FkMeta;\n";
@@ -70,6 +97,7 @@ pub fn map_kernel(gf: &GpuFn, n_inputs: usize, body: &GExpr) -> (String, Vec<usi
     let uses_scalars = body.uses_scalars();
     let mut s = String::from(HEADER);
     s.push_str(&pow_helper());
+    s.push_str(&helper_fns(gf));
     for (b, k) in used.iter().enumerate() {
         s.push_str(&format!(
             "@group(0) @binding({}) var<storage, read> fk_in{k}: array<f32>;\n",
@@ -145,6 +173,7 @@ pub fn fused_reduce_kernel(
         .collect();
     let mut s = String::from(HEADER);
     s.push_str(&pow_helper());
+    s.push_str(&helper_fns(gf));
     for (b, k) in used.iter().enumerate() {
         s.push_str(&format!(
             "@group(0) @binding({}) var<storage, read> fk_in{k}: array<f32>;\n",
@@ -242,6 +271,7 @@ mod tests {
                 lines: vec![1],
             }],
             result: GResult::Array(2),
+            helpers: vec![],
         }
     }
 
@@ -308,6 +338,48 @@ mod tests {
         let (src, used) = fused_reduce_kernel(&gf, RedOp::Sum, 2, &GExpr::Elem(1));
         assert_eq!(used, vec![1]);
         validate(&src);
+    }
+
+    /// Issue #40: kernels that call functions declared with `fn` (as
+    /// WGSL functions) are valid, including the one-thread kernel that
+    /// computes a scalar result, a helper returning bool, a helper calling
+    /// another, and helpers in fused kernels.
+    #[test]
+    fn kernels_calling_helpers_are_valid_wgsl() {
+        let src = "fn relu(x: f32) -> f32 { return if x > 0.0 { x } else { 0.0 } }
+fn scale(x: f32, k: f32) -> f32 {
+  let y = relu(x)
+  return y * k
+}
+fn positive(x: f32) -> bool { return x > 0.0 }
+fn add(a: f32, b: f32) -> f32 { return a + b }
+fn direct(xs: [f32]) -> [f32] { return map(xs, relu) }
+fn pairs(xs: [f32], ys: [f32]) -> [f32] { return zip_with(map(xs, relu), ys, add) }
+fn total(xs: [f32], k: f32) -> f32 {
+  let s = reduce(map(xs, (x) => if positive(x) { scale(x, k) } else { x }), (a, b) => a + b)
+  return relu(s - 1.0)
+}
+let xs: [f32] = [1, 2]
+show(await pod[gpu] direct(xs), await pod[gpu] pairs(xs, xs), await pod[gpu] total(xs, f32(2)))
+";
+        let (mut program, _) = crate::modules::load(src).expect("parses");
+        let mut checker = crate::check::Checker::new(false);
+        checker.check_program(&mut program).expect("checks");
+        let fns = checker.gpu_fns();
+        assert_eq!(fns.len(), 3);
+        let mut helpers = 0;
+        for gf in fns.values() {
+            helpers += gf.helpers.len();
+            let kernels: Vec<String> = gf.steps.iter().flat_map(|s| step_kernels(gf, s)).collect();
+            assert!(kernels[0].contains("fn fk_h0("), "{}", kernels[0]);
+            kernels.iter().for_each(|k| validate(k));
+            if let GResult::Scalar(e) = &gf.result {
+                let (k, _, _) = map_kernel(gf, 0, e);
+                assert!(k.contains("fk_out[i] = fk_h1("), "{k}");
+                validate(&k);
+            }
+        }
+        assert_eq!(helpers, 1 + 2 + 3);
     }
 
     /// Above 65,535 × 256 elements the dispatch is 2-D and launches more

@@ -1,0 +1,22 @@
+// Issue #40: pod[gpu] code can call scalar functions declared with `fn`.
+// Without a GPU (FLOCK_GPU=off), `else` runs the same function on the CPU,
+// which calls the same helpers: the output is the same either way.
+fn relu(x: f32) -> f32 { return if x > 0.0 { x } else { 0.0 } }
+fn scale(x: f32, k: f32) -> f32 {
+  let y = relu(x)
+  return y * k
+}
+fn positive(x: f32) -> bool { return x > 0.0 }
+
+fn layer(xs: [f32]) -> [f32] { return map(xs, (x) => relu(x) * 2.0) }
+fn direct(xs: [f32]) -> [f32] { return map(xs, relu) }
+fn total(xs: [f32], k: f32) -> f32 {
+  let s = reduce(map(xs, (x) => if positive(x) { scale(x, k) } else { x }), (a, b) => a + b)
+  return relu(s - 1.0)
+}
+
+let xs: [f32] = [-1, 2, -3, 4, 0.5]
+show(await pod[gpu] layer(xs) else layer(xs))
+show(await pod[gpu] direct(xs) else direct(xs))
+show(await pod[gpu] total(xs, f32(3)) else total(xs, f32(3)))
+show(layer(xs), direct(xs), total(xs, f32(3)))

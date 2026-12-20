@@ -1,0 +1,4 @@
+// The fill of `pad_left` must be one character.
+import std.string
+
+show(string.pad_left("7", 3, "ab"))

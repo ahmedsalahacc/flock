@@ -1,0 +1,4 @@
+// A function called from pod[gpu] code can't be recursive.
+fn down(x: f32) -> f32 { return if x > 1.0 { down(x - 1.0) } else { x } }
+fn f(xs: [f32]) -> [f32] { return map(xs, (x) => down(x)) }
+show(await pod[gpu] f([f32(3)]))

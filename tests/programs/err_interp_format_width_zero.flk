@@ -1,0 +1,3 @@
+// A width can't start with 0: zero padding is written `0>5`.
+let n = 7
+show("{n:05}")

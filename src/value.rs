@@ -836,15 +836,16 @@ impl NumFormat {
     /// The most decimals a format can ask for.
     pub const MAX_DIGITS: usize = 300;
 
-    /// Reads the text after the `:` in `"{x:.2}"`.
-    pub fn parse(spec: &str) -> Result<NumFormat, String> {
+    /// Reads a number format: `.2`, `e`, `.2e` or `full` (None if it isn't one).
+    fn parse(spec: &str) -> Option<NumFormat> {
         let digits = |d: &str| -> Option<usize> {
             if d.is_empty() || !d.chars().all(|c| c.is_ascii_digit()) {
                 return None;
             }
             d.parse().ok().filter(|&n| n <= Self::MAX_DIGITS)
         };
-        let format = match spec {
+        match spec {
+            "" => Some(NumFormat::Default),
             "e" => Some(NumFormat::Exp(None)),
             "full" => Some(NumFormat::Full),
             _ => match spec.strip_prefix('.') {
@@ -854,14 +855,129 @@ impl NumFormat {
                 },
                 None => None,
             },
+        }
+    }
+}
+
+/// Where a value goes in a field wider than it: the `<`, `>` or `^` in
+/// `"{x:>8}"`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Align {
+    Left,
+    Right,
+    Center,
+}
+
+/// The whole `:...` in `"{x:>10.2}"`: an optional fill character and
+/// alignment, an optional width, then an optional number format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Format {
+    pub fill: char,
+    /// None: numbers go right, everything else left.
+    pub align: Option<Align>,
+    /// The fewest characters to write (0: no padding).
+    pub width: usize,
+    pub number: NumFormat,
+}
+
+impl Format {
+    /// The widest field a format can ask for.
+    pub const MAX_WIDTH: usize = 10_000;
+
+    /// Reads the text after the `:` in `"{x:>10.2}"`.
+    pub fn parse(spec: &str) -> Result<Format, String> {
+        if spec.is_empty() {
+            return Err("`{x:}` needs a format after the `:`, like `{x:>8}` or `{x:.2}`".into());
+        }
+        let align_of = |c: char| match c {
+            '<' => Some(Align::Left),
+            '>' => Some(Align::Right),
+            '^' => Some(Align::Center),
+            _ => None,
         };
-        format.ok_or_else(|| {
+        let mut chars = spec.chars();
+        let (first, second) = (chars.next(), chars.next());
+        // `0>5` (a fill, then the alignment) or `>5` (the alignment alone).
+        let (fill, align, rest) = match (first, second) {
+            (Some(f), Some(a)) if align_of(a).is_some() => {
+                (f, align_of(a), &spec[f.len_utf8() + a.len_utf8()..])
+            }
+            (Some(a), _) if align_of(a).is_some() => (' ', align_of(a), &spec[a.len_utf8()..]),
+            _ => (' ', None, spec),
+        };
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (width_text, number_text) = rest.split_at(digits);
+        if width_text.starts_with('0') {
+            return Err(format!(
+                "a width can't start with `0` in `:{spec}`: to pad with zeros, write a fill and an alignment, like `0>5`"
+            ));
+        }
+        if align.is_some() && width_text.is_empty() {
+            return Err(format!(
+                "`:{spec}` has an alignment but no width: write the width after it, like `>8`"
+            ));
+        }
+        let width = if width_text.is_empty() {
+            0
+        } else {
+            match width_text.parse::<usize>() {
+                Ok(w) if w <= Self::MAX_WIDTH => w,
+                _ => {
+                    return Err(format!(
+                        "the width in `:{spec}` is too large (at most {})",
+                        Self::MAX_WIDTH
+                    ))
+                }
+            }
+        };
+        let number = NumFormat::parse(number_text).ok_or_else(|| {
             format!(
-                "unknown number format `:{spec}`: use `.2` (2 decimals), `e` (an exponent), `.2e` (both) or `full` (every digit), with at most {} decimals",
-                Self::MAX_DIGITS
+                "unknown format `:{spec}`: write an alignment and width like `>8`, `<8`, `^8` or `0>5` (a fill, then the alignment), then a number format: `.2` (2 decimals), `e` (an exponent), `.2e` (both) or `full` (every digit), with at most {} decimals",
+                NumFormat::MAX_DIGITS
             )
+        })?;
+        Ok(Format {
+            fill,
+            align,
+            width,
+            number,
         })
     }
+
+    /// Writes `v` in this format (None if it has a number format and `v`
+    /// isn't a number).
+    pub fn apply(&self, v: &Value) -> Option<String> {
+        let text = match self.number {
+            NumFormat::Default => v.to_string(),
+            n => format_number(v, n)?,
+        };
+        let numeric = matches!(v, Value::Int(_) | Value::Float(_) | Value::F32(_));
+        let align = self
+            .align
+            .unwrap_or(if numeric { Align::Right } else { Align::Left });
+        Some(pad(&text, self.width, self.fill, align))
+    }
+}
+
+/// `s` padded with `fill` to `width` characters (not bytes), or `s` itself
+/// when it is already that wide. A centered value's odd extra character goes
+/// on the right.
+pub fn pad(s: &str, width: usize, fill: char, align: Align) -> String {
+    let n = s.chars().count();
+    if n >= width {
+        return s.to_string();
+    }
+    let extra = width - n;
+    let (left, right) = match align {
+        Align::Left => (0, extra),
+        Align::Right => (extra, 0),
+        Align::Center => (extra / 2, extra - extra / 2),
+    };
+    let mut out = String::with_capacity(s.len() + extra * fill.len_utf8());
+    out.extend(std::iter::repeat_n(fill, left));
+    out.push_str(s);
+    out.extend(std::iter::repeat_n(fill, right));
+    out
 }
 
 /// Writes an int, float or f32 the way `format` says (None for any other
@@ -917,6 +1033,36 @@ impl fmt::Debug for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_spec_parts() {
+        let f = Format::parse("0>10.2").unwrap();
+        assert_eq!(
+            (f.fill, f.align, f.width, f.number),
+            ('0', Some(Align::Right), 10, NumFormat::Fixed(2))
+        );
+        let f = Format::parse("8").unwrap();
+        assert_eq!((f.fill, f.align, f.width), (' ', None, 8));
+        // A fill that looks like an alignment, or a multi-byte one.
+        assert_eq!(Format::parse(">>3").unwrap().fill, '>');
+        assert_eq!(Format::parse("é^3").unwrap().fill, 'é');
+        // The number formats on their own still work.
+        assert_eq!(
+            Format::parse(".2e").unwrap().number,
+            NumFormat::Exp(Some(2))
+        );
+        assert_eq!(Format::parse("full").unwrap().width, 0);
+        for bad in ["", ">", "05", "0>", ">8x", ".2f", ">10001"] {
+            assert!(Format::parse(bad).is_err(), "{bad:?} should be an error");
+        }
+    }
+
+    #[test]
+    fn pad_counts_characters() {
+        assert_eq!(pad("né", 4, ' ', Align::Right), "  né");
+        assert_eq!(pad("ab", 5, '*', Align::Center), " ab  ".replace(' ', "*"));
+        assert_eq!(pad("hello", 3, ' ', Align::Left), "hello");
+    }
 
     /// `Node({0: t})`, `n` links deep.
     fn map_chain(n: usize, end: i64) -> Value {

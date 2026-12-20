@@ -1,0 +1,21 @@
+// std.bits: band, bor, bxor, bnot (issue #39).
+import std.bits
+
+let min = -9223372036854775807 - 1
+let max = 9223372036854775807
+
+show(bits.band(12, 10))
+show(bits.bor(12, 10))
+show(bits.bxor(12, 10))
+show(bits.band(-1, 255))
+show(bits.band(-8, 7))
+show(bits.bor(-8, 3))
+show(bits.bxor(-1, 5))
+show(bits.band(min, -1))
+show(bits.bor(min, max))
+show(bits.bxor(min, max))
+show(bits.bnot(0))
+show(bits.bnot(5))
+show(bits.bnot(-1))
+show(bits.bnot(min))
+show(bits.bnot(max))
