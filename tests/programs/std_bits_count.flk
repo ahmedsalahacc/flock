@@ -1,0 +1,16 @@
+// std.bits: count_ones, leading_zeros, trailing_zeros.
+import std.bits
+
+let min = -9223372036854775807 - 1
+
+show(bits.count_ones(0))
+show(bits.count_ones(255))
+show(bits.count_ones(-1))
+show(bits.count_ones(min))
+show(bits.leading_zeros(0))
+show(bits.leading_zeros(1))
+show(bits.leading_zeros(-1))
+show(bits.leading_zeros(256))
+show(bits.trailing_zeros(0))
+show(bits.trailing_zeros(8))
+show(bits.trailing_zeros(min))

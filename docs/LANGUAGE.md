@@ -130,7 +130,7 @@ fn sq(x: float) -> float { return x * x }   // private to the module
 - Imports go at the top level of a file. `./`, `../` and `.flk` in an import are errors that say what to write instead.
 - Isolated pods get the same modules, without reading the files again.
 
-The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.bits`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
 
 ---
 
@@ -161,7 +161,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 
 | Type | Written | Examples | Notes |
 |---|---|---|---|
-| integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
+| integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap (`std.bits` has `wrapping_add` and friends for when wrapping is wanted). |
 | float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). Follows **IEEE 754**, as on the GPU: `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0`, `sqrt(-1.0)` and `math.log(-1.0)` are `NaN`. These are shown as `inf`, `-inf` and `NaN`, and `float(...)` reads that text back. `math.is_nan`, `math.is_inf` and `math.is_finite` test for them. See [inf and NaN](#inf-and-nan). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
@@ -256,6 +256,8 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `1 / 0`, `5 % 0` | runtime error | an **int** divided by zero is an error |
 | `1.0 / 0.0`, `0.0 / 0.0`, `5.0 % 0.0` | `inf`, `NaN`, `NaN` | floats follow IEEE 754 (see [inf and NaN](#inf-and-nan)) |
 | `9223372036854775807 + 1` | runtime error | integer overflow is an error |
+
+There are no bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`): `&` and `|` are syntax errors, since logic uses `and` / `or`. Import [`std.bits`](STDLIB.md#stdbits) instead: `bits.band(a, b)`, `bor`, `bxor`, `bnot`, `shl`, `shr` (arithmetic), `ushr` (logical), and `wrapping_add` / `wrapping_sub` / `wrapping_mul` for arithmetic that wraps around instead of stopping on overflow.
 
 For exact integer division, import `std.math` and use `math.div(a, b)`.
 With a positive divisor it rounds down: `math.div(-7, 3)` is `-3`.
