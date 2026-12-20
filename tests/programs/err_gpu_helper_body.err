@@ -1,0 +1,7 @@
+error[check]: `var` isn't supported on the GPU; a function called from pod[gpu] code is a list of `let`s and a final `return ...`
+ --> tests/programs/err_gpu_helper_body.flk:3:3
+  |
+3 |   var y = x
+  |   ^^^
+  = note: `grow` is called from pod[gpu] code at line 7
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 8

@@ -1,0 +1,8 @@
+// A helper's body follows the same rules as GPU code: `let`s and a `return`.
+fn grow(x: f32) -> f32 {
+  var y = x
+  y = y * 2.0
+  return y
+}
+fn f(xs: [f32]) -> [f32] { return map(xs, (x) => grow(x) + 1.0) }
+show(await pod[gpu] f([f32(1)]))

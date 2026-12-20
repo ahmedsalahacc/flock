@@ -42,6 +42,8 @@ flock run <file.flk> [args]  Check, then run a program (args: see std.env)
 flock run --trace <file>  ...and log when pods start, finish and are awaited
 flock check <file.flk>    Check a program for errors without running it
 flock test <file|folder>  Run every test_* function (see STDLIB.md)
+flock test <f> <name>     ...only the tests whose name contains <name>
+                          (or --filter <name>)
 flock gpus                List the GPUs Flock can see, and which one pod[gpu] uses (FLOCK_GPU picks)
 flock gpu-plan <file>     Show how each pod[gpu] function is split into GPU kernels
                           (add --wgsl to print the shader code)
@@ -128,7 +130,7 @@ fn sq(x: float) -> float { return x * x }   // private to the module
 - Imports go at the top level of a file. `./`, `../` and `.flk` in an import are errors that say what to write instead.
 - Isolated pods get the same modules, without reading the files again.
 
-The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.bits`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
 
 ---
 
@@ -159,7 +161,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 
 | Type | Written | Examples | Notes |
 |---|---|---|---|
-| integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap. |
+| integer | `int` | `42`, `-7`, `1_000_000` | 64-bit signed. Overflow is an **error**, never a silent wrap (`std.bits` has `wrapping_add` and friends for when wrapping is wanted). |
 | float | `float` | `3.14`, `0.5`, `2.0`, `1e9`, `2.5e-3` | 64-bit. Needs digits on both sides of `.`. A number with an exponent (`1e9`) is always a float. Shown with a decimal (`3.0`), as the shortest text that reads back as the same number. Very large or very small ones get an exponent: `1e308`, `1.5e-7` (from 1e16 up, and below 1e-5). `"{x:.2}"` picks another format (see [String interpolation](#string-interpolation)). Follows **IEEE 754**, as on the GPU: `1.0 / 0.0` is `inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0`, `sqrt(-1.0)` and `math.log(-1.0)` are `NaN`. These are shown as `inf`, `-inf` and `NaN`, and `float(...)` reads that text back. `math.is_nan`, `math.is_inf` and `math.is_finite` test for them. See [inf and NaN](#inf-and-nan). |
 | 32-bit float | `f32` | `f32(2.5)`, or a literal where an `f32` is expected | What GPUs compute with. See [f32](#f32-32-bit-floats). |
 | boolean | `bool` | `true`, `false` | Lowercase only. |
@@ -254,6 +256,8 @@ Use parentheses to override: `(1 + 2) * 3`.
 | `1 / 0`, `5 % 0` | runtime error | an **int** divided by zero is an error |
 | `1.0 / 0.0`, `0.0 / 0.0`, `5.0 % 0.0` | `inf`, `NaN`, `NaN` | floats follow IEEE 754 (see [inf and NaN](#inf-and-nan)) |
 | `9223372036854775807 + 1` | runtime error | integer overflow is an error |
+
+There are no bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`): `&` and `|` are syntax errors, since logic uses `and` / `or`. Import [`std.bits`](STDLIB.md#stdbits) instead: `bits.band(a, b)`, `bor`, `bxor`, `bnot`, `shl`, `shr` (arithmetic), `ushr` (logical), and `wrapping_add` / `wrapping_sub` / `wrapping_mul` for arithmetic that wraps around instead of stopping on overflow.
 
 For exact integer division, import `std.math` and use `math.div(a, b)`.
 With a positive divisor it rounds down: `math.div(-7, 3)` is `-3`.
@@ -1131,7 +1135,8 @@ A function run with `pod[gpu]` is compiled to GPU code, so it has to stay within
 | `map(xs, f)`, `zip_with(xs, ys, f)` | indexing `xs[i]`, array literals, `filter`, `fold`, `push` |
 | `reduce(xs, f)` with `+`, `*`, `max` or `min`: `reduce(xs, (a, b) => a + b)`, `reduce(xs, max)` | other reductions (e.g. `a - b`) |
 | Inside a `map`/`zip_with` lambda: f32 arithmetic, comparisons, `and`/`or`/`not`, `if ... else ...`, `sqrt` `exp` `abs` `pow` `min` `max`, `let`s, the function's scalar parameters and reduction results, `f32(len(xs))` | a `map` or `reduce` inside a lambda, using a whole array inside a lambda |
-| `f32(len(xs))` for an array's length | `show` ("a GPU can't print"), calling other functions, starting pods |
+| Calling functions declared with `fn` that take and return `f32` or `bool` values, and passing them to `map` / `zip_with` (see [Calling functions](#calling-functions)) | recursive functions, functions with effects, functions on arrays, lambdas stored in variables |
+| `f32(len(xs))` for an array's length | `show` ("a GPU can't print"), starting pods |
 
 ```
 fn softmax(x: [f32]) -> [f32] {
@@ -1143,6 +1148,29 @@ fn softmax(x: [f32]) -> [f32] {
 ```
 
 `flock gpu-plan file.flk` prints this split for every `pod[gpu]` function in a program (`--wgsl` adds the generated shader code). Steps that feed one another are combined into one kernel (see [Fused kernels](#fused-kernels)).
+
+### Calling functions
+
+GPU code can call other functions declared with `fn`, so an activation or a distance function is written once and used in many kernels:
+
+```
+fn relu(x: f32) -> f32 { return if x > 0.0 { x } else { 0.0 } }
+fn scale(x: f32, k: f32) -> f32 { return relu(x) * k }
+
+fn layer(xs: [f32]) -> [f32] { return map(xs, (x) => scale(x, 2.0)) }
+fn clip(xs: [f32]) -> [f32] { return map(xs, relu) }      // passed directly
+let on_gpu = await pod[gpu] layer(xs)
+show(on_gpu == layer(xs))                                   // true
+```
+
+A function called from GPU code must:
+
+- take and return single `f32` or `bool` values (no arrays, `int`, `float` or structs);
+- only compute: no `show`, files, time or randomness, directly or through the functions it calls;
+- not be recursive, directly or through other functions;
+- follow the rules of a `map` lambda: a list of `let`s and a final `return`, with arithmetic, comparisons, `if ... else ...`, the math built-ins and calls to other such functions. It sees only its own parameters.
+
+Each one becomes one GPU function (in WGSL) that the kernels call, compiled once per `pod[gpu]` function however many times it's called. `flock gpu-plan` lists them (`calls: relu, scale`). Inline, the same functions run on the CPU, so the result is the same either way. A function passed directly, `map(xs, relu)` or `zip_with(xs, ys, add)`, works like the lambda `(x) => relu(x)`; `reduce` still takes only `+`, `*`, `max` or `min`.
 
 ### Results and rounding
 
@@ -1316,7 +1344,7 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
 
 - Anything can go between the braces: a name, arithmetic, a call, even another string. It's checked like any other expression, and errors point inside the string.
 - `{{` and `}}` are a literal `{` and `}`. A lone `}`, or a `{` without its `}`, is a syntax error that says so.
-- **Number formats:** a `:` at the end of the braces picks how a number is written. A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
+- **Formats:** a `:` at the end of the braces picks how a value is written: a number format, a width and alignment, or both (`{price:>10.2}`). A `:` inside brackets (a map literal, a lambda's parameter types) belongs to the code.
 
   | Format | Means | Example |
   |---|---|---|
@@ -1325,7 +1353,25 @@ show("a set: {{1, 2}}")                // a set: {1, 2}
   | `.2e` | an exponent and that many decimals | `"{1234:.1e}"` → `1.2e3` |
   | `full` | every digit, never an exponent | `"{1e20:full}"` → `100000000000000000000.0` |
 
-  Up to 300 decimals. A format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+  Up to 300 decimals. A number format works on ints, floats and f32s; anything else is an error. `std.string` has the same as functions: `fixed(x, 2)`, `sci(x)`, `full(x)`.
+
+  **Width and alignment:** before the number format, a format can give a width, so the value takes at least that many characters. This works on any value, strings included, which makes tables and reports line up:
+
+  | Format | Means | Example |
+  |---|---|---|
+  | `>8` | right-aligned in 8 characters | `"[{"ab":>5}]"` → `[   ab]` |
+  | `<8` | left-aligned | `"[{"ab":<5}]"` → `[ab   ]` |
+  | `^8` | centered (an odd extra space goes on the right) | `"[{"ab":^5}]"` → `[ ab  ]` |
+  | `8` | numbers right-aligned, everything else left | `"[{42:5}]"` → `[   42]` |
+  | `0>5` | a fill character, then the alignment | `"{7:0>3}"` → `007`, `"{"ab":*^6}"` → `**ab**` |
+  | `>10.2` | width and a number format together | `"[{3.14159:>8.2}]"` → `[    3.14]` |
+
+  - The width counts characters (Unicode scalar values), as `len` does, not bytes: `"[{"né":>4}]"` is `[  né]`. A character that takes two columns on screen (most CJK characters, many emoji) still counts as one.
+  - A value wider than the width is written in full, never cut.
+  - The fill is any one character except `{`, `}` and `"`; without one it is a space. An alignment needs a width after it, and a width can't start with `0` (write `0>5` to pad with zeros). Widths go up to 10,000.
+  - Width and alignment work on any value; a number format (`.2`, `e`, `.2e`, `full`) still needs a number, so `"{name:>8.2}"` is a check error when `name` is a string.
+  - A format that doesn't fit these rules is a syntax error pointing at it, which lists what a format can be.
+  - For a width known only at run time, use `std.string`'s `pad_left(s, width, fill)` and `pad_right(s, width, fill)`.
 
   **Rounding:** a number exactly halfway rounds to the even digit, as in Python: `"{2.5:.0}"` is `2`, `"{3.5:.0}"` is `4`, `"{0.125:.2}"` is `0.12`. Most decimals aren't stored exactly, so they round by the value actually stored: `0.15` is a little less than 0.15, so `"{0.15:.1}"` is `0.1`.
 - A future must be awaited first: `"{await f}"`. This holds for a future anywhere in the value (`"{[f]}"`), and for a lambda's parameter that turns out to be a future. `show(f)` and `str(f)` still print a future, for debugging.

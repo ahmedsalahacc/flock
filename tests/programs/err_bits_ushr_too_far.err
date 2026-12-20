@@ -1,0 +1,5 @@
+error[runtime]: shift amount 1000 is out of range (an int has 64 bits: use 0 to 63)
+ --> tests/programs/err_bits_ushr_too_far.flk:3:15
+  |
+3 | show((-1).ushr(1000))
+  |               ^

@@ -1,0 +1,5 @@
+error[check]: a number format like `:.2` only works on a number, and this is a str
+ --> tests/programs/err_interp_format_align_precision_str.flk:4:9
+  |
+4 | show("[{name:>8.2}]")
+  |         ^^^^

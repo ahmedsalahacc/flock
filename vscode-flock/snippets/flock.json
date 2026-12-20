@@ -1,4 +1,69 @@
 {
+  "bits.band": {
+    "prefix": "band",
+    "body": "bits.band(${1:a}, ${2:b})",
+    "description": "band(a: int, b: int) -> int\n\nBitwise AND: each bit is 1 if it is 1 in both `a` and `b`. (needs import std.bits)"
+  },
+  "bits.bor": {
+    "prefix": "bor",
+    "body": "bits.bor(${1:a}, ${2:b})",
+    "description": "bor(a: int, b: int) -> int\n\nBitwise OR: each bit is 1 if it is 1 in `a` or in `b`. (needs import std.bits)"
+  },
+  "bits.bxor": {
+    "prefix": "bxor",
+    "body": "bits.bxor(${1:a}, ${2:b})",
+    "description": "bxor(a: int, b: int) -> int\n\nBitwise XOR: each bit is 1 if it is 1 in exactly one of `a` and `b`. (needs import std.bits)"
+  },
+  "bits.bnot": {
+    "prefix": "bnot",
+    "body": "bits.bnot(${1:a})",
+    "description": "bnot(a: int) -> int\n\nBitwise NOT: every bit flipped. bnot(x) is -x - 1. (needs import std.bits)"
+  },
+  "bits.shl": {
+    "prefix": "shl",
+    "body": "bits.shl(${1:a}, ${2:n})",
+    "description": "shl(a: int, n: int) -> int\n\n`a` shifted left by `n` bits (0 to 63); bits shifted out are lost. (needs import std.bits)"
+  },
+  "bits.shr": {
+    "prefix": "shr",
+    "body": "bits.shr(${1:a}, ${2:n})",
+    "description": "shr(a: int, n: int) -> int\n\n`a` shifted right by `n` bits (0 to 63), keeping the sign: shr(-8, 1) is -4. (needs import std.bits)"
+  },
+  "bits.ushr": {
+    "prefix": "ushr",
+    "body": "bits.ushr(${1:a}, ${2:n})",
+    "description": "ushr(a: int, n: int) -> int\n\n`a` shifted right by `n` bits (0 to 63), filling with zeros: ushr(-1, 60) is 15. (needs import std.bits)"
+  },
+  "bits.wrapping_add": {
+    "prefix": "wrapping_add",
+    "body": "bits.wrapping_add(${1:a}, ${2:b})",
+    "description": "wrapping_add(a: int, b: int) -> int\n\n`a + b`, wrapping around on overflow instead of stopping. (needs import std.bits)"
+  },
+  "bits.wrapping_sub": {
+    "prefix": "wrapping_sub",
+    "body": "bits.wrapping_sub(${1:a}, ${2:b})",
+    "description": "wrapping_sub(a: int, b: int) -> int\n\n`a - b`, wrapping around on overflow instead of stopping. (needs import std.bits)"
+  },
+  "bits.wrapping_mul": {
+    "prefix": "wrapping_mul",
+    "body": "bits.wrapping_mul(${1:a}, ${2:b})",
+    "description": "wrapping_mul(a: int, b: int) -> int\n\n`a * b`, wrapping around on overflow instead of stopping. (needs import std.bits)"
+  },
+  "bits.count_ones": {
+    "prefix": "count_ones",
+    "body": "bits.count_ones(${1:a})",
+    "description": "count_ones(a: int) -> int\n\nHow many bits of `a` are 1 (a negative number counts its sign bits too). (needs import std.bits)"
+  },
+  "bits.leading_zeros": {
+    "prefix": "leading_zeros",
+    "body": "bits.leading_zeros(${1:a})",
+    "description": "leading_zeros(a: int) -> int\n\nHow many 0 bits come before the highest 1 bit: 64 for 0, 0 for a negative number. (needs import std.bits)"
+  },
+  "bits.trailing_zeros": {
+    "prefix": "trailing_zeros",
+    "body": "bits.trailing_zeros(${1:a})",
+    "description": "trailing_zeros(a: int) -> int\n\nHow many 0 bits come after the lowest 1 bit: 64 for 0. (needs import std.bits)"
+  },
   "env.args": {
     "prefix": "args",
     "body": "env.args()",
@@ -493,6 +558,16 @@
     "prefix": "full",
     "body": "string.full(${1:x})",
     "description": "full[T: num](x: T) -> str\n\nEvery digit, never an exponent: `full(1e20)` is \"100000000000000000000.0\". (needs import std.string)"
+  },
+  "string.pad_left": {
+    "prefix": "pad_left",
+    "body": "string.pad_left(${1:s}, ${2:width}, ${3:fill})",
+    "description": "pad_left(s: str, width: int, fill: str) -> str\n\n`s` with `fill` added before it until it is `width` characters long: `pad_left(\"7\", 3, \"0\")` is \"007\". A string already that long is unchanged. `fill` must be one character. (needs import std.string)"
+  },
+  "string.pad_right": {
+    "prefix": "pad_right",
+    "body": "string.pad_right(${1:s}, ${2:width}, ${3:fill})",
+    "description": "pad_right(s: str, width: int, fill: str) -> str\n\n`s` with `fill` added after it until it is `width` characters long: `pad_right(\"ab\", 4, \".\")` is \"ab..\". `fill` must be one character. (needs import std.string)"
   },
   "string.contains": {
     "prefix": "contains",

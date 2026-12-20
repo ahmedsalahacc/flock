@@ -1,0 +1,4 @@
+// Functions called from GPU code take single f32 or bool values.
+fn times(x: f32, n: int) -> f32 { return x * f32(2) }
+fn f(xs: [f32]) -> [f32] { return map(xs, (x) => times(x, 2)) }
+show(await pod[gpu] f([f32(1)]))

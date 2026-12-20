@@ -402,7 +402,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, FlockError> {
                             Some(at) => {
                                 let spec: String = inside.chars().skip(at + 1).collect();
                                 let spec_col = open_col + 1 + at;
-                                crate::value::NumFormat::parse(spec.trim()).map_err(|m| {
+                                crate::value::Format::parse(spec.trim()).map_err(|m| {
                                     FlockError::syntax(
                                         m,
                                         Span::new(line, spec_col, spec.chars().count() + 1),

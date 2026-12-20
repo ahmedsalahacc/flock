@@ -972,6 +972,47 @@ fn gpu_plan_command() {
     assert!(stdout.contains("@compute @workgroup_size(256)"), "{stdout}");
 }
 
+// Issue #40: functions that pod[gpu] code calls become WGSL functions; the
+// plan names them and the kernels call them.
+#[test]
+fn gpu_plan_shows_helper_functions() {
+    let (ok, stdout, stderr) = flock_env(&["gpu-plan", "--wgsl", "tests/gpu/helpers.flk"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("pod[gpu] total: 1 array parameter(s), 1 scalar parameter(s), 1 kernel(s)\n  calls: positive, relu, scale (each one a GPU function)"),
+        "{stdout}"
+    );
+    // `map(xs, relu)` calls the function directly.
+    assert!(stdout.contains("fn fk_h0(a0: f32) -> f32 {"), "{stdout}");
+    assert!(stdout.contains("fk_out[i] = fk_h0(e0);"), "{stdout}");
+    // A helper returning bool, and one calling another.
+    assert!(stdout.contains("fn fk_h0(a0: f32) -> bool {"), "{stdout}");
+    assert!(
+        stdout.contains("fn fk_h2(a0: f32, a1: f32) -> f32 {\n  return (fk_h1(a0) * a1);"),
+        "{stdout}"
+    );
+    // A helper used by two fused maps is one function.
+    let fused = stdout.split("pod[gpu] fused:").nth(1).unwrap();
+    let fused = fused.split("pod[gpu] ").next().unwrap();
+    assert!(fused.contains("calls: relu, scale"), "{fused}");
+    assert_eq!(fused.matches("\n// relu\n").count(), 1, "{fused}");
+}
+
+// Issue #40 and rule 7: with no GPU, `else` runs the same function on the
+// CPU, calling the same helpers, and prints the same as with a GPU.
+#[test]
+fn gpu_helper_fns_without_a_gpu() {
+    let (ok, stdout, stderr) = flock_env(
+        &["run", "tests/programs/gpu_helper_fns.flk"],
+        &[("FLOCK_GPU", "off")],
+    );
+    assert!(ok, "{stderr}");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let expected =
+        normalize(&fs::read_to_string(root.join("tests/programs/gpu_helper_fns.out")).unwrap());
+    assert_eq!(stdout, expected);
+}
+
 // `flock test`: the standard library's own tests pass.
 #[test]
 fn std_library_tests_pass() {
@@ -1006,6 +1047,76 @@ fn flock_test_reports_failures() {
     );
     // `main` and functions not named `test_*` aren't run.
     assert!(out.contains("1 passed, 1 failed"), "{out}");
+}
+
+// `flock test <path> <name>` and `--filter <name>` run only the tests whose
+// name contains <name>, report the rest as skipped, and fail when nothing
+// matched (so a typo doesn't pass silently).
+#[test]
+fn flock_test_filter() {
+    let dir = std::env::temp_dir().join(format!("flock-test-filter-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("bank_test.flk"),
+        "fn test_deposit() { assert_eq(1 + 1, 2) }\n\
+         fn test_deposit_twice() { assert_eq(2 + 2, 4) }\n\
+         fn test_withdraw() { assert(false) }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("other_test.flk"),
+        "fn test_other() { assert(false) }\n",
+    )
+    .unwrap();
+    let file = dir.join("bank_test.flk");
+    let file = file.to_str().unwrap();
+    let folder = dir.to_str().unwrap();
+
+    // A second word after the file.
+    let (ok, out, err) = flock_with_input(&["test", file, "deposit"], "");
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  ok    test_deposit\n"), "{out}");
+    assert!(out.contains("  ok    test_deposit_twice\n"), "{out}");
+    assert!(!out.contains("test_withdraw"), "{out}");
+    assert!(out.ends_with("2 passed, 0 failed, 1 skipped\n"), "{out}");
+
+    // `--filter` on a folder, before or after the path; a file with no
+    // matching test isn't listed.
+    for args in [
+        ["test", "--filter", "deposit_twice", folder],
+        ["test", folder, "--filter", "deposit_twice"],
+    ] {
+        let (ok, out, err) = flock_with_input(&args, "");
+        assert!(ok, "{args:?}: {out}{err}");
+        assert!(out.contains("  ok    test_deposit_twice\n"), "{out}");
+        assert!(!out.contains("other_test.flk"), "{out}");
+        assert!(out.ends_with("1 passed, 0 failed, 3 skipped\n"), "{out}");
+    }
+    let (ok, out, _) = flock_with_input(&["test", folder, "--filter=withdraw"], "");
+    assert!(!ok, "a failing test still fails the run:\n{out}");
+    assert!(out.contains("  FAIL  test_withdraw (line 3)"), "{out}");
+    assert!(out.ends_with("0 passed, 1 failed, 3 skipped\n"), "{out}");
+
+    // Nothing matched: an error, not a silent pass.
+    let (ok, out, err) = flock_with_input(&["test", folder, "depsoit"], "");
+    assert!(!ok, "{out}{err}");
+    assert!(out.ends_with("0 passed, 0 failed, 4 skipped\n"), "{out}");
+    assert!(
+        err.contains("error: no test name contains `depsoit`"),
+        "{err}"
+    );
+
+    // Bad arguments are reported, not read as a path.
+    let (ok, _, err) = flock_with_input(&["test", folder, "--filter"], "");
+    assert!(!ok);
+    assert!(err.contains("`--filter` needs a name"), "{err}");
+    let (ok, _, err) = flock_with_input(&["test", folder, "a", "b"], "");
+    assert!(!ok);
+    assert!(err.contains("`flock test` takes one name filter"), "{err}");
+    let (ok, _, err) = flock_with_input(&["test", folder, "--filtr", "a"], "");
+    assert!(!ok);
+    assert!(err.contains("unknown option `--filtr`"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // `flock run file.flk a b`: the words after the file are `env.args()`.

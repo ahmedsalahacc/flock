@@ -1,0 +1,5 @@
+// Shifting by 64 or more is a runtime error, not a shift modulo 64.
+import std.bits
+let n = 64
+show(bits.shr(1, 63))
+show(bits.shr(1, n))

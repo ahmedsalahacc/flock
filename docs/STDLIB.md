@@ -48,6 +48,7 @@ Positions count characters (not bytes), from 0, as indexing does.
 | `parse_int(s)`, `parse_float(s)` | `Result[int, str]`, `Result[float, str]`: `Err` with a message if `s` isn't a number (spaces around it are fine) |
 | `char_code(c)`, `from_char_code(n)` | a character's Unicode number, and back |
 | `fixed(x, digits)`, `sci(x)`, `full(x)` | a number as text: with that many decimals (`fixed(3.14159, 2)` is `"3.14"`), with an exponent (`sci(1500.0)` is `"1.5e3"`), or with every digit (`full(1e20)`). The same as `"{x:.2}"`, `"{x:e}"` and `"{x:full}"`, including how halves round (`fixed(2.5, 0)` is `"2"`; see [String interpolation](LANGUAGE.md#string-interpolation)). |
+| `pad_left(s, width, fill)`, `pad_right(s, width, fill)` | `s` with `fill` added before it (`pad_left`) or after it (`pad_right`) until it is `width` characters long: `pad_left("7", 3, "0")` is `"007"`, `pad_right("ab", 4, ".")` is `"ab.."`. A string already `width` long or longer is unchanged. `fill` must be one character, and width counts characters, not bytes. The same as `"{s:>8}"` and `"{s:<8}"` with a width computed at run time. O(width) |
 | `is_digit(c)`, `is_space(c)`, `is_empty(s)` | `bool` |
 
 ## `std.list`
@@ -100,6 +101,33 @@ Building an array with `xs = push(xs, x)` in a loop is fast (it grows in place),
 | `sign(x)` | `-1`, `0` or `1`, of the same type |
 | `lerp(a, b, t)` | `a + (b - a) * t` |
 | `div(a, b)`, `mod(a, b)` | Euclidean integer division and remainder: `mod` is never negative and `a == div(a, b) * b + mod(a, b)`. With a positive divisor `div` rounds down: `div(-7, 2)` is `-4`, `mod(-7, 2)` is `1`; with a negative divisor it rounds up: `div(7, -3)` is `-2`, `mod(7, -3)` is `1` (`/` always gives a float, `%` keeps the sign of `a`) |
+
+## `std.bits`
+
+Bitwise operations and wrapping arithmetic on `int` (64 bits, two's complement). Flock has no `&`, `|`, `^`, `<<`, `>>` or `~` operators; these functions take their place. `and`, `or` and `not` are keywords, so the bitwise ones are named `band`, `bor`, `bxor` and `bnot`. All are pure and take O(1) time.
+
+```
+import std.bits
+
+let read = 1
+let write = bits.shl(1, 1)                  // 2
+let perms = bits.bor(read, write)           // 3
+show(perms.band(write) != 0)                // true (method syntax)
+show(bits.wrapping_mul(4294967296, 4294967296))  // 0
+```
+
+| Function | Result |
+|---|---|
+| `band(a, b)`, `bor(a, b)`, `bxor(a, b)` | bitwise AND, OR, XOR |
+| `bnot(a)` | every bit flipped: `bnot(x)` is `-x - 1` |
+| `shl(a, n)` | `a` shifted left by `n` bits; bits shifted out are lost, and the result can change sign (`shl(1, 63)` is the smallest int) |
+| `shr(a, n)` | **arithmetic** shift right: keeps the sign, so `shr(-8, 1)` is `-4` and `shr(-1, 63)` is `-1` (rounds down, like `math.div(a, 2^n)`) |
+| `ushr(a, n)` | **logical** shift right: fills with zeros, so `ushr(-1, 60)` is `15`. Use it to treat an int as 64 unsigned bits (hashes, checksums) |
+| `wrapping_add(a, b)`, `wrapping_sub(a, b)`, `wrapping_mul(a, b)` | `a + b`, `a - b`, `a * b`, wrapping around on overflow (modulo 2^64) instead of stopping with "integer overflow" |
+| `count_ones(a)` | how many bits are 1 (`count_ones(-1)` is `64`) |
+| `leading_zeros(a)`, `trailing_zeros(a)` | 0 bits above the highest 1 bit, or below the lowest; both `64` for `0` |
+
+A shift amount must be from `0` to `63`: shifting by a negative amount or by 64 or more is a runtime error, as integer overflow is, rather than silently giving `0` or wrapping the amount.
 
 ## `std.vec`
 
@@ -269,6 +297,15 @@ tests/std/list_test.flk
 ```
 
 A test fails when it stops with an error, usually a failed `assert` or `assert_eq`; calling `exit()` while testing fails it too. The file's top-level code runs first; `main` is not called. In a folder, every `.flk` file is tested, in the folders inside it too (but not through a symlinked folder). The exit code is non-zero when anything fails, and 2 when a folder can't be read. The library's own tests are in [`tests/std/`](../tests/std): `flock test tests/std/`.
+
+To run one test or a few, add part of their name after the path, or use `--filter`:
+
+```
+flock test tests/bank_test.flk deposit      # test_deposit, test_deposit_twice, ...
+flock test --filter deposit tests/          # the same, in every file in tests/
+```
+
+Only the tests whose name contains the text run; the summary line adds how many were skipped (`2 passed, 0 failed, 5 skipped`). Each file's top-level code still runs. If no test matches, `flock test` prints an error and exits non-zero, so a typo in the name doesn't look like a pass.
 
 ---
 

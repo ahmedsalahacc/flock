@@ -1,0 +1,6 @@
+error[check]: `times` can't be called in pod[gpu]: its parameter `n` isn't an `f32` or a `bool` (functions called from GPU code take and return single `f32` or `bool` values)
+ --> tests/programs/err_gpu_helper_param_type.flk:3:50
+  |
+3 | fn f(xs: [f32]) -> [f32] { return map(xs, (x) => times(x, 2)) }
+  |                                                  ^^^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 4

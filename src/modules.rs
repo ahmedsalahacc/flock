@@ -35,6 +35,7 @@ const STD: &[(&str, &str)] = &[
     ("list", include_str!("../std/list.flk")),
     ("map", include_str!("../std/map.flk")),
     ("math", include_str!("../std/math.flk")),
+    ("bits", include_str!("../std/bits.flk")),
     ("vec", include_str!("../std/vec.flk")),
     ("random", include_str!("../std/random.flk")),
     ("json", include_str!("../std/json.flk")),

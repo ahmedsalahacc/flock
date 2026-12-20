@@ -11,15 +11,44 @@
 //! Scalars (parameters, reduction results, array lengths) live in one small
 //! "scalars" buffer that every kernel can read. [`wgsl`] turns steps into
 //! shader code; [`device`] runs them with `wgpu`.
+//!
+//! GPU code can call other functions declared with `fn` when they only
+//! compute on single `f32` / `bool` values (see [`Helper`]). Each one becomes
+//! a WGSL function that the kernels call.
 
 pub mod device;
 pub mod wgsl;
 
 use std::collections::HashMap;
 
+use std::sync::Arc;
+
 use crate::ast::*;
 use crate::error::{FlockError, Span};
 use crate::types::Ty;
+
+/// What the GPU compiler needs to know about the functions GPU code calls.
+/// The checker implements it.
+pub trait FnLookup {
+    /// The function declared with `fn` in global slot `g`, with its checked
+    /// parameter and return types. `None` for anything else.
+    fn function(&self, g: u32) -> Option<(Arc<FnDef>, Vec<Ty>, Ty)>;
+    /// If the function in slot `g` (called as `name`) has an effect (I/O or
+    /// a result that changes between runs), the error to show.
+    fn effect(&self, g: u32, name: &str) -> Option<String>;
+}
+
+/// No functions to call (for tests).
+pub struct NoFns;
+
+impl FnLookup for NoFns {
+    fn function(&self, _: u32) -> Option<(Arc<FnDef>, Vec<Ty>, Ty)> {
+        None
+    }
+    fn effect(&self, _: u32, _: &str) -> Option<String> {
+        None
+    }
+}
 
 /// A scalar expression on the GPU (f32 or bool).
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +76,10 @@ pub enum GExpr {
     /// A math built-in: sqrt, exp, abs, pow, min, max.
     Call(&'static str, Vec<GExpr>),
     Select(Box<GExpr>, Box<GExpr>, Box<GExpr>),
+    /// Only in a helper's body: the helper's parameter `n`.
+    Arg(u32),
+    /// A call to helper function `n` (an index into `GpuFn::helpers`).
+    Helper(u32, Vec<GExpr>),
 }
 
 impl GExpr {
@@ -86,6 +119,9 @@ impl GExpr {
             GExpr::Call(name, args) => {
                 GExpr::Call(name, args.iter().map(|a| a.rewrite(f)).collect())
             }
+            GExpr::Helper(h, args) => {
+                GExpr::Helper(*h, args.iter().map(|a| a.rewrite(f)).collect())
+            }
             GExpr::Select(c, x, y) => GExpr::Select(b(c), b(x), b(y)),
             GExpr::Let(lets, v) => GExpr::Let(lets.iter().map(|l| l.rewrite(f)).collect(), b(v)),
             other => other.clone(),
@@ -115,7 +151,7 @@ impl GExpr {
                 a.walk(f);
                 b.walk(f);
             }
-            GExpr::Call(_, args) => args.iter().for_each(|a| a.walk(f)),
+            GExpr::Call(_, args) | GExpr::Helper(_, args) => args.iter().for_each(|a| a.walk(f)),
             GExpr::Select(c, a, b) => {
                 c.walk(f);
                 a.walk(f);
@@ -207,6 +243,34 @@ pub enum GResult {
     Scalar(GExpr),
 }
 
+/// A scalar type a helper function takes or returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GTy {
+    F32,
+    Bool,
+}
+
+impl GTy {
+    pub fn wgsl(self) -> &'static str {
+        match self {
+            GTy::F32 => "f32",
+            GTy::Bool => "bool",
+        }
+    }
+}
+
+/// A function that GPU code calls, compiled to one WGSL function. It takes
+/// and returns single `f32` / `bool` values, only computes, and isn't
+/// recursive. Its body reads its parameters as `Arg(i)` and may call
+/// helpers compiled before it.
+#[derive(Debug, Clone)]
+pub struct Helper {
+    pub name: String,
+    pub params: Vec<GTy>,
+    pub ret: GTy,
+    pub body: GExpr,
+}
+
 /// A function compiled for the GPU.
 #[derive(Debug, Clone)]
 pub struct GpuFn {
@@ -222,6 +286,8 @@ pub struct GpuFn {
     pub n_reductions: u32,
     pub steps: Vec<Step>,
     pub result: GResult,
+    /// The functions the kernels call, each a WGSL function.
+    pub helpers: Vec<Helper>,
 }
 
 impl GpuFn {
@@ -250,6 +316,13 @@ impl GpuFn {
             self.n_scalar_params,
             self.steps.len()
         ));
+        if !self.helpers.is_empty() {
+            let names: Vec<&str> = self.helpers.iter().map(|h| h.name.as_str()).collect();
+            text.push_str(&format!(
+                "  calls: {} (each one a GPU function)\n",
+                names.join(", ")
+            ));
+        }
         for (i, s) in self.steps.iter().enumerate() {
             // A module's lines are stored shifted (see `modules::MODULE_LINE`).
             let lines: Vec<String> = s
@@ -303,8 +376,14 @@ enum Val {
     Array(u32),
 }
 
-struct Compiler {
+struct Compiler<'a> {
     gf: GpuFn,
+    fns: &'a dyn FnLookup,
+    /// Helpers compiled so far: global slot -> index in `gf.helpers`.
+    helper_ids: HashMap<u32, u32>,
+    /// The functions being compiled, outermost first (the `pod[gpu]`
+    /// function, then the helpers it's inside), to find recursion.
+    calling: Vec<(u32, String)>,
 }
 
 type CResult<T> = Result<T, FlockError>;
@@ -314,10 +393,14 @@ fn err<T>(msg: impl Into<String>, span: Span) -> CResult<T> {
 }
 
 /// Compile `def` (with its checked parameter and return types) for the GPU.
-/// Errors point at the part of the function that can't run on a GPU.
-pub fn compile(def: &FnDef, params: &[Ty], ret: &Ty) -> CResult<GpuFn> {
+/// `fns` describes the functions it may call. Errors point at the part of
+/// the function that can't run on a GPU.
+pub fn compile(def: &FnDef, params: &[Ty], ret: &Ty, fns: &dyn FnLookup) -> CResult<GpuFn> {
     let name = def.name.clone().unwrap_or_default();
     let mut c = Compiler {
+        fns,
+        helper_ids: HashMap::new(),
+        calling: vec![(def.global, name.clone())],
         gf: GpuFn {
             name: name.clone(),
             param_is_array: Vec::new(),
@@ -327,6 +410,7 @@ pub fn compile(def: &FnDef, params: &[Ty], ret: &Ty) -> CResult<GpuFn> {
             n_reductions: 0,
             steps: Vec::new(),
             result: GResult::Scalar(GExpr::Const(0.0)),
+            helpers: Vec::new(),
         },
     };
     let mut env: HashMap<String, Val> = HashMap::new();
@@ -549,7 +633,7 @@ fn merge_into(steps: &mut Vec<Step>, i: usize, j: usize, a: u32) -> bool {
     true
 }
 
-impl Compiler {
+impl Compiler<'_> {
     /// A new computed array, with as many elements as array `len_of`.
     fn new_array(&mut self, len_of: u32) -> u32 {
         self.gf.arrays.push(ArraySource::Computed { len_of });
@@ -718,9 +802,28 @@ impl Compiler {
         env: &HashMap<String, Val>,
         what: &str,
     ) -> CResult<GExpr> {
+        // `map(xs, relu)`: a function declared with `fn`, called per element.
+        if let ExprKind::Var {
+            name,
+            res: Res::Global(g),
+        } = &e.kind
+        {
+            let h = self.helper(*g, name, e.span)?;
+            let n = self.gf.helpers[h as usize].params.len();
+            if n != params.len() {
+                return err(
+                    format!(
+                        "{what}'s function takes {} parameter(s) here; `{name}` takes {n}",
+                        params.len()
+                    ),
+                    e.span,
+                );
+            }
+            return Ok(GExpr::Helper(h, params));
+        }
         let ExprKind::Lambda(def) = &e.kind else {
             return err(
-                format!("in pod[gpu], {what} needs a lambda here, like `(x) => x * 2.0`"),
+                format!("in pod[gpu], {what} needs a lambda or a function declared with `fn` here, like `(x) => x * 2.0`"),
                 e.span,
             );
         };
@@ -737,6 +840,144 @@ impl Compiler {
         self.block_value(&def.body, &env, true)
     }
 
+    /// Compile the function in global slot `g` (called as `name` at `span`)
+    /// as a helper, once, and return its index. It must only compute, take
+    /// and return single `f32` / `bool` values, and not be recursive; its
+    /// body follows the rules of a lambda inside a map.
+    fn helper(&mut self, g: u32, name: &str, span: Span) -> CResult<u32> {
+        if let Some(h) = self.helper_ids.get(&g) {
+            return Ok(*h);
+        }
+        if let Some(pos) = self.calling.iter().position(|(s, _)| *s == g) {
+            let mut chain: Vec<String> = self.calling[pos..]
+                .iter()
+                .map(|(_, n)| format!("`{n}`"))
+                .collect();
+            chain.push(format!("`{name}`"));
+            let msg = if chain.len() == 2 {
+                format!("`{name}` calls itself, and recursive functions can't run on the GPU")
+            } else {
+                format!(
+                    "`{name}` is recursive ({}), and recursive functions can't run on the GPU",
+                    chain.join(" calls ")
+                )
+            };
+            return err(msg, span);
+        }
+        if let Some(msg) = self.fns.effect(g, name) {
+            return err(msg, span);
+        }
+        let Some((def, params, ret)) = self.fns.function(g) else {
+            return err(
+                format!("`{name}` can't be called in pod[gpu]: GPU code can only call functions declared with `fn`"),
+                span,
+            );
+        };
+        if def.intrinsic {
+            return err(format!("`{name}` isn't available in pod[gpu]"), span);
+        }
+        let gty = |t: &Ty| match t {
+            Ty::F32 => Some(GTy::F32),
+            Ty::Bool => Some(GTy::Bool),
+            _ => None,
+        };
+        const RULE: &str =
+            "functions called from GPU code take and return single `f32` or `bool` values";
+        let mut ptys = Vec::new();
+        for (p, t) in def.params.iter().zip(&params) {
+            match gty(t) {
+                Some(t) => ptys.push(t),
+                None => {
+                    return err(
+                        format!(
+                            "`{name}` can't be called in pod[gpu]: its parameter `{}` isn't an `f32` or a `bool` ({RULE})",
+                            p.name
+                        ),
+                        span,
+                    )
+                }
+            }
+        }
+        let Some(rty) = gty(&ret) else {
+            return err(
+                format!("`{name}` can't be called in pod[gpu]: it doesn't return an `f32` or a `bool` ({RULE})"),
+                span,
+            );
+        };
+        let mut env = HashMap::new();
+        for (i, p) in def.params.iter().enumerate() {
+            env.insert(p.name.clone(), Val::Scalar(GExpr::Arg(i as u32)));
+        }
+        self.calling.push((g, name.to_string()));
+        let body = self.helper_body(&def, &env);
+        self.calling.pop();
+        let body = body.map_err(|mut e| {
+            e.notes.push(format!(
+                "`{name}` is called from pod[gpu] code at line {}",
+                crate::modules::line_text(span)
+            ));
+            e
+        })?;
+        let h = self.gf.helpers.len() as u32;
+        self.gf.helpers.push(Helper {
+            name: name.to_string(),
+            params: ptys,
+            ret: rty,
+            body,
+        });
+        self.helper_ids.insert(g, h);
+        Ok(h)
+    }
+
+    /// A helper's body: `let`s, then `return value`.
+    fn helper_body(&mut self, def: &FnDef, env: &HashMap<String, Val>) -> CResult<GExpr> {
+        let mut env = env.clone();
+        let n = def.body.stmts.len();
+        for (i, stmt) in def.body.stmts.iter().enumerate() {
+            match &stmt.kind {
+                StmtKind::Let {
+                    name,
+                    mutable: false,
+                    value,
+                    ..
+                } => {
+                    let v = self.expr(value, &env, true)?;
+                    env.insert(name.clone(), v);
+                }
+                StmtKind::Return(Some(e)) | StmtKind::Expr(e) if i + 1 == n => {
+                    return self.scalar(e, &env, true)
+                }
+                StmtKind::Expr(e) => {
+                    // Gives the `show` message when that's the problem.
+                    self.expr(e, &env, true)?;
+                    return err(
+                        "a function called from pod[gpu] code is a list of `let`s and a final `return ...`",
+                        stmt.span,
+                    );
+                }
+                StmtKind::Let { mutable: true, .. } => {
+                    return err(
+                        "`var` isn't supported on the GPU; a function called from pod[gpu] code is a list of `let`s and a final `return ...`",
+                        stmt.span,
+                    )
+                }
+                StmtKind::While { .. } | StmtKind::For { .. } => {
+                    return err("loops aren't supported on the GPU yet", stmt.span)
+                }
+                _ => {
+                    return err(
+                        "a function called from pod[gpu] code is a list of `let`s and a final `return ...`",
+                        stmt.span,
+                    )
+                }
+            }
+        }
+        err(
+            "a function called from pod[gpu] code must end with `return ...`",
+            def.span,
+        )
+    }
+
     fn call(
         &mut self,
         callee: &Expr,
@@ -750,9 +991,20 @@ impl Compiler {
                 res: Res::Builtin(b),
                 ..
             } => *b,
+            ExprKind::Var {
+                name,
+                res: Res::Global(g),
+            } => {
+                let h = self.helper(*g, name, span)?;
+                let mut gargs = Vec::new();
+                for a in args {
+                    gargs.push(self.scalar(a, env, in_elem)?);
+                }
+                return Ok(Val::Scalar(GExpr::Helper(h, gargs)));
+            }
             ExprKind::Var { name, .. } => {
                 return err(
-                    format!("pod[gpu] functions can't call other functions yet (`{name}`); write the computation inline"),
+                    format!("`{name}` can't be called in pod[gpu]: GPU code can only call functions declared with `fn`"),
                     span,
                 )
             }
