@@ -114,7 +114,7 @@
     {"module":"string","name":"parse_float","kind":"function","signature":"parse_float(s: str) -> Result[float, str]","doc":"The float in `s` (spaces around it are fine), or Err with a message if it isn't one."},
     {"module":"string","name":"char_code","kind":"function","signature":"char_code(c: str) -> int","doc":"The Unicode number of a string's first character."},
     {"module":"string","name":"from_char_code","kind":"function","signature":"from_char_code(n: int) -> str","doc":"The character with Unicode number `n`."},
-    {"module":"string","name":"fixed","kind":"function","signature":"fixed[T: num](x: T, digits: int) -> str","doc":"A number as text, in a chosen format (`show` and \"{x}\" pick one for you): `fixed(3.14159, 2)` is \"3.14\", always with that many decimals."},
+    {"module":"string","name":"fixed","kind":"function","signature":"fixed[T: num](x: T, digits: int) -> str","doc":"Always with `digits` decimals: `fixed(3.14159, 2)` is \"3.14\"."},
     {"module":"string","name":"sci","kind":"function","signature":"sci[T: num](x: T) -> str","doc":"With an exponent: `sci(1500.0)` is \"1.5e3\"."},
     {"module":"string","name":"full","kind":"function","signature":"full[T: num](x: T) -> str","doc":"Every digit, never an exponent: `full(1e20)` is \"100000000000000000000.0\"."},
     {"module":"string","name":"pad_left","kind":"function","signature":"pad_left(s: str, width: int, fill: str) -> str","doc":"`s` with `fill` added before it until it is `width` characters long: `pad_left(\"7\", 3, \"0\")` is \"007\". A string already that long is unchanged. `fill` must be one character."},

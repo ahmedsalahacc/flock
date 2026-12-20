@@ -77,8 +77,47 @@ test("hover on list.slice", () => {
 test("completion after list.", () => {
   const text = "import std.list\nlet s = list.";
   const items = registered.completion.p.provideCompletionItems(doc(text), { line: 1, character: 13 });
-  const sum = items.find((i) => i.label.label === "sum");
+  const sum = items.find((i) => i.label === "sum");
   assert.ok(sum);
   assert.strictEqual(sum.insertText.value, "sum(${1:xs})");
   assert.strictEqual(sum.detail, "list.sum[T: num](xs: [T]) -> T");
+});
+
+// QA on #59: after a value, completion offered the full call, so accepting
+// `slice` after `words.` wrote `words.slice(${1:xs}, ...)`, a check error.
+test("completion after a value leaves out the value's parameter", () => {
+  const text = "import std.list\nlet s = words.";
+  const items = registered.completion.p.provideCompletionItems(doc(text), { line: 1, character: 14 });
+  const insert = (name) => items.find((i) => i.label === name).insertText.value;
+  assert.strictEqual(insert("sum"), "sum()");
+  assert.strictEqual(insert("slice"), "slice(${1:start}, ${2:end})");
+  assert.strictEqual(insert("push"), "push(${1:v})");
+  // Nothing that can't take the value: `clock()` has no parameters.
+  assert.ok(!items.some((i) => i.label === "clock"));
+});
+
+test("completion after a module alias lists that module", () => {
+  const text = "import std.list as l\nlet s = l.";
+  const items = registered.completion.p.provideCompletionItems(doc(text), { line: 1, character: 10 });
+  assert.ok(items.length > 10);
+  assert.ok(items.every((i) => i.detail.startsWith("list.")));
+  assert.strictEqual(items.find((i) => i.label === "sum").insertText.value, "sum(${1:xs})");
+});
+
+test("no completion after a project module, a number, or in strings and comments", () => {
+  const offer = (text) => registered.completion.p.provideCompletionItems(doc(text), { line: 0, character: text.split("\n").pop().length });
+  assert.strictEqual(offer('import "game/util"\nutil.').length, 0);
+  assert.strictEqual(offer("let x = 3.").length, 0);
+  assert.strictEqual(offer("// see list."), undefined);
+  assert.strictEqual(offer('let u = "list.'), undefined);
+  // `//` inside a string isn't a comment, and a string's `{...}` is code.
+  assert.ok(offer('let u = "http://x"; list.').length > 10);
+  assert.ok(offer('import std.list\nlet u = "{list.').length > 10);
+});
+
+test("no hover inside a string or a comment", () => {
+  const hover = (text, character) => registered.hover.p.provideHover(doc(text), { line: 0, character });
+  assert.strictEqual(hover('show("fold")', 7), undefined);
+  assert.strictEqual(hover("// fold the list", 4), undefined);
+  assert.ok(hover('show("{fold(xs, 0, f)}")', 8));
 });

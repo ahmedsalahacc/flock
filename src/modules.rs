@@ -614,15 +614,39 @@ mod tests {
                 }
                 sig.push(c);
             }
-            let mut doc = Vec::new();
-            for above in lines[..i].iter().rev() {
-                let Some(c) = above.trim().strip_prefix("//") else {
-                    break;
-                };
-                doc.push(c.strip_prefix(' ').unwrap_or(c).trim_end());
-            }
-            doc.reverse();
-            out.push((name, sig.trim().to_string(), doc.join(" ")));
+            out.push((name, sig.trim().to_string(), comment_above(&lines, i)));
+        }
+        out
+    }
+
+    /// The `//` comment lines directly above line `i`, joined by spaces.
+    fn comment_above(lines: &[&str], i: usize) -> String {
+        let mut doc = Vec::new();
+        for above in lines[..i].iter().rev() {
+            let Some(c) = above.trim().strip_prefix("//") else {
+                break;
+            };
+            doc.push(c.strip_prefix(' ').unwrap_or(c).trim_end());
+        }
+        doc.reverse();
+        doc.join(" ")
+    }
+
+    /// Every `pub let` constant in a std source: its name, its signature
+    /// (`pi = 3.14...`) and the comment above it, as the generator lists it.
+    fn std_consts(text: &str) -> Vec<(String, String, String)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line.strip_prefix("pub let ") else {
+                continue;
+            };
+            let Some((name, value)) = rest.split_once('=') else {
+                continue;
+            };
+            let name = name.trim().to_string();
+            let sig = format!("{name} = {}", value.trim());
+            out.push((name, sig, comment_above(&lines, i)));
         }
         out
     }
@@ -701,10 +725,12 @@ mod tests {
         let mut stale = Vec::new();
         let mut total = 0;
         for (module, text) in STD {
-            for (name, sig, doc) in std_fns(text) {
+            let fns = std_fns(text).into_iter().map(|f| ("function", f));
+            let consts = std_consts(text).into_iter().map(|c| ("constant", c));
+            for (kind, (name, sig, doc)) in fns.chain(consts) {
                 total += 1;
                 let entry = format!(
-                    "{{\"module\":{},\"name\":{},\"kind\":\"function\",\"signature\":{},\"doc\":{}}}",
+                    "{{\"module\":{},\"name\":{},\"kind\":\"{kind}\",\"signature\":{},\"doc\":{}}}",
                     json_str(module),
                     json_str(&name),
                     json_str(&sig),
@@ -715,18 +741,21 @@ mod tests {
                 }
             }
         }
-        let listed = json.matches("\"kind\":\"function\"").count();
+        let listed = json.matches("\"kind\":\"function\"").count()
+            + json.matches("\"kind\":\"constant\"").count();
         assert!(
             stale.is_empty() && listed == total,
-            "vscode-flock/std-docs.json is out of date ({listed} functions listed, \
+            "vscode-flock/std-docs.json is out of date ({listed} functions and constants listed, \
              {total} in std; missing or changed: {}). Run `node vscode-flock/scripts/gen-std-docs.js`.",
             stale.join(", ")
         );
-        // Every built-in a program can call is there too.
-        for name in crate::check::BUILTINS {
-            if name.starts_with('#') {
-                continue;
-            }
+        // The built-ins a program can call, no more and no fewer.
+        let builtins: Vec<&str> = crate::check::BUILTINS
+            .iter()
+            .copied()
+            .filter(|name| !name.starts_with('#'))
+            .collect();
+        for name in &builtins {
             let entry = format!("{{\"name\":{},\"kind\":\"builtin\"", json_str(name));
             assert!(
                 json.contains(&entry),
@@ -734,6 +763,26 @@ mod tests {
                  add it to BUILTINS in vscode-flock/scripts/gen-std-docs.js"
             );
         }
+        let listed = json.matches("\"kind\":\"builtin\"").count();
+        assert_eq!(
+            listed,
+            builtins.len(),
+            "vscode-flock/std-docs.json lists {listed} built-ins, but the checker has {}: \
+             remove the extra ones from BUILTINS in vscode-flock/scripts/gen-std-docs.js",
+            builtins.len()
+        );
+    }
+
+    #[test]
+    fn std_consts_reads_constants_and_comments() {
+        let text = "// Half a turn.\npub let pi = 3.14\nlet hidden = 1\npub let two=2\n";
+        assert_eq!(
+            std_consts(text),
+            vec![
+                ("pi".into(), "pi = 3.14".into(), "Half a turn.".into()),
+                ("two".into(), "two = 2".into(), String::new()),
+            ]
+        );
     }
 
     // The "add `import std.list`" hint for a method call: whole names only,

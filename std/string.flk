@@ -33,8 +33,9 @@ pub extern fn char_code(c: str) -> int
 // The character with Unicode number `n`.
 pub extern fn from_char_code(n: int) -> str
 
-// A number as text, in a chosen format (`show` and "{x}" pick one for you):
-// `fixed(3.14159, 2)` is "3.14", always with that many decimals.
+// A number as text, in a chosen format (`show` and "{x}" pick one for you).
+
+// Always with `digits` decimals: `fixed(3.14159, 2)` is "3.14".
 pub extern fn fixed[T: num](x: T, digits: int) -> str
 // With an exponent: `sci(1500.0)` is "1.5e3".
 pub extern fn sci[T: num](x: T) -> str

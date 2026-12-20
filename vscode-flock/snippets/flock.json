@@ -547,7 +547,7 @@
   "string.fixed": {
     "prefix": "fixed",
     "body": "string.fixed(${1:x}, ${2:digits})",
-    "description": "fixed[T: num](x: T, digits: int) -> str\n\nA number as text, in a chosen format (`show` and \"{x}\" pick one for you): `fixed(3.14159, 2)` is \"3.14\", always with that many decimals. (needs import std.string)"
+    "description": "fixed[T: num](x: T, digits: int) -> str\n\nAlways with `digits` decimals: `fixed(3.14159, 2)` is \"3.14\". (needs import std.string)"
   },
   "string.sci": {
     "prefix": "sci",

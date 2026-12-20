@@ -15,8 +15,10 @@ function activate(context) {
       const range = document.getWordRangeAtPosition(position, /\w+/);
       if (!range) return undefined;
       const line = document.lineAt(position.line).text;
-      const imported = docs.importedModules(document.getText());
-      const found = docs.hoverEntries(index, line, range.start.character, range.end.character, imported);
+      // Not a word inside a string or a comment.
+      if (docs.contextAt(line, range.start.character) !== "code") return undefined;
+      const imports = docs.parseImports(document.getText());
+      const found = docs.hoverEntries(index, line, range.start.character, range.end.character, imports);
       if (found.length === 0) return undefined;
       const md = new vscode.MarkdownString(found.map(docs.hoverMarkdown).join("\n\n---\n\n"));
       return new vscode.Hover(md, range);
@@ -27,17 +29,21 @@ function activate(context) {
     "flock",
     {
       provideCompletionItems(document, position) {
-        const before = document.lineAt(position.line).text.slice(0, position.character);
-        // Not inside a comment.
-        if (before.includes("//")) return undefined;
-        const imported = docs.importedModules(document.getText());
-        return docs.completionEntries(index, before, imported).map((e) => {
+        const line = document.lineAt(position.line).text;
+        // Not inside a string or a comment (but inside a string's `{...}`).
+        if (docs.contextAt(line, position.character) !== "code") return undefined;
+        const before = line.slice(0, position.character);
+        const imports = docs.parseImports(document.getText());
+        const { entries, method } = docs.completionEntries(index, before, imports);
+        return entries.map((e) => {
           const kind =
             e.kind === "constant" ? vscode.CompletionItemKind.Constant : vscode.CompletionItemKind.Function;
-          const item = new vscode.CompletionItem({ label: e.name, description: e.module ? `std.${e.module}` : "built-in" }, kind);
+          // A plain label (VS Code 1.60 has no label object); the detail
+          // shows the module: `list.sum[T: num](xs: [T]) -> T`.
+          const item = new vscode.CompletionItem(e.name, kind);
           item.detail = docs.displaySignature(e);
           item.documentation = new vscode.MarkdownString(e.doc);
-          item.insertText = new vscode.SnippetString(docs.callSnippet(e));
+          item.insertText = new vscode.SnippetString(docs.callSnippet(e, method));
           return item;
         });
       },
