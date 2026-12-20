@@ -13,6 +13,7 @@ extern fn mix(state: int) -> (int, int)
 // A seed from the operating system: different on every run.
 pub extern fn random_seed() -> int
 
+// A generator that starts from `seed`.
 pub fn new(seed: int) -> Rng { return Rng { state: seed } }
 
 // A number from 0 up to 2^63 - 1.

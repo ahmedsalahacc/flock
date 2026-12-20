@@ -323,3 +323,5 @@ Calling them with something else is a check error (`list.sum(["a"])`: "expected 
 ## How the library is built
 
 The modules are Flock files in [`std/`](../std), built into the `flock` program. Functions marked `extern fn` there have no body: they run Rust code from `src/interp/stdlib.rs` (for speed, like `sort`, or because Flock can't do it, like wrapping arithmetic for random numbers). Everything else, such as `json`, `vec`, `pods.pmap` and most of `random`, is plain Flock. Only the standard library may use `extern fn`.
+
+Every `pub fn` and `pub extern fn` in `std/` has a `//` comment directly above it saying what it does (a test checks this). The VS Code extension's hover and completion docs are generated from these comments and the signatures: after changing `std/`, run `node vscode-flock/scripts/gen-std-docs.js` (see [vscode-flock/README.md](../vscode-flock/README.md)).

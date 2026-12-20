@@ -1,27 +1,41 @@
 // std.string: working with text. Positions count characters, from 0.
 
+// The parts between each `sep`: split("a,,b", ",") is ["a", "", "b"]. An empty `sep` gives the characters.
 pub extern fn split(s: str, sep: str) -> [str]
+// The parts with `sep` between them.
 pub extern fn join(parts: [str], sep: str) -> str
+// `s` without spaces, tabs and line breaks at either end.
 pub extern fn trim(s: str) -> str
+// `s` with every `old` replaced by `new`.
 pub extern fn replace(s: str, old: str, new: str) -> str
+// Whether `s` starts with `prefix`.
 pub extern fn starts_with(s: str, prefix: str) -> bool
+// Whether `s` ends with `suffix`.
 pub extern fn ends_with(s: str, suffix: str) -> bool
+// `s` in upper case.
 pub extern fn upper(s: str) -> str
+// `s` in lower case.
 pub extern fn lower(s: str) -> str
+// `s`, `n` times (up to 268,435,456 characters in all).
 pub extern fn repeat(s: str, n: int) -> str
 // The characters from `start` up to (not including) `end`, kept inside the string.
 pub extern fn slice(s: str, start: int, end: int) -> str
 // Where `part` first appears, or None.
 pub extern fn find(s: str, part: str) -> Option[int]
+// Each character, as a one-character string.
 pub extern fn chars(s: str) -> [str]
+// The int in `s` (spaces around it are fine), or Err with a message if it isn't one.
 pub extern fn parse_int(s: str) -> Result[int, str]
+// The float in `s` (spaces around it are fine), or Err with a message if it isn't one.
 pub extern fn parse_float(s: str) -> Result[float, str]
-// The Unicode number of a string's first character, and back.
+// The Unicode number of a string's first character.
 pub extern fn char_code(c: str) -> int
+// The character with Unicode number `n`.
 pub extern fn from_char_code(n: int) -> str
 
-// A number as text, in a chosen format (`show` and "{x}" pick one for you):
-// `fixed(3.14159, 2)` is "3.14", always with that many decimals.
+// A number as text, in a chosen format (`show` and "{x}" pick one for you).
+
+// Always with `digits` decimals: `fixed(3.14159, 2)` is "3.14".
 pub extern fn fixed[T: num](x: T, digits: int) -> str
 // With an exponent: `sci(1500.0)` is "1.5e3".
 pub extern fn sci[T: num](x: T) -> str
@@ -36,7 +50,9 @@ pub extern fn pad_left(s: str, width: int, fill: str) -> str
 // `pad_right("ab", 4, ".")` is "ab..". `fill` must be one character.
 pub extern fn pad_right(s: str, width: int, fill: str) -> str
 
+// Whether `part` appears in `s`.
 pub fn contains(s: str, part: str) -> bool { return find(s, part) != None }
+// Whether `s` has no characters.
 pub fn is_empty(s: str) -> bool { return len(s) == 0 }
 
 // The lines of a text, without their line endings.
@@ -44,6 +60,8 @@ pub fn lines(s: str) -> [str] {
   return split(replace(s, "\r\n", "\n"), "\n")
 }
 
+// Whether `c` is one digit, 0 to 9.
 pub fn is_digit(c: str) -> bool { return len(c) == 1 and c >= "0" and c <= "9" }
 
+// Whether `c` is a space, tab or line break.
 pub fn is_space(c: str) -> bool { return c == " " or c == "\t" or c == "\n" or c == "\r" }
