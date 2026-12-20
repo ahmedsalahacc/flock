@@ -1,0 +1,5 @@
+// Recursion through other functions is found too.
+fn ping(x: f32) -> f32 { return if x > 1.0 { pong(x - 1.0) } else { x } }
+fn pong(x: f32) -> f32 { return ping(x * 0.5) }
+fn f(xs: [f32]) -> [f32] { return map(xs, ping) }
+show(await pod[gpu] f([f32(3)]))

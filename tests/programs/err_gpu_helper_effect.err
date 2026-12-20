@@ -1,0 +1,6 @@
+error[check]: `noisy` (which calls `show`) is not allowed in pod[gpu]: it's io (it reaches the outside world), and GPU code can only compute
+ --> tests/programs/err_gpu_helper_effect.flk:6:43
+  |
+6 | fn f(xs: [f32]) -> [f32] { return map(xs, noisy) }
+  |                                           ^^^^^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 7
