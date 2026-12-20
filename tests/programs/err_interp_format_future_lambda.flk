@@ -1,0 +1,5 @@
+// A lambda's parameter, whose type is only known at the call (#57).
+fn work() -> int { return 1 }
+let g = (x) => "[{x:^9}]"
+let f = pod[thread] work()
+show(g(f))

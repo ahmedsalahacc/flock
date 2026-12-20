@@ -5177,6 +5177,12 @@ impl Checker {
                 // Width and alignment work on any value; a number format
                 // (`.2`, `e`, `.2e`, `full`) needs a number.
                 let t = self.check_expr(&mut args[0], None)?;
+                // The same rule as `"{x}"`: no future in a string. The
+                // interpolation piece is this call, whose type is `str`, so
+                // the value is checked here (and again at the end, for a
+                // lambda's parameter whose type isn't known yet).
+                self.no_future_in_string(&t, args[0].span)?;
+                self.interp_checks.push((t.clone(), args[0].span));
                 let number_format = match &args[1].kind {
                     ExprKind::Str(spec) => crate::value::Format::parse(spec)
                         .map(|f| f.number != crate::value::NumFormat::Default)

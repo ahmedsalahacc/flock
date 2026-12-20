@@ -1,0 +1,5 @@
+// A width or alignment let a future into a string: `"{f}"` is a check
+// error, but `"{f:>12}"` printed `<future of pod #1>` (#57).
+fn work() -> int { return 3 }
+let f = pod[thread] work()
+show("[{f:>12}]")
