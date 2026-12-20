@@ -5173,8 +5173,19 @@ impl Checker {
                 Ok(Ty::Str)
             }
             "#format" => {
-                // `"{x:.2}"`: the format is checked by the lexer already.
+                // `"{x:>10.2}"`: the format is checked by the lexer already.
+                // Width and alignment work on any value; a number format
+                // (`.2`, `e`, `.2e`, `full`) needs a number.
                 let t = self.check_expr(&mut args[0], None)?;
+                let number_format = match &args[1].kind {
+                    ExprKind::Str(spec) => crate::value::Format::parse(spec)
+                        .map(|f| f.number != crate::value::NumFormat::Default)
+                        .unwrap_or(true),
+                    _ => true,
+                };
+                if !number_format {
+                    return Ok(Ty::Str);
+                }
                 self.tt.restrict(&t, K_NUM).map_err(|_| {
                     FlockError::check(
                         format!(

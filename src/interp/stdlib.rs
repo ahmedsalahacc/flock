@@ -32,6 +32,8 @@ const NAMES: &[&str] = &[
     "string.fixed",
     "string.sci",
     "string.full",
+    "string.pad_left",
+    "string.pad_right",
     // std.list
     "list.sort",
     "list.sort_by",
@@ -419,6 +421,38 @@ impl Interpreter {
                     Some(s) => Value::str(&s),
                     None => return Err(rt(format!("`{name}` needs a number"), span)),
                 }
+            }
+
+            "string.pad_left" | "string.pad_right" => {
+                let fill = text(&a[2]);
+                let mut fill_chars = fill.chars();
+                let c = match (fill_chars.next(), fill_chars.next()) {
+                    (Some(c), None) => c,
+                    _ => {
+                        return Err(rt(
+                            format!("the fill must be one character, got {fill:?}"),
+                            span,
+                        ))
+                    }
+                };
+                let width = int(&a[1]);
+                if width > MAX_REPEAT as i64 {
+                    return Err(rt(
+                        format!("a width of {width} is too large (the limit is {MAX_REPEAT} characters)"),
+                        span,
+                    ));
+                }
+                let align = if name == "string.pad_left" {
+                    crate::value::Align::Right
+                } else {
+                    crate::value::Align::Left
+                };
+                Value::str(&crate::value::pad(
+                    text(&a[0]),
+                    width.max(0) as usize,
+                    c,
+                    align,
+                ))
             }
 
             // ---------- std.list ----------

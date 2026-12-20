@@ -48,6 +48,7 @@ Positions count characters (not bytes), from 0, as indexing does.
 | `parse_int(s)`, `parse_float(s)` | `Result[int, str]`, `Result[float, str]`: `Err` with a message if `s` isn't a number (spaces around it are fine) |
 | `char_code(c)`, `from_char_code(n)` | a character's Unicode number, and back |
 | `fixed(x, digits)`, `sci(x)`, `full(x)` | a number as text: with that many decimals (`fixed(3.14159, 2)` is `"3.14"`), with an exponent (`sci(1500.0)` is `"1.5e3"`), or with every digit (`full(1e20)`). The same as `"{x:.2}"`, `"{x:e}"` and `"{x:full}"`, including how halves round (`fixed(2.5, 0)` is `"2"`; see [String interpolation](LANGUAGE.md#string-interpolation)). |
+| `pad_left(s, width, fill)`, `pad_right(s, width, fill)` | `s` with `fill` added before it (`pad_left`) or after it (`pad_right`) until it is `width` characters long: `pad_left("7", 3, "0")` is `"007"`, `pad_right("ab", 4, ".")` is `"ab.."`. A string already `width` long or longer is unchanged. `fill` must be one character, and width counts characters, not bytes. The same as `"{s:>8}"` and `"{s:<8}"` with a width computed at run time. O(width) |
 | `is_digit(c)`, `is_space(c)`, `is_empty(s)` | `bool` |
 
 ## `std.list`

@@ -1,0 +1,22 @@
+// `{x:>8}`, `{x:<8}`, `{x:^8}`: width and alignment, for any value.
+let name = "ab"
+show("[{name:>5}] [{name:<5}] [{name:^5}] [{name:^6}]")
+// A fill character goes before the alignment.
+show("[{7:0>3}] [{name:*^6}] [{name:-<4}] [{name:>>4}] [{name::>5}]")
+// A width alone: numbers go right, everything else left.
+show("[{42:5}] [{name:5}] [{true:6}] [{[1, 2]:8}]")
+// A value wider than the width is written in full.
+show("[{"hello":>3}] [{12345:2}] [{name:^1}]")
+// Width and a number format together.
+let price = 3.14159
+show("[{price:>8.2}] [{price:<8.1}] [{price:0>7.3}] [{1500.0:>8e}] [{1e20:>25full}]")
+show("[{-3:>6.1}] [{2.5:^9.0}]")
+// The width counts characters, not bytes.
+show("[{"né":>4}] [{"日本":^6}] [{"x":é>3}]")
+// Spaces around the format are ignored, as before.
+show("[{ name : >4 }]")
+// A small table.
+let rows = [("apples", 3, 1.5), ("kiwis", 12, 0.25)]
+for (item, n, cost) in rows {
+  show("{item:<8}|{n:>4}|{cost:>6.2}")
+}

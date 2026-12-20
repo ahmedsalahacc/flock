@@ -1,0 +1,19 @@
+// `pad_left` / `pad_right`: padding to a width computed at run time.
+import std.string
+
+show("[{string.pad_left("7", 3, "0")}] [{string.pad_right("ab", 4, ".")}]")
+// Already wide enough (or a width of 0 or less): unchanged.
+show("[{string.pad_left("hello", 3, " ")}] [{string.pad_right("hi", 0, " ")}] [{string.pad_left("hi", -4, " ")}]")
+// Widths count characters, and the fill can be any one character.
+show("[{string.pad_left("né", 4, " ")}] [{string.pad_right("日本", 4, "・")}]")
+// Lining up a column to its longest entry.
+let names = ["Ada", "Grace", "Al"]
+var width = 0
+for n in names {
+  if len(n) > width {
+    width = len(n)
+  }
+}
+for n in names {
+  show("{string.pad_right(n, width, " ")}|")
+}

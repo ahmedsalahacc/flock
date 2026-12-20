@@ -225,6 +225,7 @@ Most of the library will be written in Flock, so any quadratic built-in becomes 
 - ✅ **Modules**: `import std.string`, `import "game/player"` (Go-style: paths from the project root, which `flock.mod` marks; a folder is one module), `as`, `.{names}`; `pub` marks what a module exports.
 - ✅ **String interpolation** `"score: {score}"` (with `{{`/`}}` for braces) and `1e9` float notation.
 - ✅ **Number formats**: floats print with an exponent when very large or very small (`1e308`, `1.5e-7`); `"{x:.2}"`, `"{x:e}"`, `"{x:.2e}"`, `"{x:full}"` pick a format, and `std.string` has `fixed`, `sci` and `full`.
+- ✅ **Padding and alignment**: `"{x:>8}"`, `"{x:<8}"`, `"{x:^8}"`, a fill character (`"{n:0>5}"`), combined with number formats (`"{price:>10.2}"`), for any value; widths count characters. `std.string` has `pad_left` and `pad_right` for widths known at run time.
 - ✅ **Deep recursive values**: `==`, `str`/`show`, freeing, and sending to an isolated pod all use work lists, so a list millions of links long doesn't overflow the native stack.
 - ✅ **Method syntax**: `x.f(a)` is `f(x, a)`, looked up in the module that defines `x`'s type (`std.list` for arrays, `std.string` for strings, a module's own structs), then among the names in scope: `xs.sort().take(3)`, `"a,b".split(",")`, `v.add(w)`. On its own line it changes the value it's called on (`p.items.push(x)` is `p.items = push(p.items, x)`, in place), so values stay values and no deep copy is needed.
 

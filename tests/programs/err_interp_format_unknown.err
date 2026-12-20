@@ -1,4 +1,4 @@
-error[syntax]: unknown number format `:.2f`: use `.2` (2 decimals), `e` (an exponent), `.2e` (both) or `full` (every digit), with at most 300 decimals
+error[syntax]: unknown format `:.2f`: write an alignment and width like `>8`, `<8`, `^8` or `0>5` (a fill, then the alignment), then a number format: `.2` (2 decimals), `e` (an exponent), `.2e` (both) or `full` (every digit), with at most 300 decimals
  --> tests/programs/err_interp_format_unknown.flk:3:16
   |
 3 | show("value: {x:.2f}")
