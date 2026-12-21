@@ -1,0 +1,5 @@
+error[check]: this holds a future (Job): `await` it to put the value in the string
+ --> tests/programs/err_interp_format_future_struct.flk:5:9
+  |
+5 | show("[{j:<30}]")
+  |         ^

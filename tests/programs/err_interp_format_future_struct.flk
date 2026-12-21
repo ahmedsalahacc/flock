@@ -1,0 +1,5 @@
+// A value holding a future, formatted with a width (#57).
+struct Job { name: str, result: Future[int] }
+fn work() -> int { return 3 }
+let j = Job { name: "a", result: pod[thread] work() }
+show("[{j:<30}]")
