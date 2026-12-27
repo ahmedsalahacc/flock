@@ -1,0 +1,4 @@
+// A range isn't built as an array any more, but one this long is still an
+// error: the loop would take too long and the result too much memory.
+show(map(0..3, (i) => i))
+show(fold(0..1_000_000_000, 0, (a, i) => a + i))

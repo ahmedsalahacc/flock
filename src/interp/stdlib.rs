@@ -291,7 +291,7 @@ fn is_nan(v: &Value) -> bool {
 /// first, inf after every other number, and every NaN last (whatever its
 /// sign bit: `0.0 / 0.0` and `-float("nan")` are negative NaNs, which
 /// `total_cmp` alone would put first).
-fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub(crate) fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => (**x).cmp(&**y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
@@ -484,27 +484,19 @@ impl Interpreter {
             }
 
             // ---------- std.list ----------
-            "list.sort" => {
-                let mut v = items(&a[0], span)?.into_vec();
-                v.sort_by(compare);
-                Value::array(v)
-            }
+            "list.sort" => Value::Array(items(&a[0], span)?.sorted(compare)),
             "list.sort_by" => {
-                let xs = items(&a[0], span)?.into_vec();
+                let xs = items(&a[0], span)?;
                 let mut keyed = Vec::with_capacity(xs.len());
-                for x in xs {
+                for x in xs.iter() {
                     let k = self.call_value(a[1].clone(), vec![x.clone()], span)?;
                     keyed.push((k, x));
                 }
                 // Stable: equal keys keep their order.
                 keyed.sort_by(|p, q| compare(&p.0, &q.0));
-                Value::array(keyed.into_iter().map(|(_, x)| x).collect())
+                Value::Array(keyed.into_iter().map(|(_, x)| x).collect())
             }
-            "list.reverse" => {
-                let mut v = items(&a[0], span)?.into_vec();
-                v.reverse();
-                Value::array(v)
-            }
+            "list.reverse" => Value::Array(items(&a[0], span)?.reversed()),
             "list.slice" => {
                 let v = items(&a[0], span)?;
                 let (x, y) = bounds(int(&a[1]), int(&a[2]), v.len());
@@ -580,6 +572,11 @@ impl Interpreter {
             }
             "list.unique" => {
                 let xs = items(&a[0], span)?;
+                if let View::Int(v) = xs.view() {
+                    let mut seen = std::collections::HashSet::new();
+                    let firsts = v.iter().filter(|x| seen.insert(**x));
+                    return Ok(Value::Array(firsts.map(|x| Value::Int(*x)).collect()));
+                }
                 let mut out: Vec<Value> = Vec::new();
                 // Elements that can be map keys (ints, strings, bools,
                 // tuples of those) go through a set: O(n log n). Others
