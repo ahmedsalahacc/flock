@@ -173,7 +173,7 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             Value::Array(items) => {
                 e.u8(T_ARRAY);
                 e.u32(items.len() as u32);
-                work.extend(items.iter().rev().map(Item::Value));
+                work.extend(items.values().iter().rev().map(Item::Value));
             }
             Value::Map(m) => {
                 e.u8(T_MAP);

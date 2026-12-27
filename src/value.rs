@@ -4,6 +4,7 @@
 //! and copied only when someone mutates them (copy-on-write). This is the
 //! same rule pods will use: a pod always gets a snapshot.
 
+use crate::array::Array;
 use crate::gpu::device::Resident;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,7 +88,7 @@ pub enum Value {
     F32(f32),
     Bool(bool),
     Str(FStr),
-    Array(Arc<Vec<Value>>),
+    Array(Array),
     /// `(1, "one")`.
     Tuple(Arc<Vec<Value>>),
     /// `{"a": 1}`: keys in sorted order.
@@ -378,7 +379,12 @@ fn drop_fields(fields: &mut Vec<Value>) {
                     work.append(&mut s.fields);
                 }
             }
-            Value::Array(a) | Value::Tuple(a) => {
+            Value::Array(a) => {
+                if let Some(mut items) = a.into_unique() {
+                    work.append(&mut items);
+                }
+            }
+            Value::Tuple(a) => {
                 if let Some(mut items) = Arc::into_inner(a) {
                     work.append(&mut items);
                 }
@@ -504,7 +510,7 @@ impl Value {
     }
 
     pub fn array(items: Vec<Value>) -> Value {
-        Value::Array(Arc::new(items))
+        Value::Array(Array::new(items))
     }
 
     /// Deep equality. `1 == 1.0` is true. Nested values are compared with
@@ -548,7 +554,17 @@ impl Value {
                 (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
                 (Bool(a), Bool(b)) => a == b,
                 (Str(a), Str(b)) => a == b,
-                (Array(a), Array(b)) | (Tuple(a), Tuple(b)) => {
+                (Array(a), Array(b)) => {
+                    return if a.len() == b.len() {
+                        Head::Parts(
+                            Items::Slice(a.values().iter()),
+                            Items::Slice(b.values().iter()),
+                        )
+                    } else {
+                        Head::Differ
+                    };
+                }
+                (Tuple(a), Tuple(b)) => {
                     return if a.len() == b.len() {
                         Head::Parts(Items::Slice(a.iter()), Items::Slice(b.iter()))
                     } else {
@@ -561,6 +577,7 @@ impl Value {
                     e.checked_sub(*s)
                         .is_some_and(|n| n.max(0) as usize == items.len())
                         && items
+                            .values()
                             .iter()
                             .enumerate()
                             .all(|(i, v)| v.equals(&Int(s + i as i64)))
@@ -693,7 +710,7 @@ impl Value {
                 Value::Array(items) => seq(
                     &mut work,
                     "[",
-                    items.iter().map(|v| (None, v)).collect(),
+                    items.values().iter().map(|v| (None, v)).collect(),
                     "]",
                 ),
                 Value::Tuple(items) => seq(
