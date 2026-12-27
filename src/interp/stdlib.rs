@@ -600,13 +600,7 @@ impl Interpreter {
                 }
                 Value::array(out)
             }
-            "list.flatten" => {
-                let mut out = Array::new(Vec::new());
-                for x in items(&a[0], span)?.iter() {
-                    out.extend(&items(&x, span)?);
-                }
-                Value::Array(out)
-            }
+            "list.flatten" => Value::Array(items(&a[0], span)?.flattened()),
             "list.take" | "list.drop" => {
                 let v = items(&a[0], span)?;
                 let n = int(&a[1]).clamp(0, v.len() as i64) as usize;

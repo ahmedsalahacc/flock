@@ -244,6 +244,64 @@ impl Array {
         })
     }
 
+    /// The elements of the arrays in this one, in one array.
+    pub fn flattened(&self) -> Array {
+        /// Joins the parts into one `Vec` of the right size, or `None` if
+        /// `slice` can't read one of them.
+        fn join<'a, T: Clone + 'a>(
+            parts: &[&'a Array],
+            slice: impl Fn(&'a Store) -> Option<&'a [T]>,
+        ) -> Option<Arc<Vec<T>>> {
+            let mut out = Vec::with_capacity(parts.iter().map(|a| a.len()).sum());
+            for a in parts {
+                out.extend_from_slice(slice(&a.0)?);
+            }
+            Some(Arc::new(out))
+        }
+        let Store::Values(arrays) = &self.0 else {
+            return self.clone(); // no arrays inside
+        };
+        // Empty arrays store `Value`s whatever their type, so leave them out.
+        let parts: Vec<&Array> = arrays
+            .iter()
+            .filter_map(|v| match v {
+                Value::Array(a) if !a.is_empty() => Some(a),
+                _ => None,
+            })
+            .collect();
+        let Some(first) = parts.first() else {
+            return Array::of_values(Vec::new());
+        };
+        // All the parts have the same type, so the first one's storage.
+        let joined = match &first.0 {
+            Store::Values(_) => join(&parts, |s| match s {
+                Store::Values(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Values),
+            Store::Int(_) => join(&parts, |s| match s {
+                Store::Int(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Int),
+            Store::Float(_) => join(&parts, |s| match s {
+                Store::Float(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Float),
+            Store::F32(_) => join(&parts, |s| match s {
+                Store::F32(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::F32),
+        };
+        match joined {
+            Some(s) => Array(s),
+            // Parts of different types: see `Array::values_mut`.
+            None => parts.iter().flat_map(|a| a.iter()).collect(),
+        }
+    }
+
     /// The elements from last to first.
     pub fn reversed(&self) -> Array {
         fn rev<T: Clone>(v: &[T]) -> Arc<Vec<T>> {
