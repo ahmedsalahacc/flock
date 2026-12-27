@@ -35,7 +35,7 @@ fn numbers_in_arrays_take_their_own_size() {
     const OTHER: usize = 1_000_000;
     let mut session = flock::Session::new(Box::new(std::io::sink()), false, false);
     session
-        .run("import std.list\nlet xs = map(0..1_000_000, (i) => (i * 7919) % 1_000_003)\nlet fs = map(xs, (x) => float(x))")
+        .run("import std.list\nlet xs = map(0..1_000_000, (i) => (i * 7919) % 1_000_003)\nlet fs = map(xs, (x) => float(x))\nlet parts = list.chunks(xs, 1000)")
         .expect("runs");
     for (source, kept, making) in [
         ("map(0..1_000_000, (i) => i)", 8, 8),
@@ -48,6 +48,7 @@ fn numbers_in_arrays_take_their_own_size() {
         ("list.sort(fs)", 8, 8),
         ("list.reverse(xs)", 8, 8),
         ("list.concat(xs, xs)", 16, 16),
+        ("list.flatten(parts)", 8, 8),
         // Also a set of the ints seen so far.
         ("list.unique(xs)", 16, 48),
     ] {

@@ -36,3 +36,13 @@ show(filter(0..6, (i) => i % 2 == 0), fold(1..4, 0, (s, i) => s + i), reduce(1..
 show(zip_with(0..3, [10, 20, 30], (x, y) => x + y), zip_with([1.5], 1..2, (x, y) => x * float(y)))
 show(set(0..3))
 show(fold({"a": 1, "b": 2}, 0, (s, p) => s + p.1), map("abc", (c) => c + c), map(set([2, 1]), (x) => x))
+
+// `flatten`: empty arrays anywhere, one level only, and the parts unchanged.
+let parts = [[], [1], [], [2, 3], []]
+show(list.flatten(parts), parts, list.flatten([[1.5], []]), list.flatten([[], ["a"], ["b", "c"]]))
+let no_ints: [[int]] = [[], []]
+let nothing: [[int]] = []
+show(list.flatten(no_ints), list.flatten(nothing), list.flatten([[[1], []], [[2]]]))
+var joined = list.flatten([parts[1]])
+joined.push(9)
+show(joined, parts[1], list.sum(list.flatten(no_ints)))

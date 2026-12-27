@@ -270,7 +270,7 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 1. **Typed array storage** (first, so the VM is built on it): `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 32-byte `Value`s. 4–8× less memory, whole-array built-ins become plain number loops, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`). In five PRs:
    - ✅ All array code goes through one `Array` type (`src/array.rs`) that hides how elements are stored.
    - ✅ Typed storage, with every golden test run on both storages (`FLOCK_ARRAYS=boxed` turns it off).
-   - ✅ Fast built-ins: `sort`, `reverse`, `concat`, `slice`, `unique`, `sum` and `==` work on the numbers directly, and `map`, `fold` and others go through a range without building it.
+   - ✅ Fast built-ins: `sort`, `reverse`, `concat`, `flatten`, `slice`, `unique`, `sum` and `==` work on the numbers directly, and `map`, `fold` and others go through a range without building it.
    - `pod[gpu]` without converting each element.
    - Arrays sent to `pod[isolated]` as one block.
 
