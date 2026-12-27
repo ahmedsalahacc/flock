@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use super::{items, rt, Interpreter, R};
+use crate::array::Array;
 use crate::error::Span;
 use crate::value::{Key, Value};
 
@@ -331,7 +332,7 @@ impl Interpreter {
             }
             "string.join" => {
                 let parts = items(&a[0], span)?;
-                let parts: Vec<String> = parts.iter().map(|v| v.to_string()).collect();
+                let parts: Vec<String> = parts.values().iter().map(|v| v.to_string()).collect();
                 Value::str(&parts.join(text(&a[1])))
             }
             "string.trim" => Value::str(text(&a[0]).trim()),
@@ -457,12 +458,12 @@ impl Interpreter {
 
             // ---------- std.list ----------
             "list.sort" => {
-                let mut v = items(&a[0], span)?.into_owned();
+                let mut v = items(&a[0], span)?.into_vec();
                 v.sort_by(compare);
                 Value::array(v)
             }
             "list.sort_by" => {
-                let xs = items(&a[0], span)?.into_owned();
+                let xs = items(&a[0], span)?.into_vec();
                 let mut keyed = Vec::with_capacity(xs.len());
                 for x in xs {
                     let k = self.call_value(a[1].clone(), vec![x.clone()], span)?;
@@ -473,34 +474,29 @@ impl Interpreter {
                 Value::array(keyed.into_iter().map(|(_, x)| x).collect())
             }
             "list.reverse" => {
-                let mut v = items(&a[0], span)?.into_owned();
+                let mut v = items(&a[0], span)?.into_vec();
                 v.reverse();
                 Value::array(v)
             }
             "list.slice" => {
                 let v = items(&a[0], span)?;
                 let (x, y) = bounds(int(&a[1]), int(&a[2]), v.len());
-                Value::array(v[x..y].to_vec())
+                Value::Array(v.slice(x..y))
             }
             "list.concat" => {
-                let mut v = items(&a[0], span)?.into_owned();
-                v.extend(items(&a[1], span)?.iter().cloned());
-                Value::array(v)
+                let mut v = items(&a[0], span)?;
+                v.extend(&items(&a[1], span)?);
+                Value::Array(v)
             }
             "list.zip" => {
                 let (x, y) = (items(&a[0], span)?, items(&a[1], span)?);
-                Value::array(
-                    x.iter()
-                        .zip(y.iter())
-                        .map(|(p, q)| pair(p.clone(), q.clone()))
-                        .collect(),
-                )
+                Value::array(x.iter().zip(y.iter()).map(|(p, q)| pair(p, q)).collect())
             }
             "list.enumerate" => Value::array(
                 items(&a[0], span)?
                     .iter()
                     .enumerate()
-                    .map(|(i, x)| pair(Value::Int(i as i64), x.clone()))
+                    .map(|(i, x)| pair(Value::Int(i as i64), x))
                     .collect(),
             ),
             "list.any" | "list.all" | "list.find" | "list.index_of" => {
@@ -516,7 +512,7 @@ impl Interpreter {
                         return Ok(match name {
                             "list.any" => Value::Bool(true),
                             "list.all" => Value::Bool(false),
-                            "list.find" => self.some(x.clone()),
+                            "list.find" => self.some(x),
                             _ => self.some(Value::Int(i as i64)),
                         });
                     }
@@ -543,7 +539,7 @@ impl Interpreter {
                 match xs.first() {
                     None | Some(Value::Int(_)) => {
                         let mut acc: i64 = start;
-                        for x in xs.iter() {
+                        for x in xs.values() {
                             let n = int(x);
                             acc = if sum {
                                 acc.checked_add(n)
@@ -558,12 +554,12 @@ impl Interpreter {
                         // The same tree as `reduce(xs, (a, b) => a + b)` and
                         // pod[gpu], so all three agree (issue #34).
                         use crate::gpu::{tree_reduce_f32, RedOp};
-                        let xs: Vec<f32> = xs.iter().map(|x| float(x) as f32).collect();
+                        let xs: Vec<f32> = xs.values().iter().map(|x| float(x) as f32).collect();
                         let op = if sum { RedOp::Sum } else { RedOp::Product };
                         Value::F32(tree_reduce_f32(&xs, op))
                     }
                     Some(_) => {
-                        let it = xs.iter().map(float);
+                        let it = xs.values().iter().map(float);
                         Value::Float(if sum { it.sum() } else { it.product() })
                     }
                 }
@@ -574,39 +570,39 @@ impl Interpreter {
                 // Elements that can be map keys (ints, strings, bools,
                 // tuples of those) go through a set: O(n log n). Others
                 // (floats, structs, ...) compare with each one kept so far.
-                if xs.first().is_some_and(can_be_key) {
+                if xs.first().is_some_and(|x| can_be_key(&x)) {
                     // Only ints, strings, bools and tuples of those get here
                     // (`can_be_key`), none of which can change inside.
                     #[allow(clippy::mutable_key_type)]
                     let mut seen = std::collections::BTreeSet::new();
                     for x in xs.iter() {
                         if seen.insert(Key(x.clone())) {
-                            out.push(x.clone());
+                            out.push(x);
                         }
                     }
                 } else {
                     for x in xs.iter() {
-                        if !out.iter().any(|y| y.equals(x)) {
-                            out.push(x.clone());
+                        if !out.iter().any(|y| y.equals(&x)) {
+                            out.push(x);
                         }
                     }
                 }
                 Value::array(out)
             }
             "list.flatten" => {
-                let mut out = Vec::new();
-                for x in items(&a[0], span)?.iter() {
-                    out.extend(items(x, span)?.iter().cloned());
+                let mut out = Array::new(Vec::new());
+                for x in items(&a[0], span)?.values() {
+                    out.extend(&items(x, span)?);
                 }
-                Value::array(out)
+                Value::Array(out)
             }
             "list.take" | "list.drop" => {
                 let v = items(&a[0], span)?;
                 let n = int(&a[1]).clamp(0, v.len() as i64) as usize;
-                Value::array(if name == "list.take" {
-                    v[..n].to_vec()
+                Value::Array(if name == "list.take" {
+                    v.slice(0..n)
                 } else {
-                    v[n..].to_vec()
+                    v.slice(n..v.len())
                 })
             }
             "list.chunks" => {
@@ -619,13 +615,14 @@ impl Interpreter {
                 }
                 let v = items(&a[0], span)?;
                 Value::array(
-                    v.chunks(n as usize)
+                    v.values()
+                        .chunks(n as usize)
                         .map(|c| Value::array(c.to_vec()))
                         .collect(),
                 )
             }
             "list.set_at" => {
-                let mut v = items(&a[0], span)?.into_owned();
+                let mut v = items(&a[0], span)?;
                 let i = int(&a[1]);
                 if i < 0 || i as usize >= v.len() {
                     return Err(rt(
@@ -633,8 +630,8 @@ impl Interpreter {
                         span,
                     ));
                 }
-                v[i as usize] = a[2].clone();
-                Value::array(v)
+                *v.get_mut(i as usize) = a[2].clone();
+                Value::Array(v)
             }
             "list.repeat" => {
                 let n = repeat_count(int(&a[1]), 1, "a value", span)?;
@@ -642,7 +639,7 @@ impl Interpreter {
             }
 
             // ---------- std.map ----------
-            "map.entries" => Value::array(items(&a[0], span)?.into_owned()),
+            "map.entries" => Value::Array(items(&a[0], span)?),
             "map.merge" => match (&a[0], &a[1]) {
                 // The second map's values win.
                 (Value::Map(x), Value::Map(y)) => Value::Map(y.clone().union(x.clone())),
@@ -878,7 +875,7 @@ impl Interpreter {
                 let cells: Vec<_> = items(&a[0], span)?
                     .iter()
                     .filter_map(|v| match v {
-                        Value::Future(c) => Some(c.clone()),
+                        Value::Future(c) => Some(c),
                         _ => None,
                     })
                     .collect();

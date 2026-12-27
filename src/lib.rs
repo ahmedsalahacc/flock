@@ -4,6 +4,7 @@
 //! Pipeline: source → [`lexer`] → [`parser`] → [`check`] (types, scoping,
 //! slot resolution) → [`interp`] (runs it).
 
+pub mod array;
 pub mod ast;
 pub mod bench;
 pub mod check;

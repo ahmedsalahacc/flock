@@ -267,8 +267,13 @@ flock test tests/std/                                 # the library's own tests
 ### Phase 8 — Performance  *(~3–4 weekends, after Phase 7)*
 Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code running on the interpreter, so the speed work happens here, once the language is complete, instead of at the end. Order matters: each step builds on the previous one. Background: the performance analysis in the Flock project (Dec 2026), bottlenecks #1, #2, #8, #10, #13.
 
-1. **Bytecode VM** (was Phase 10 step A): compile the checked program to bytecode with one value stack and a base pointer per call (no `Vec` per call), built-ins called by registry index. ~2–3× on general code; `fib(30)` is 5.7× slower than CPython today. The tree-walking interpreter stays as the reference: every golden test runs on both.
-2. **Typed array storage**: `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 24-byte `Value`s. 3× less memory, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`).
+1. **Typed array storage** (first, so the VM is built on it): `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 32-byte `Value`s. 4–8× less memory, whole-array built-ins become plain number loops, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`). In five PRs:
+   - ✅ All array code goes through one `Array` type (`src/array.rs`) that hides how elements are stored.
+   - Typed storage, with every golden test run on both storages.
+   - Fast built-ins (`sum`, `sort`, `reverse`, `slice`, ...).
+   - `pod[gpu]` without converting each element.
+   - Arrays sent to `pod[isolated]` as one block.
+2. **Bytecode VM** (was Phase 10 step A): compile the checked program to bytecode with one value stack and a base pointer per call (no `Vec` per call), built-ins called by registry index. ~2–3× on general code; `fib(30)` is 5.7× slower than CPython today. The tree-walking interpreter stays as the reference: every golden test runs on both.
 3. **Warm isolated workers**: keep a pool of `flock __worker` processes, cache the checked program by hash, and send only the globals the function uses. Today every `pod[isolated]` call re-lexes, re-parses and re-checks the whole program (now including the library) and resends every global: 1.6 ms per call, 49 ms with one 1M-element global.
 4. **Pod pool with helping**: a work-stealing pool instead of one OS thread per pod; `await` runs queued pods while it waits, so pods that await pods still can't deadlock. Starting a pod drops from ~76 µs to a few µs, fine-grained pods (`std.pod.pmap`, chained GPU steps) pay off, and the pool's queue replaces Phase 6's 256-live-pods cap as back-pressure.
 5. **GPU buffer pool**: reuse storage and staging buffers by size, lock per submission instead of per call, and check error scopes per batch instead of per call. Lowers the ~218 µs floor per `pod[gpu]` call that Phase 9's per-frame particles would pay.

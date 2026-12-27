@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use crate::array::Array;
 use crate::ast::*;
 use crate::error::{FlockError, Span};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
@@ -681,7 +682,7 @@ impl Interpreter {
                         // Iterates over a snapshot: changing the array inside
                         // the loop doesn't change what the loop visits.
                         for v in items.iter() {
-                            if self.loop_body(slot, v.clone(), body)? {
+                            if self.loop_body(slot, v, body)? {
                                 break;
                             }
                         }
@@ -826,17 +827,16 @@ impl Interpreter {
         } = &target.kind
         {
             let place = &mut self.frame()[*s as usize];
-            if matches!((&before, &*place), (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b))
-            {
+            if matches!((&before, &*place), (Value::Array(a), Value::Array(b)) if a.same(b)) {
                 drop(before);
                 if let Value::Array(items) = place {
-                    Arc::make_mut(items).push(v);
+                    items.push(v);
                 }
                 return Ok(Value::Unit);
             }
-            let mut items = items(&before, item.span)?.into_owned();
+            let mut items = items(&before, item.span)?;
             items.push(v);
-            self.frame()[*s as usize] = Value::array(items);
+            self.frame()[*s as usize] = Value::Array(items);
             return Ok(Value::Unit);
         }
         let (slot, steps) = self.place_path(target)?;
@@ -845,7 +845,7 @@ impl Interpreter {
         // assigns like a normal `=`, adding a map key if needed.
         if let Ok(place) = self.place_mut(slot, &steps, false, target.span) {
             let unchanged = match (&before, &*place) {
-                (Value::Array(a), Value::Array(b)) => Arc::ptr_eq(a, b),
+                (Value::Array(a), Value::Array(b)) => a.same(b),
                 _ => false,
             };
             if unchanged {
@@ -855,17 +855,17 @@ impl Interpreter {
                 let Value::Array(mut items) = std::mem::replace(place, Value::Unit) else {
                     unreachable!("checked above")
                 };
-                Arc::make_mut(&mut items).push(v);
+                items.push(v);
                 *place = Value::Array(items);
                 return Ok(Value::Unit);
             }
         }
         // The item changed the place (or it isn't an array): push onto the
         // value `xs` had, as a normal call would, and assign the result.
-        let mut items = items(&before, item.span)?.into_owned();
+        let mut items = items(&before, item.span)?;
         items.push(v);
         let place = self.place_mut(slot, &steps, true, target.span)?;
-        *place = Value::array(items);
+        *place = Value::Array(items);
         Ok(Value::Unit)
     }
 
@@ -953,9 +953,9 @@ impl Interpreter {
                     }
                     m.get_mut(&key).expect("just checked")
                 }
-                (Step::Index(i, span), Value::Array(rc)) => {
-                    let k = check_index(i, rc.len()).map_err(|m| rt(m, *span))?;
-                    &mut Arc::make_mut(rc)[k] // copy-on-write
+                (Step::Index(i, span), Value::Array(a)) => {
+                    let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
+                    a.get_mut(k) // copy-on-write
                 }
                 (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
                 (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
@@ -1611,7 +1611,7 @@ impl Interpreter {
                 let items = items(&args[0], span)?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in items.iter() {
-                    out.push(self.call_value(args[1].clone(), vec![v.clone()], span)?);
+                    out.push(self.call_value(args[1].clone(), vec![v], span)?);
                 }
                 Ok(Value::array(out))
             }
@@ -1623,14 +1623,14 @@ impl Interpreter {
                         .call_value(args[1].clone(), vec![v.clone()], span)?
                         .as_bool()
                     {
-                        out.push(v.clone());
+                        out.push(v);
                     }
                 }
                 Ok(Value::array(out))
             }
             "reduce" => {
                 let items = items(&args[0], span)?;
-                let Some((first, rest)) = items.split_first() else {
+                let Some(first) = items.first() else {
                     return Err(rt(
                         "`reduce` of an empty array (use `fold` with a starting value)",
                         span,
@@ -1639,13 +1639,13 @@ impl Interpreter {
                 // An f32 `+` or `*` reduction adds in a tree, the same way
                 // pod[gpu] does: more accurate than one by one, and inline
                 // and GPU results agree.
-                if let (Value::F32(_), Value::Func(f)) = (first, &args[1]) {
+                if let (Value::F32(_), Value::Func(f)) = (&first, &args[1]) {
                     use crate::gpu::{lambda_reduction_op, tree_reduce_f32, RedOp};
                     if let Some(op @ (RedOp::Sum | RedOp::Product)) = lambda_reduction_op(&f.def) {
                         let xs: Option<Vec<f32>> = items
                             .iter()
                             .map(|v| match v {
-                                Value::F32(x) => Some(*x),
+                                Value::F32(x) => Some(x),
                                 _ => None,
                             })
                             .collect();
@@ -1654,23 +1654,23 @@ impl Interpreter {
                         }
                     }
                 }
-                let mut acc = first.clone();
-                for v in rest {
-                    acc = self.call_value(args[1].clone(), vec![acc, v.clone()], span)?;
+                let mut acc = first;
+                for v in items.iter().skip(1) {
+                    acc = self.call_value(args[1].clone(), vec![acc, v], span)?;
                 }
                 Ok(acc)
             }
             "fold" => {
                 let mut acc = args[1].clone();
                 for v in items(&args[0], span)?.iter() {
-                    acc = self.call_value(args[2].clone(), vec![acc, v.clone()], span)?;
+                    acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
                 }
                 Ok(acc)
             }
             "push" => {
-                let mut v = items(&args[0], span)?.into_owned();
+                let mut v = items(&args[0], span)?;
                 v.push(args[1].clone());
-                Ok(Value::array(v))
+                Ok(Value::Array(v))
             }
             "str" => Ok(Value::str(&args[0].to_string())),
             "#format" => {
@@ -1743,12 +1743,7 @@ impl Interpreter {
                     ))
                 }
             }
-            "set" => Ok(Value::Set(
-                items(&args[0], span)?
-                    .iter()
-                    .map(|v| Key(v.clone()))
-                    .collect(),
-            )),
+            "set" => Ok(Value::Set(items(&args[0], span)?.iter().map(Key).collect())),
             "get" => match (&args[0], &args[1]) {
                 (Value::Map(m), k) => Ok(match m.get(&Key(k.clone())) {
                     Some(v) => self.some(v.clone()),
@@ -1779,7 +1774,7 @@ impl Interpreter {
                 (Value::Map(m), k) => m.contains_key(&Key(k.clone())),
                 (Value::Set(s), x) => s.contains(&Key(x.clone())),
                 (Value::Str(s), Value::Str(part)) => s.contains(&**part),
-                (Value::Array(a), x) => a.iter().any(|v| v.equals(x)),
+                (Value::Array(a), x) => a.contains(x),
                 (other, _) => {
                     return Err(rt(
                         format!("`contains` doesn't work on a {}", other.type_name()),
@@ -1821,7 +1816,7 @@ impl Interpreter {
                 }
                 let mut out = Vec::with_capacity(xs.len());
                 for (x, y) in xs.iter().zip(ys.iter()) {
-                    out.push(self.call_value(args[2].clone(), vec![x.clone(), y.clone()], span)?);
+                    out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
                 }
                 Ok(Value::array(out))
             }
@@ -2041,34 +2036,32 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 /// values with the same id are the same value, not just equal ones.
 fn heap_id(v: &Value) -> Option<*const ()> {
     match v {
-        Value::Array(a) | Value::Tuple(a) => Some(Arc::as_ptr(a) as *const ()),
+        Value::Array(a) => Some(a.id()),
+        Value::Tuple(a) => Some(Arc::as_ptr(a) as *const ()),
         Value::Struct(s) => Some(Arc::as_ptr(s) as *const ()),
         Value::Enum(e) => Some(Arc::as_ptr(e) as *const ()),
         _ => None,
     }
 }
 
-/// The elements of an array (borrowed, not copied), a range or a string.
-fn items(v: &Value, span: Span) -> R<std::borrow::Cow<'_, [Value]>> {
-    use std::borrow::Cow;
+/// The elements of an array (that same array, not a copy), a range, a
+/// string, a map or a set.
+fn items(v: &Value, span: Span) -> R<Array> {
     match v {
-        Value::Array(a) => Ok(Cow::Borrowed(&a[..])),
+        Value::Array(a) => Ok(a.clone()),
         Value::Range(a, b) => {
             if range_len(*a, *b).map_err(|e| rt(e, span))? > 100_000_000 {
                 return Err(rt("range is too large to turn into an array", span));
             }
-            Ok(Cow::Owned((*a..*b).map(Value::Int).collect()))
+            Ok((*a..*b).map(Value::Int).collect())
         }
-        Value::Str(s) => Ok(Cow::Owned(
-            s.chars().map(|c| Value::str(&c.to_string())).collect(),
-        )),
+        Value::Str(s) => Ok(s.chars().map(|c| Value::str(&c.to_string())).collect()),
         // A map's `(key, value)` pairs and a set's values, in sorted order.
-        Value::Map(m) => Ok(Cow::Owned(
-            m.iter()
-                .map(|(k, v)| Value::Tuple(Arc::new(vec![k.0.clone(), v.clone()])))
-                .collect(),
-        )),
-        Value::Set(set) => Ok(Cow::Owned(set.iter().map(|k| k.0.clone()).collect())),
+        Value::Map(m) => Ok(m
+            .iter()
+            .map(|(k, v)| Value::Tuple(Arc::new(vec![k.0.clone(), v.clone()])))
+            .collect()),
+        Value::Set(set) => Ok(set.iter().map(|k| k.0.clone()).collect()),
         other => Err(rt(
             format!(
                 "expected an array, range or string, found {}",
@@ -2115,7 +2108,7 @@ fn index_value(t: &Value, i: &Value) -> Result<Value, String> {
             .get(&Key(i.clone()))
             .cloned()
             .ok_or_else(|| missing_key(i)),
-        Value::Array(items) => Ok(items[check_index(i, items.len())?].clone()),
+        Value::Array(items) => Ok(items.get(check_index(i, items.len())?)),
         Value::Str(s) => {
             let k = check_index(i, s.char_len())?;
             let mut buf = [0u8; 4];
@@ -2215,10 +2208,9 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, String> {
             _ => unreachable!(),
         })),
         (Str(x), Str(y)) if op == BinOp::Add => Ok(Value::str(&format!("{x}{y}"))),
-        (Array(x), Array(y)) if op == BinOp::Add => {
-            let mut v = x.as_ref().clone();
-            v.extend(y.iter().cloned());
-            Ok(Value::array(v))
+        (Array(mut x), Array(y)) if op == BinOp::Add => {
+            x.extend(&y);
+            Ok(Array(x))
         }
         (a, b) => Err(format!(
             "cannot apply `{}` to {} and {}",
@@ -2376,8 +2368,7 @@ mod tests {
         let Ok(got) = items(&arr, Span::new(1, 1, 1)) else {
             panic!("items failed")
         };
-        assert!(matches!(got, std::borrow::Cow::Borrowed(_)));
-        assert!(std::ptr::eq(got.as_ptr(), inner.as_ptr()));
+        assert!(got.same(inner));
     }
 
     // Review #5 (re-review): a pod must get the same native stack as the main

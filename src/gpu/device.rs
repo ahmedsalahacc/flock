@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
 use super::{ArraySource, GResult, GpuFn, Step};
+use crate::array::{Array, WeakArray};
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -474,7 +475,7 @@ fn to_f32(v: &Value) -> Result<f32, String> {
 
 fn to_f32s(v: &Value) -> Result<Vec<f32>, String> {
     match v {
-        Value::Array(items) => items.iter().map(to_f32).collect(),
+        Value::Array(items) => items.values().iter().map(to_f32).collect(),
         other => Err(format!(
             "pod[gpu] expected an [f32], got a {}",
             other.type_name()
@@ -534,7 +535,7 @@ pub(crate) struct UploadCache {
 }
 
 struct CacheEntry {
-    array: std::sync::Weak<Vec<Value>>,
+    array: WeakArray,
     buffer: wgpu::Buffer,
     len: u32,
 }
@@ -542,18 +543,18 @@ struct CacheEntry {
 const CACHE_BYTES: u64 = 512 << 20;
 
 impl UploadCache {
-    fn find(&mut self, items: &Arc<Vec<Value>>) -> Option<(wgpu::Buffer, u32)> {
-        self.entries.retain(|e| e.array.strong_count() > 0);
+    fn find(&mut self, items: &Array) -> Option<(wgpu::Buffer, u32)> {
+        self.entries.retain(|e| e.array.is_alive());
         self.bytes = self.entries.iter().map(|e| e.len as u64 * 4).sum();
         let hit = self
             .entries
             .iter()
-            .find(|e| std::ptr::eq(e.array.as_ptr(), Arc::as_ptr(items)))
+            .find(|e| e.array.is(items))
             .map(|e| (e.buffer.clone(), e.len));
         hit
     }
 
-    fn insert(&mut self, items: &Arc<Vec<Value>>, buffer: &wgpu::Buffer, len: u32) {
+    fn insert(&mut self, items: &Array, buffer: &wgpu::Buffer, len: u32) {
         let size = len as u64 * 4;
         if size > CACHE_BYTES {
             return;
@@ -563,7 +564,7 @@ impl UploadCache {
             self.bytes -= old.len as u64 * 4;
         }
         self.entries.push(CacheEntry {
-            array: Arc::downgrade(items),
+            array: items.downgrade(),
             buffer: buffer.clone(),
             len,
         });
@@ -572,7 +573,7 @@ impl UploadCache {
 }
 
 impl Gpu {
-    fn remember(&self, items: &Arc<Vec<Value>>, buffer: &wgpu::Buffer, len: u32) {
+    fn remember(&self, items: &Array, buffer: &wgpu::Buffer, len: u32) {
         let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
         if cache.find(items).is_none() {
             cache.insert(items, buffer, len);
@@ -630,7 +631,7 @@ impl Gpu {
 struct Upload {
     buffer: wgpu::Buffer,
     len: u32,
-    new: Option<Arc<Vec<Value>>>,
+    new: Option<Array>,
 }
 
 /// Run a compiled function on the GPU. Returns once the work is submitted:
