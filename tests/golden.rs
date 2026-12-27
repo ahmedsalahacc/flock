@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 
 fn normalize(s: &str) -> String {
     s.replace("\r\n", "\n")
@@ -26,8 +27,7 @@ fn golden_programs_with_boxed_arrays() {
 }
 
 fn run_golden_programs(env: &[(&str, &str)]) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = root.join("tests").join("programs");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let mut names: Vec<String> = fs::read_dir(&dir)
         .expect("tests/programs exists")
         .filter_map(|e| {
@@ -42,45 +42,62 @@ fn run_golden_programs(env: &[(&str, &str)]) {
     names.sort();
     assert!(!names.is_empty(), "no golden programs found");
 
+    let failures: Vec<String> = names
+        .iter()
+        .flat_map(|name| run_golden_program(name, env))
+        .collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Runs one golden program and says what differs from what's expected.
+fn run_golden_program(name: &str, env: &[(&str, &str)]) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join("tests").join("programs");
+    // Tests run in parallel, so another test can be running this program at
+    // the same time. One that writes a file (always the same one) must wait
+    // for the other to finish (QA on #65).
+    static WRITES_A_FILE: Mutex<()> = Mutex::new(());
+    let source = fs::read_to_string(dir.join(format!("{name}.flk"))).expect("the program");
+    let _one_at_a_time = source
+        .contains("fs.write_file")
+        .then(|| WRITES_A_FILE.lock().unwrap_or_else(|e| e.into_inner()));
+
     let mut failures = Vec::new();
-    for name in &names {
-        // Use a forward-slash relative path so error messages match on every OS.
-        let rel = format!("tests/programs/{name}.flk");
-        let output = Command::new(env!("CARGO_BIN_EXE_flock"))
-            .args(["run", &rel])
-            .envs(env.iter().copied())
-            .current_dir(root)
-            .output()
-            .expect("run flock");
-        let stdout = normalize(&String::from_utf8_lossy(&output.stdout));
-        let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
+    // Use a forward-slash relative path so error messages match on every OS.
+    let rel = format!("tests/programs/{name}.flk");
+    let output = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", &rel])
+        .envs(env.iter().copied())
+        .current_dir(root)
+        .output()
+        .expect("run flock");
+    let stdout = normalize(&String::from_utf8_lossy(&output.stdout));
+    let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
 
-        let expected_out = fs::read_to_string(dir.join(format!("{name}.out")))
-            .map(|s| normalize(&s))
-            .unwrap_or_default();
-        let err_path = dir.join(format!("{name}.err"));
+    let expected_out = fs::read_to_string(dir.join(format!("{name}.out")))
+        .map(|s| normalize(&s))
+        .unwrap_or_default();
+    let err_path = dir.join(format!("{name}.err"));
 
-        if stdout != expected_out {
+    if stdout != expected_out {
+        failures.push(format!(
+            "{name}: stdout\n--- expected\n{expected_out}--- got\n{stdout}"
+        ));
+    }
+    if err_path.exists() {
+        let expected_err = normalize(&fs::read_to_string(err_path).unwrap());
+        if stderr != expected_err {
             failures.push(format!(
-                "{name}: stdout\n--- expected\n{expected_out}--- got\n{stdout}"
+                "{name}: stderr\n--- expected\n{expected_err}--- got\n{stderr}"
             ));
         }
-        if err_path.exists() {
-            let expected_err = normalize(&fs::read_to_string(err_path).unwrap());
-            if stderr != expected_err {
-                failures.push(format!(
-                    "{name}: stderr\n--- expected\n{expected_err}--- got\n{stderr}"
-                ));
-            }
-            if output.status.success() {
-                failures.push(format!("{name}: expected failure, but it succeeded"));
-            }
-        } else if !output.status.success() {
-            failures.push(format!("{name}: failed unexpectedly\n{stderr}"));
+        if output.status.success() {
+            failures.push(format!("{name}: expected failure, but it succeeded"));
         }
+    } else if !output.status.success() {
+        failures.push(format!("{name}: failed unexpectedly\n{stderr}"));
     }
-
-    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    failures
 }
 
 #[test]
