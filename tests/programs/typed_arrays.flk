@@ -1,0 +1,96 @@
+// Arrays of ints, floats and f32s store plain numbers. Nothing a program
+// prints may depend on that.
+import std.list
+import std.map
+
+struct Row { name: str, xs: [int], fs: [float] }
+
+// Changing elements: plain, nested, in a struct, in a map, in a tuple.
+var xs = [1, 2, 3]
+let copy = xs
+xs[1] = 20
+xs[2] = xs[1] + xs[0]
+var grid = [[1, 2], [3, 4]]
+let row = grid[0]
+grid[0][1] = 9
+grid[1] = [7]
+grid[1].push(8)
+var r = Row { name: "a", xs: [1], fs: [0.5] }
+let r2 = r
+r.xs[0] = 5
+r.xs.push(6)
+r.fs[0] = 1.0 / 3.0
+var m = {"k": [1.5, 2.5]}
+m["k"][0] = 9.0
+m["k"].push(3.0)
+show(xs, copy, grid, row)
+show(r, r2, m)
+fn set_all(ys: [f32], v: f32) -> [f32] {
+  var out = ys
+  for i in 0..len(out) { out[i] = v + f32(i) }
+  return out
+}
+show(set_all([1.0, 2.0, 3.0], 0.5))
+
+// The empty array takes any element type, and becomes empty again.
+var e: [int] = []
+show(e, len(e), e == [], [] == e)
+e.push(1)
+e.push(2)
+show(e, list.take(e, 0), list.drop(e, 5), list.take(e, 0) == [])
+var fe: [f32] = []
+fe.push(0.1)
+show(fe, fe[0])
+var se: [[int]] = []
+se.push([])
+se.push([1])
+se[0].push(4)
+show(se)
+
+// Equality: by element, ints and floats compare as numbers, NaN never.
+let nan = 0.0 / 0.0
+show([1, 2] == [1, 2], [1, 2] == [1, 3], [1, 2] == [1])
+show([1.0, 2.0] == [1.0, 2.0], [nan] == [nan], [0.0] == [-0.0])
+show([[1, 2], []] == [[1, 2], []], [(1, 2.0)] == [(1, 2.0)])
+show(contains([1, 2], 2), contains([1.5], 1.5), contains([nan], nan), contains([0.0], -0.0))
+
+// How numbers print inside arrays.
+show([1.0, 0.1, 1e20, 1e-7, nan, 1.0 / 0.0, -0.0], [f32(0.1), f32(1e20)])
+show([-5, 0, 9_007_199_254_740_993])
+show("{[1, 2]} {[1.0]}", str([f32(1.5)]))
+
+// Built-ins keep the element type, and can change it.
+show(map([1, 2], (x) => x * 2), map([1, 2], (x) => str(x)), map([1, 2], (x) => x / 2))
+show(map(["a", "bb"], (s) => len(s)), filter([1, 2, 3, 4], (x) => x % 2 == 0), filter([1], (x) => x > 1))
+show(zip_with([1, 2], [0.5, 1.5], (a, b) => a * b), [1] + [2, 3], [] + [1.5], [1.5] + [])
+show(reduce([3, 1, 2], (a, b) => max(a, b)), fold([1.5, 2.5], 0.0, (a, b) => a + b))
+show(list.sort([3, 1, 2]), list.sort([2.5, nan, -1.0, -0.0, 0.0]), list.sort([f32(2.0), f32(1.0)]))
+show(list.reverse([1, 2, 3]), list.slice([1, 2, 3, 4], 1, 3), list.concat([1], [2]), list.set_at([1.0, 2.0], 0, 9.0))
+show(list.unique([3, 1, 3]), list.unique([1.5, 1.5, nan, nan]), list.flatten([[1], [], [2, 3]]), list.chunks([1, 2, 3], 2))
+show(list.repeat(0, 3), list.repeat(1.5, 2), list.repeat(1, 0), list.zip([1, 2], ["a", "b"]), list.enumerate([1.5]))
+show(list.sum([1, 2, 3]), list.product([1.5, 2.0]), list.sum([f32(0.1), f32(0.2)]), list.find([1, 2], (x) => x > 1))
+show(keys({1: "a", 2: "b"}), values({"a": 1.5}), set([2, 1, 2]), map(0..3, (i) => i))
+let sums = map([[1, 2], [3]], (ys) => list.sum(ys))
+show(sums, type_of(sums))
+
+// A loop visits the array as it was, whatever the body does to it.
+var seen = [1, 2, 3]
+for x in seen {
+  seen[0] = seen[0] + x
+  seen.push(x)
+}
+show(seen)
+
+// `match` and tuples holding arrays.
+var t = ([1, 2], "x")
+match Some([1.5, 2.5]) {
+  Some(ys) => show(ys[1], t.0),
+  None => {}
+}
+
+// To other pods and back.
+fn grow(ys: [int], fs: [float], gs: [f32], none: [int]) -> ([int], [float], [f32], [int]) {
+  return (ys + [len(ys)], map(fs, (f) => f / 3.0), gs + gs, none)
+}
+show(await pod[isolated] grow([1, 2], [1.0, nan], [0.1], []))
+show(await pod[thread] grow([1, 2], [1.0, nan], [0.1], []))

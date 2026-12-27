@@ -4,7 +4,7 @@
 //! and copied only when someone mutates them (copy-on-write). This is the
 //! same rule pods will use: a pod always gets a snapshot.
 
-use crate::array::Array;
+use crate::array::{Array, View};
 use crate::gpu::device::Resident;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -380,7 +380,7 @@ fn drop_fields(fields: &mut Vec<Value>) {
                 }
             }
             Value::Array(a) => {
-                if let Some(mut items) = a.into_unique() {
+                if let Some(mut items) = a.into_nested() {
                     work.append(&mut items);
                 }
             }
@@ -554,16 +554,21 @@ impl Value {
                 (Int(a), Float(b)) | (Float(b), Int(a)) => (*a as f64) == *b,
                 (Bool(a), Bool(b)) => a == b,
                 (Str(a), Str(b)) => a == b,
-                (Array(a), Array(b)) => {
-                    return if a.len() == b.len() {
-                        Head::Parts(
-                            Items::Slice(a.values().iter()),
-                            Items::Slice(b.values().iter()),
-                        )
-                    } else {
-                        Head::Differ
-                    };
-                }
+                (Array(a), Array(b)) => match (a.view(), b.view()) {
+                    (View::Int(a), View::Int(b)) => a == b,
+                    (View::Float(a), View::Float(b)) => a == b,
+                    (View::F32(a), View::F32(b)) => a == b,
+                    (View::Values(a), View::Values(b)) => {
+                        return if a.len() == b.len() {
+                            Head::Parts(Items::Slice(a.iter()), Items::Slice(b.iter()))
+                        } else {
+                            Head::Differ
+                        };
+                    }
+                    // Stored differently, so one side holds only numbers:
+                    // its elements compare without nesting.
+                    _ => a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.equals(&y)),
+                },
                 (Tuple(a), Tuple(b)) => {
                     return if a.len() == b.len() {
                         Head::Parts(Items::Slice(a.iter()), Items::Slice(b.iter()))
@@ -577,7 +582,6 @@ impl Value {
                     e.checked_sub(*s)
                         .is_some_and(|n| n.max(0) as usize == items.len())
                         && items
-                            .values()
                             .iter()
                             .enumerate()
                             .all(|(i, v)| v.equals(&Int(s + i as i64)))
@@ -707,12 +711,32 @@ impl Value {
                 Value::Str(s) => {
                     let _ = write!(out, "{:?}", &**s);
                 }
-                Value::Array(items) => seq(
-                    &mut work,
-                    "[",
-                    items.values().iter().map(|v| (None, v)).collect(),
-                    "]",
-                ),
+                Value::Array(items) => match items.view() {
+                    View::Values(items) => seq(
+                        &mut work,
+                        "[",
+                        items.iter().map(|v| (None, v)).collect(),
+                        "]",
+                    ),
+                    // Numbers have nothing inside: written right here.
+                    _ => {
+                        out.push('[');
+                        for (i, v) in items.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            match v {
+                                Value::Int(n) => {
+                                    let _ = write!(out, "{n}");
+                                }
+                                Value::Float(x) => out.push_str(&fmt_float(x)),
+                                Value::F32(x) => out.push_str(&fmt_f32(x)),
+                                _ => unreachable!("only numbers aren't stored as values"),
+                            }
+                        }
+                        out.push(']');
+                    }
+                },
                 Value::Tuple(items) => seq(
                     &mut work,
                     "(",

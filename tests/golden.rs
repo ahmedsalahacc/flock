@@ -15,6 +15,17 @@ fn normalize(s: &str) -> String {
 
 #[test]
 fn golden_programs() {
+    run_golden_programs(&[]);
+}
+
+// Arrays of numbers store plain numbers (see `src/array.rs`). Every program
+// must print exactly the same when all arrays store `Value`s instead.
+#[test]
+fn golden_programs_with_boxed_arrays() {
+    run_golden_programs(&[("FLOCK_ARRAYS", "boxed")]);
+}
+
+fn run_golden_programs(env: &[(&str, &str)]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = root.join("tests").join("programs");
     let mut names: Vec<String> = fs::read_dir(&dir)
@@ -37,6 +48,7 @@ fn golden_programs() {
         let rel = format!("tests/programs/{name}.flk");
         let output = Command::new(env!("CARGO_BIN_EXE_flock"))
             .args(["run", &rel])
+            .envs(env.iter().copied())
             .current_dir(root)
             .output()
             .expect("run flock");
