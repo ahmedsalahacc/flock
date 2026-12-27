@@ -1,0 +1,38 @@
+// Built-ins that work on an array's plain numbers, or go through a range
+// without building it, give what they always gave.
+import std.list
+
+let nan = 0.0 / 0.0
+let inf = 1.0 / 0.0
+
+// Sorting: the order of special floats, big ints, and equal keys.
+show(list.sort([2.5, nan, -0.0, inf, 0.0, -inf, -nan, 0.0, -0.0, -1.0]))
+show(list.sort([f32(2.5), f32(nan), f32(-0.0), f32(inf), f32(0.0), f32(-inf)]))
+show(list.sort([9_007_199_254_740_993, 9_007_199_254_740_992, -5, 9_007_199_254_740_993]))
+let e: [int] = []
+show(list.sort(e), list.sort([1]), list.sort([nan]), list.sort(["b", "a"]))
+show(list.sort_by([1, 2, 3, 4, 5, 6], (x) => x % 3), list.sort_by([1.5, -2.5, 0.5], (x) => -x))
+let unsorted = [3, 1, 2]
+show(list.sort(unsorted), unsorted)
+
+show(list.reverse(unsorted), list.reverse([1.5, 2.5]), list.reverse(["a", "b"]), list.reverse(e))
+show(unsorted)
+
+// `unique` keeps the first of each, in order.
+show(list.unique([5, -1, 5, 0, -1, 7]), list.unique(e), list.unique(["b", "a", "b"]))
+
+// Joining never changes either side.
+let a = [1, 2]
+let b = [3]
+let ab = list.concat(a, b)
+show(ab, list.concat(ab, ab), a + a, a, b, list.concat(e, a), list.concat(a, e))
+var grown = a
+for i in 0..3 { grown = grown + [i] }
+show(grown, a)
+
+// Ranges: also empty and backwards ones.
+show(map(0..3, (i) => i * 2), map(3..0, (i) => i), map(2..2, (i) => i), map(-2..1, (i) => i))
+show(filter(0..6, (i) => i % 2 == 0), fold(1..4, 0, (s, i) => s + i), reduce(1..5, (x, y) => x * y))
+show(zip_with(0..3, [10, 20, 30], (x, y) => x + y), zip_with([1.5], 1..2, (x, y) => x * float(y)))
+show(set(0..3))
+show(fold({"a": 1, "b": 2}, 0, (s, p) => s + p.1), map("abc", (c) => c + c), map(set([2, 1]), (x) => x))
