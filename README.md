@@ -180,9 +180,17 @@ See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-
 
 ## Speed
 
-Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
-On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×).
-Against CPython 3.13 (Dec 2026, 2-core VM), Flock is still 1.3–5.7× slower on single-threaded code: function calls are the slowest part. Arrays of numbers are stored compactly, and built-ins such as `sort` and `sum` work on them directly. A bytecode VM and a pod thread pool are next, in Phase 8, and native compilation is Phase 11 (see ROADMAP).
+Each function is compiled to bytecode the first time it's called, with its variables in numbered registers. Arrays of numbers are stored compactly, and built-ins such as `sort` and `sum` work on them directly.
+
+Release build, Dec 2026, 2-core VM (CPython 3.13 for comparison):
+
+| | Flock | CPython |
+|---|---|---|
+| `fib(30)` | 62 ms | 84 ms |
+| `s = s + i % 7`, 3 million steps | 77 ms | 94 ms |
+
+`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. A pod thread pool comes next in Phase 8, and native compilation is Phase 11 (see ROADMAP).
+
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 
 ## Layout
@@ -225,5 +233,6 @@ The golden tests also run with every array stored as general values instead of p
 numbers. If only that run fails, reproduce it with `FLOCK_ARRAYS=boxed cargo test --test golden`,
 or `FLOCK_ARRAYS=boxed flock run my_test.flk` for one program.
 
-They run on both engines too. The tree-walking interpreter is the default for now, and
-`FLOCK_ENGINE=vm` picks the bytecode VM. Both must print exactly the same.
+They run on both engines too. The bytecode VM runs programs normally, and
+`FLOCK_ENGINE=tree` picks the tree-walking interpreter, the simpler reference
+implementation. Both must print exactly the same. If they don't, one of them has a bug.

@@ -300,6 +300,17 @@ impl Interpreter {
         }
     }
 
+    /// Like `call_value`, for built-ins that call `f` once per element: it
+    /// isn't copied, and on the VM the arguments go straight to registers.
+    fn call_each<const N: usize>(&mut self, f: &Value, args: [Value; N], span: Span) -> R<Value> {
+        if let (true, Value::Func(c)) = (self.vm_on, f) {
+            if let Some(code) = vm::code_of(&c.def, &self.globals, &self.variants) {
+                return self.run_code(c, code, args, span);
+            }
+        }
+        self.call_value(f.clone(), args.into(), span)
+    }
+
     fn call_closure(&mut self, closure: &Closure, args: Vec<Value>, span: Span) -> R<Value> {
         self.call_with_frame(closure, args, span)
     }

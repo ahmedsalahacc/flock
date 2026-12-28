@@ -11,7 +11,7 @@ impl Interpreter {
         &mut self,
         closure: &Closure,
         code: &'static Code,
-        args: Vec<Value>,
+        args: impl IntoIterator<Item = Value>,
         span: Span,
     ) -> R<Value> {
         self.enter(span)?;
@@ -129,9 +129,10 @@ impl Interpreter {
             }};
         }
         /// Ints and floats right here; everything else in `ops::binary`.
+        /// `$y` is a reference to the right side, `$b` gives its value.
         macro_rules! arith {
-            ($d:expr, $a:expr, $b:expr, $op:expr, $int:ident, $float:tt) => {{
-                let v = match (&reg!($a), &reg!($b)) {
+            ($d:expr, $a:expr, $y:expr, $b:expr, $op:expr, $int:ident, $float:tt) => {{
+                let v = match (&reg!($a), $y) {
                     (Value::Int(x), Value::Int(y)) => match x.$int(*y) {
                         Some(z) => Value::Int(z),
                         None => fail!(rt("integer overflow", span!())),
@@ -139,23 +140,63 @@ impl Interpreter {
                     (Value::Float(x), Value::Float(y)) => Value::Float(x $float y),
                     _ => slow!($a, $b, $op),
                 };
-                reg!($d) = v;
+                set(&mut reg!($d), v);
             }};
         }
-        macro_rules! compare {
-            ($d:expr, $a:expr, $b:expr, $op:expr, $cmp:tt) => {{
-                let v = match (&reg!($a), &reg!($b)) {
-                    (Value::Int(x), Value::Int(y)) => Value::Bool(x $cmp y),
-                    (Value::Float(x), Value::Float(y)) => Value::Bool(x $cmp y),
-                    _ => slow!($a, $b, $op),
+        macro_rules! div {
+            ($d:expr, $a:expr, $y:expr, $b:expr) => {{
+                let v = match (&reg!($a), $y) {
+                    (Value::Float(x), Value::Float(y)) => Value::Float(x / y),
+                    _ => slow!($a, $b, BinOp::Div),
                 };
-                reg!($d) = v;
+                set(&mut reg!($d), v);
+            }};
+        }
+        macro_rules! rem {
+            ($d:expr, $a:expr, $y:expr, $b:expr) => {{
+                let v = match (&reg!($a), $y) {
+                    // Not -1 or 0: those can overflow or fail.
+                    (Value::Int(x), Value::Int(y)) if *y > 0 => Value::Int(x % y),
+                    _ => slow!($a, $b, BinOp::Rem),
+                };
+                set(&mut reg!($d), v);
+            }};
+        }
+        /// Compares: gives a bool.
+        macro_rules! compare {
+            ($a:expr, $y:expr, $b:expr, $op:expr, $cmp:tt) => {
+                match (&reg!($a), $y) {
+                    (Value::Int(x), Value::Int(y)) => x $cmp y,
+                    (Value::Float(x), Value::Float(y)) => x $cmp y,
+                    _ => slow!($a, $b, $op).as_bool(),
+                }
+            };
+        }
+        macro_rules! set_compare {
+            ($d:expr, $a:expr, $b:expr, $op:expr, $cmp:tt) => {{
+                let v = compare!($a, &reg!($b), take!($b), $op, $cmp);
+                set(&mut reg!($d), Value::Bool(v));
+            }};
+        }
+        macro_rules! unless {
+            ($a:expr, $b:expr, $ahead:expr, $op:expr, $cmp:tt) => {
+                if !compare!($a, &reg!($b), take!($b), $op, $cmp) {
+                    pc += $ahead as usize;
+                }
+            };
+        }
+        macro_rules! unless_k {
+            ($a:expr, $k:expr, $ahead:expr, $op:expr, $cmp:tt) => {{
+                let k = &code.consts[$k as usize];
+                if !compare!($a, k, k.clone(), $op, $cmp) {
+                    pc += $ahead as usize;
+                }
             }};
         }
         macro_rules! slow {
-            ($a:expr, $b:expr, $op:expr) => {{
+            ($a:expr, $y:expr, $op:expr) => {{
                 let x = take!($a);
-                let y = take!($b);
+                let y = $y;
                 check!(binary($op, x, y).map_err(|m| rt(m, span!())))
             }};
         }
@@ -183,7 +224,7 @@ impl Interpreter {
             ($v:expr) => {{
                 let v = $v;
                 for r in &mut st[base..base + code.registers] {
-                    *r = Value::Unit;
+                    set(r, Value::Unit);
                 }
                 if self.vm.callers.len() == outermost {
                     return Ok(v);
@@ -202,7 +243,7 @@ impl Interpreter {
             pc += 1;
             match op {
                 Op::Const(d, k) => reg!(d) = code.consts[k as usize].clone(),
-                Op::Int(d, n) => reg!(d) = Value::Int(n as i64),
+                Op::Int(d, n) => set(&mut reg!(d), Value::Int(n as i64)),
                 Op::Bool(d, b) => reg!(d) = Value::Bool(b),
                 Op::Unit(d) | Op::Clear(d) => reg!(d) = Value::Unit,
                 Op::Move(d, a) => {
@@ -242,30 +283,49 @@ impl Interpreter {
                     };
                     reg!(d) = v;
                 }
-                Op::Add(d, a, b) => arith!(d, a, b, BinOp::Add, checked_add, +),
-                Op::Sub(d, a, b) => arith!(d, a, b, BinOp::Sub, checked_sub, -),
-                Op::Mul(d, a, b) => arith!(d, a, b, BinOp::Mul, checked_mul, *),
-                Op::Div(d, a, b) => {
-                    let v = match (&reg!(a), &reg!(b)) {
-                        (Value::Float(x), Value::Float(y)) => Value::Float(x / y),
-                        _ => slow!(a, b, BinOp::Div),
-                    };
-                    reg!(d) = v;
+                Op::Add(d, a, b) => arith!(d, a, &reg!(b), take!(b), BinOp::Add, checked_add, +),
+                Op::AddK(d, a, k) => {
+                    let k = &code.consts[k as usize];
+                    arith!(d, a, k, k.clone(), BinOp::Add, checked_add, +)
                 }
-                Op::Rem(d, a, b) => {
-                    let v = match (&reg!(a), &reg!(b)) {
-                        // Not -1 or 0: those can overflow or fail.
-                        (Value::Int(x), Value::Int(y)) if *y > 0 => Value::Int(x % y),
-                        _ => slow!(a, b, BinOp::Rem),
-                    };
-                    reg!(d) = v;
+                Op::Sub(d, a, b) => arith!(d, a, &reg!(b), take!(b), BinOp::Sub, checked_sub, -),
+                Op::SubK(d, a, k) => {
+                    let k = &code.consts[k as usize];
+                    arith!(d, a, k, k.clone(), BinOp::Sub, checked_sub, -)
                 }
-                Op::Eq(d, a, b) => compare!(d, a, b, BinOp::Eq, ==),
-                Op::Ne(d, a, b) => compare!(d, a, b, BinOp::NotEq, !=),
-                Op::Lt(d, a, b) => compare!(d, a, b, BinOp::Lt, <),
-                Op::Le(d, a, b) => compare!(d, a, b, BinOp::Le, <=),
-                Op::Gt(d, a, b) => compare!(d, a, b, BinOp::Gt, >),
-                Op::Ge(d, a, b) => compare!(d, a, b, BinOp::Ge, >=),
+                Op::Mul(d, a, b) => arith!(d, a, &reg!(b), take!(b), BinOp::Mul, checked_mul, *),
+                Op::MulK(d, a, k) => {
+                    let k = &code.consts[k as usize];
+                    arith!(d, a, k, k.clone(), BinOp::Mul, checked_mul, *)
+                }
+                Op::Div(d, a, b) => div!(d, a, &reg!(b), take!(b)),
+                Op::DivK(d, a, k) => {
+                    let k = &code.consts[k as usize];
+                    div!(d, a, k, k.clone())
+                }
+                Op::Rem(d, a, b) => rem!(d, a, &reg!(b), take!(b)),
+                Op::RemK(d, a, k) => {
+                    let k = &code.consts[k as usize];
+                    rem!(d, a, k, k.clone())
+                }
+                Op::Eq(d, a, b) => set_compare!(d, a, b, BinOp::Eq, ==),
+                Op::Ne(d, a, b) => set_compare!(d, a, b, BinOp::NotEq, !=),
+                Op::Lt(d, a, b) => set_compare!(d, a, b, BinOp::Lt, <),
+                Op::Le(d, a, b) => set_compare!(d, a, b, BinOp::Le, <=),
+                Op::Gt(d, a, b) => set_compare!(d, a, b, BinOp::Gt, >),
+                Op::Ge(d, a, b) => set_compare!(d, a, b, BinOp::Ge, >=),
+                Op::UnlessEq(a, b, n) => unless!(a, b, n, BinOp::Eq, ==),
+                Op::UnlessNe(a, b, n) => unless!(a, b, n, BinOp::NotEq, !=),
+                Op::UnlessLt(a, b, n) => unless!(a, b, n, BinOp::Lt, <),
+                Op::UnlessLe(a, b, n) => unless!(a, b, n, BinOp::Le, <=),
+                Op::UnlessGt(a, b, n) => unless!(a, b, n, BinOp::Gt, >),
+                Op::UnlessGe(a, b, n) => unless!(a, b, n, BinOp::Ge, >=),
+                Op::UnlessEqK(a, k, n) => unless_k!(a, k, n, BinOp::Eq, ==),
+                Op::UnlessNeK(a, k, n) => unless_k!(a, k, n, BinOp::NotEq, !=),
+                Op::UnlessLtK(a, k, n) => unless_k!(a, k, n, BinOp::Lt, <),
+                Op::UnlessLeK(a, k, n) => unless_k!(a, k, n, BinOp::Le, <=),
+                Op::UnlessGtK(a, k, n) => unless_k!(a, k, n, BinOp::Gt, >),
+                Op::UnlessGeK(a, k, n) => unless_k!(a, k, n, BinOp::Ge, >=),
                 Op::Range(d, a, b) => {
                     let v = match (&reg!(a), &reg!(b)) {
                         (Value::Int(a), Value::Int(b)) => Value::Range(*a, *b),
@@ -282,7 +342,7 @@ impl Interpreter {
                     };
                     done!(a);
                     done!(i);
-                    reg!(d) = v;
+                    set(&mut reg!(d), v);
                 }
                 Op::Len(d, a) => {
                     let v = check!(length(&reg!(a), span!()));
@@ -453,7 +513,7 @@ impl Interpreter {
                         }
                         _ => continue,
                     };
-                    reg!(var) = v;
+                    set(&mut reg!(var), v);
                     pc -= back as usize;
                 }
                 Op::CallGlobal(g, n, args, d) => {
@@ -576,6 +636,17 @@ impl Interpreter {
                 }
             }
         }
+    }
+}
+
+/// Puts `v` in a register. What was there is mostly a number, with nothing
+/// to free: checking that here is faster than the general way.
+#[inline(always)]
+fn set(r: &mut Value, v: Value) {
+    if let Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Unit = r {
+        std::mem::forget(std::mem::replace(r, v));
+    } else {
+        *r = v;
     }
 }
 

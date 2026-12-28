@@ -11,7 +11,7 @@
 //! - A function too large for 16-bit registers and jumps runs on the
 //!   tree-walker, which can call functions running here and be called by them.
 //!
-//! `FLOCK_ENGINE=vm` turns it on.
+//! `FLOCK_ENGINE=tree` runs everything on the tree-walker instead.
 
 use super::*;
 
@@ -44,6 +44,12 @@ pub(super) enum Op {
     Mul(Reg, Reg, Reg),
     Div(Reg, Reg, Reg),
     Rem(Reg, Reg, Reg),
+    /// Arithmetic with a constant on the right: `(d, a, constant)`
+    AddK(Reg, Reg, u16),
+    SubK(Reg, Reg, u16),
+    MulK(Reg, Reg, u16),
+    DivK(Reg, Reg, u16),
+    RemK(Reg, Reg, u16),
     Eq(Reg, Reg, Reg),
     Ne(Reg, Reg, Reg),
     Lt(Reg, Reg, Reg),
@@ -99,6 +105,21 @@ pub(super) enum Op {
     /// Jumps if the bool in the register is false.
     JumpIfNot(Reg, u32),
     JumpIf(Reg, u32),
+    /// Compares two registers and jumps ahead by the last number unless it's
+    /// true, so `if a < b` is one instruction.
+    UnlessEq(Reg, Reg, u16),
+    UnlessNe(Reg, Reg, u16),
+    UnlessLt(Reg, Reg, u16),
+    UnlessLe(Reg, Reg, u16),
+    UnlessGt(Reg, Reg, u16),
+    UnlessGe(Reg, Reg, u16),
+    /// The same, with a constant: `(a, constant, ahead)`
+    UnlessEqK(Reg, u16, u16),
+    UnlessNeK(Reg, u16, u16),
+    UnlessLtK(Reg, u16, u16),
+    UnlessLeK(Reg, u16, u16),
+    UnlessGtK(Reg, u16, u16),
+    UnlessGeK(Reg, u16, u16),
     /// Gets register `t` ready for `Next`: a `for` loop goes through its
     /// value. `t + 1` counts elements.
     Iter(Reg),
@@ -230,10 +251,11 @@ pub(super) struct Vm {
     callers: Vec<Caller>,
 }
 
-/// Does `FLOCK_ENGINE` ask for the VM?
+/// The VM runs programs, unless `FLOCK_ENGINE=tree` asks for the reference
+/// interpreter.
 pub(super) fn enabled() -> bool {
     static VM: OnceLock<bool> = OnceLock::new();
-    *VM.get_or_init(|| std::env::var("FLOCK_ENGINE").is_ok_and(|v| v == "vm"))
+    *VM.get_or_init(|| !std::env::var("FLOCK_ENGINE").is_ok_and(|v| v == "tree"))
 }
 
 /// The bytecode of a function, compiled now if this is its first call.

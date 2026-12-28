@@ -26,15 +26,16 @@ fn golden_programs_with_boxed_arrays() {
     run_golden_programs(&[("FLOCK_ARRAYS", "boxed")]);
 }
 
-// The bytecode VM must do exactly what the tree-walker does.
+// The tree-walking interpreter is the reference: the bytecode VM, which runs
+// programs normally, must do exactly the same.
 #[test]
-fn golden_programs_on_the_vm() {
-    run_golden_programs(&[("FLOCK_ENGINE", "vm")]);
+fn golden_programs_on_the_tree_walker() {
+    run_golden_programs(&[("FLOCK_ENGINE", "tree")]);
 }
 
 #[test]
-fn golden_programs_on_the_vm_with_boxed_arrays() {
-    run_golden_programs(&[("FLOCK_ENGINE", "vm"), ("FLOCK_ARRAYS", "boxed")]);
+fn golden_programs_on_the_tree_walker_with_boxed_arrays() {
+    run_golden_programs(&[("FLOCK_ENGINE", "tree"), ("FLOCK_ARRAYS", "boxed")]);
 }
 
 fn run_golden_programs(env: &[(&str, &str)]) {
@@ -751,8 +752,8 @@ fn gpu_programs_with_boxed_arrays() {
 }
 
 #[test]
-fn gpu_programs_on_the_vm() {
-    run_gpu_programs(&[("FLOCK_ENGINE", "vm")]);
+fn gpu_programs_on_the_tree_walker() {
+    run_gpu_programs(&[("FLOCK_ENGINE", "tree")]);
 }
 
 fn run_gpu_programs(env: &[(&str, &str)]) {

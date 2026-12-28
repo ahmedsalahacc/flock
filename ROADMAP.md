@@ -281,11 +281,11 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
    | `[bool]` arrays still take 32 bytes per element. | Not planned yet: they're rare, so the gain is small |
 
-2. **Bytecode VM** (was Phase 10 step A): compile each function to register bytecode when it's first called. The checker's numbered local slots are the first registers, one stack of values per pod replaces a `Vec` per call, and built-ins are called by number. Target: `fib(30)` from 394 ms to about 150 ms, a 3M-step loop from 205 ms to about 70 ms (2-core VM). In a prototype with Flock's own `Value`, registers and a value stack ran `fib` about equally fast, and registers ran the loop twice as fast. The tree-walking interpreter stays as the reference (`FLOCK_ENGINE=tree`): every golden test runs on both. PRs:
-   - One base for two engines: built-ins, `spawn` and `await` move out of the tree-walker.
-   - VM core: numbers, control flow, calls, arrays. A function that uses anything else runs on the tree-walker. Off by default (`FLOCK_ENGINE=vm`).
-   - The rest of the language; nothing falls back any more.
-   - Fast paths (compare-and-jump, constants, lambdas in `map` and `fold`), and on by default.
+2. ✅ **Bytecode VM** (was Phase 10 step A): compile each function to register bytecode when it's first called. The checker's numbered local slots are the first registers, one stack of values per pod replaces a `Vec` per call, and built-ins are called by number. Target: `fib(30)` from 394 ms to about 150 ms, a 3M-step loop from 205 ms to about 70 ms (2-core VM). In a prototype with Flock's own `Value`, registers and a value stack ran `fib` about equally fast, and registers ran the loop twice as fast. The tree-walking interpreter stays as the reference (`FLOCK_ENGINE=tree`): every golden test runs on both. Measured: `fib(30)` 62 ms (6.4× faster, and faster than CPython's 84 ms), the loop 77 ms (2.6×; its target was 70 ms). PRs:
+   - ✅ One base for two engines: built-ins, `spawn` and `await` move out of the tree-walker.
+   - ✅ VM core: numbers, control flow, calls, arrays.
+   - ✅ The rest of the language; only a function too large for 16-bit registers still runs on the tree-walker.
+   - ✅ Fast paths (compare-and-jump, constants, lambdas in `map` and `fold`), and on by default.
 3. **Warm isolated workers**: reuse `flock __worker` processes. Today every `pod[isolated]` call starts a process, checks the whole program again and resends every global: 1.6 ms per call, 3.0 ms with three `std` imports, 15 ms with an unused 1M-int global. PRs:
    - Send only the globals the call can reach, and a clear error for values of 4 GB or more (#73).
    - Reuse the process: it keeps the checked program and the globals it was sent, and runs one call at a time. One that crashed or exited is replaced. Two isolated pods that run one after the other can then have the same `pod_id()`.
@@ -303,7 +303,7 @@ Every step comes with a `flock bench` case in the CI speed gate (Phase 7 step 0)
 
 **Done when / try it yourself**
 ```
-flock bench examples/phase8/calls.flk        # interpreter vs VM: fib, loops, array built-ins
+flock run   examples/phase8/calls.flk        # fib, loops, lambdas, structs; with FLOCK_ENGINE=tree: the old interpreter
 flock bench examples/phase8/pods.flk         # many small thread and isolated pods: pool + warm workers
 flock run   examples/phase6/train.flk        # chained GPU steps: most of today's per-step cost gone
 FLOCK_ENGINE=tree cargo test                 # the tests on the reference interpreter too

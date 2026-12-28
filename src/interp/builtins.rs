@@ -57,7 +57,7 @@ impl Interpreter {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(items.len());
                 for v in items.iter() {
-                    out.push(self.call_value(args[1].clone(), vec![v], span)?);
+                    out.push(self.call_each(&args[1], [v], span)?);
                 }
                 Ok(Value::Array(out.finish()))
             }
@@ -65,10 +65,7 @@ impl Interpreter {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(0);
                 for v in items.iter() {
-                    if self
-                        .call_value(args[1].clone(), vec![v.clone()], span)?
-                        .as_bool()
-                    {
+                    if self.call_each(&args[1], [v.clone()], span)?.as_bool() {
                         out.push(v);
                     }
                 }
@@ -99,14 +96,14 @@ impl Interpreter {
                 }
                 let mut acc = first;
                 for v in items.iter().skip(1) {
-                    acc = self.call_value(args[1].clone(), vec![acc, v], span)?;
+                    acc = self.call_each(&args[1], [acc, v], span)?;
                 }
                 Ok(acc)
             }
             Builtin::Fold => {
                 let mut acc = args[1].clone();
                 for v in elements(&args[0], span)?.iter() {
-                    acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
+                    acc = self.call_each(&args[2], [acc, v], span)?;
                 }
                 Ok(acc)
             }
@@ -262,7 +259,7 @@ impl Interpreter {
                 }
                 let mut out = Builder::new(xs.len());
                 for (x, y) in xs.iter().zip(ys.iter()) {
-                    out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
+                    out.push(self.call_each(&args[2], [x, y], span)?);
                 }
                 Ok(Value::Array(out.finish()))
             }

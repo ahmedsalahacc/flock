@@ -328,7 +328,7 @@ impl Interpreter {
                 let xs = items(&a[0], span)?;
                 let mut keyed = Vec::with_capacity(xs.len());
                 for x in xs.iter() {
-                    let k = self.call_value(a[1].clone(), vec![x.clone()], span)?;
+                    let k = self.call_each(&a[1], [x.clone()], span)?;
                     keyed.push((k, x));
                 }
                 // Stable: equal keys keep their order.
@@ -362,7 +362,7 @@ impl Interpreter {
                 let xs = items(&a[0], span)?;
                 let want = name != Extern::ListAll;
                 for (i, x) in xs.iter().enumerate() {
-                    let hit = match self.call_value(a[1].clone(), vec![x.clone()], span)? {
+                    let hit = match self.call_each(&a[1], [x.clone()], span)? {
                         Value::Bool(b) => b,
                         _ => false,
                     };
