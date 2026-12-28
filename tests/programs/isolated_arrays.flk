@@ -1,0 +1,70 @@
+// Arrays sent to and from pod[isolated]: of every kind, on their own and
+// inside other values, as arguments, results, globals and captures.
+struct Track { name: str, times: [int], heights: [float], small: [f32] }
+enum Shape { Empty, Path([float]), Grid { rows: [[int]], tags: [str] } }
+
+let INTS = [1, -2, 9_223_372_036_854_775_807]
+let FLOATS = [0.1, -0.0, 1.0 / 3.0]
+let SMALL = [f32(0.1), f32(-2.5)]
+let NAMES = ["a", "", "héllo"]
+let GRID = [[1, 2], [], [3]]
+let TRACK = Track { name: "g", times: INTS, heights: FLOATS, small: SMALL }
+
+fn same[T](x: T) -> T { return x }
+fn globals() -> ([int], [float], [f32], [str], [[int]], Track) {
+  return (INTS, FLOATS, SMALL, NAMES, GRID, TRACK)
+}
+fn no_ints() -> [int] { return [] }
+fn grow(xs: [int]) -> [int] { return push(xs, len(xs)) }
+fn grow_floats(xs: [float]) -> [float] { return push(xs, 0.5) }
+fn apply(f: fn(int) -> float, i: int) -> float { return f(i) }
+fn make_picker(xs: [f32], grid: [[int]]) -> fn(int) -> (f32, [int]) {
+  return (i) => (xs[i], grid[i])
+}
+fn squares(n: int) -> [int] { return map(0..n, (i) => i * i) }
+fn total(xs: [int]) -> int { return fold(xs, 0, (a, b) => a + b) }
+
+fn main() {
+  // Every kind, there and back.
+  show(await pod[isolated] same(INTS))
+  show(await pod[isolated] same(FLOATS))
+  show(await pod[isolated] same(SMALL))
+  show(await pod[isolated] same(NAMES))
+  show(await pod[isolated] same([true, false]))
+  show(await pod[isolated] same(GRID))
+  show(await pod[isolated] same([[[0.5]], [], [[], [1.5, 2.5]]]))
+
+  // Numbers that need every bit.
+  let inf = 1.0e308 * 10.0
+  let odd = await pod[isolated] same([inf, -inf, inf - inf, -0.0, 5.0e-324])
+  show(odd, 1.0 / odd[3])
+  show(await pod[isolated] same([f32(inf), f32(-0.0), f32(0.1)]))
+
+  // Empty arrays can still grow, on either side.
+  show(await pod[isolated] no_ints())
+  show(await pod[isolated] grow([]), grow(await pod[isolated] no_ints()))
+  show(await pod[isolated] grow_floats([]))
+  let mine = [1, 2]
+  show(await pod[isolated] grow(mine), mine)
+
+  // Inside structs, enums, tuples and maps.
+  show(await pod[isolated] same(TRACK))
+  show(await pod[isolated] same([Path([0.5, 1.5]), Shape.Empty, Shape.Grid { rows: GRID, tags: NAMES }]))
+  show(await pod[isolated] same((INTS, "x", FLOATS, SMALL)))
+  show(await pod[isolated] same({"a": [1, 2], "b": [], "c": [3]}))
+  show(await pod[isolated] same({1: [0.5], 2: [1.5, 2.5]}))
+  show(await pod[isolated] same(Some([1, 2])))
+
+  // Globals, and what lambdas captured, in both directions.
+  show(await pod[isolated] globals())
+  let scale = [0.5, 1.5, 2.5]
+  let counts = [10, 20, 30]
+  show(await pod[isolated] apply((i) => scale[i] * float(counts[i]), 2))
+  let pick = await pod[isolated] make_picker([f32(1.5), f32(2.5)], GRID)
+  show(pick(0), pick(1))
+
+  // More than one pipe-full, as an argument, a result and a future argument.
+  let big = await pod[isolated] squares(50_000)
+  show(len(big), big[49_999], total(big), await pod[isolated] total(big))
+  show(await pod[isolated] total(pod[isolated] squares(20_000)))
+}

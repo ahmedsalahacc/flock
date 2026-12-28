@@ -1317,9 +1317,10 @@ impl Interpreter {
                 repl,
                 sources,
                 globals: crate::wire::encode_values(&self.globals, true)
-                    .map_err(|m| rt(m, span))?,
-                callee: encode_one(&f).map_err(|m| rt(m, span))?,
-                args,
+                    .map_err(|m| rt(m, span))?
+                    .into(),
+                callee: encode_one(&f).map_err(|m| rt(m, span))?.into(),
+                args: args.into(),
                 span,
                 program_args: crate::interp::stdlib::program_args(),
             })
@@ -1370,17 +1371,15 @@ impl Interpreter {
                         });
                     }
                     running_since = Instant::now();
-                    match (&request, &gpu_fn) {
-                        (Some(req), _) => {
+                    match (request, &gpu_fn) {
+                        (Some(mut req), _) => {
                             if waits.contains(&true) {
                                 let values: Vec<Value> = ready.into_iter().map(cpu_value).collect();
-                                let mut req = req.clone();
                                 req.args = crate::wire::encode_values(&values, false)
-                                    .map_err(|m| FlockError::runtime(m, span))?;
-                                run_isolated(&worker.rt, &req, id)
-                            } else {
-                                run_isolated(&worker.rt, req, id)
+                                    .map_err(|m| FlockError::runtime(m, span))?
+                                    .into();
                             }
+                            run_isolated(&worker.rt, req, id)
                         }
                         (None, Some(gf)) => {
                             let (r, moved) = crate::gpu::device::run(gf, &ready)
@@ -1896,10 +1895,11 @@ impl Interpreter {
 /// its output lines through, and return its result. If the process ends
 /// without a result (it crashed, called `exit`, or was killed), that's an
 /// error for whoever awaits the pod, not a crash of this program.
-fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Value, FlockError> {
+fn run_isolated(rt: &Runtime, req: crate::wire::Request, id: u64) -> Result<Value, FlockError> {
     use crate::wire::{decode_result, read_frame, F_OUTPUT, F_PARTIAL, F_RESULT};
     use std::process::{Command, Stdio};
-    let fail = |msg: String| FlockError::runtime(msg, req.span);
+    let span = req.span;
+    let fail = |msg: String| FlockError::runtime(msg, span);
 
     let exe = std::env::current_exe().map_err(|e| {
         fail(format!(
@@ -1922,11 +1922,8 @@ fn run_isolated(rt: &Runtime, req: &crate::wire::Request, id: u64) -> Result<Val
     // The request is length-prefixed. The pipe then stays open while the pod
     // runs: if this process dies, the OS closes it, and the worker stops.
     let mut stdin = child.stdin.take().expect("piped");
-    let bytes = req.encode();
-    let written = stdin
-        .write_all(&(bytes.len() as u64).to_le_bytes())
-        .and_then(|_| stdin.write_all(&bytes))
-        .and_then(|_| stdin.flush());
+    let written = req.write_to(&mut stdin);
+    drop(req); // not kept in memory while the pod runs
     let mut stdout = child.stdout.take().expect("piped");
 
     let mut result = None;

@@ -13,11 +13,19 @@
 //! Values are sent by *content*, except code: a named function is sent as
 //! its global slot and a lambda as its number plus its captured values.
 //! Both sides check the same source, so the numbers mean the same thing.
+//!
+//! An array of ints, floats or f32s is sent as one block of numbers. Any
+//! other array (also an empty one, and every array under
+//! `FLOCK_ARRAYS=boxed`) is sent value by value.
+//!
+//! A length read from a message is checked against the bytes that are
+//! there before any memory is set aside for it.
 
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
-use crate::array::View;
+use crate::array::{Array, View};
 use crate::ast::Defs;
 use crate::error::{ErrorKind, FlockError, Span};
 use crate::value::{Closure, StructValue, Value};
@@ -56,6 +64,11 @@ impl Enc {
         self.u32(s.col as u32);
         self.u32(s.len as u32);
     }
+    /// Many numbers as one block, each turned into its `N` bytes.
+    fn block<T: Copy, const N: usize>(&mut self, xs: &[T], bytes: impl Fn(T) -> [u8; N]) {
+        self.buf.reserve(xs.len() * N);
+        self.buf.extend(xs.iter().flat_map(|x| bytes(*x)));
+    }
 }
 
 pub struct Dec<'a> {
@@ -69,8 +82,12 @@ impl<'a> Dec<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
         Dec { buf, pos: 0 }
     }
+    /// How many bytes haven't been read yet.
+    fn left(&self) -> usize {
+        self.buf.len() - self.pos
+    }
     fn take(&mut self, n: usize) -> DResult<&'a [u8]> {
-        if self.pos + n > self.buf.len() {
+        if n > self.left() {
             return Err("message ended early".into());
         }
         let s = &self.buf[self.pos..self.pos + n];
@@ -108,6 +125,32 @@ impl<'a> Dec<'a> {
         let len = self.u32()? as usize;
         Ok(Span::new(line, col, len))
     }
+    /// How many items follow. Each takes at least a byte, so a count of
+    /// more than what's left is wrong: an error here, before anything is
+    /// allocated for them.
+    fn count(&mut self) -> DResult<usize> {
+        let n = self.u32()? as usize;
+        if n > self.left() {
+            return Err("message ended early".into());
+        }
+        Ok(n)
+    }
+    /// A block of numbers written by `Enc::block`, after its length.
+    fn block<T, const N: usize>(&mut self, number: impl Fn([u8; N]) -> T) -> DResult<Vec<T>> {
+        let n = self.u32()? as usize;
+        let size = n.checked_mul(N).ok_or("message ended early")?;
+        Ok(self
+            .take(size)?
+            .chunks_exact(N)
+            .map(|x| number(x.try_into().expect("N bytes")))
+            .collect())
+    }
+}
+
+/// Room to reserve for `n` items: a `Value` in memory is much bigger than
+/// the byte or so it can take in a message, so not all of it up front.
+fn room(n: usize) -> usize {
+    n.min(1 << 16)
 }
 
 // ---------- values ----------
@@ -130,6 +173,9 @@ const T_ENUM: u8 = 14;
 const T_TUPLE: u8 = 15;
 const T_MAP: u8 = 16;
 const T_SET: u8 = 17;
+const T_INTS: u8 = 18;
+const T_FLOATS: u8 = 19;
+const T_F32S: u8 = 20;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod. Nested values go through a work list, not
@@ -172,28 +218,18 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
                 e.str(s);
             }
             Value::Array(items) => {
-                e.u8(T_ARRAY);
+                e.u8(match items.view() {
+                    View::Values(_) => T_ARRAY,
+                    View::Int(_) => T_INTS,
+                    View::Float(_) => T_FLOATS,
+                    View::F32(_) => T_F32S,
+                });
                 e.u32(items.len() as u32);
                 match items.view() {
                     View::Values(items) => work.extend(items.iter().rev().map(Item::Value)),
-                    View::Int(xs) => {
-                        for x in xs {
-                            e.u8(T_INT);
-                            e.i64(*x);
-                        }
-                    }
-                    View::Float(xs) => {
-                        for x in xs {
-                            e.u8(T_FLOAT);
-                            e.f64(*x);
-                        }
-                    }
-                    View::F32(xs) => {
-                        for x in xs {
-                            e.u8(T_F32);
-                            e.u32(x.to_bits());
-                        }
-                    }
+                    View::Int(xs) => e.block(xs, i64::to_le_bytes),
+                    View::Float(xs) => e.block(xs, f64::to_le_bytes),
+                    View::F32(xs) => e.block(xs, f32::to_le_bytes),
                 }
             }
             Value::Map(m) => {
@@ -312,6 +348,12 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             })),
         }
     }
+    fn numbers<T>(items: Vec<T>) -> Value
+    where
+        Array: From<Vec<T>>,
+    {
+        Value::Array(Array::from(items))
+    }
     let mut stack: Vec<Open> = Vec::new();
     loop {
         // A lambda's captured value comes after its slot.
@@ -324,7 +366,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
         }
         let open = |kind, n: usize| Open {
             kind,
-            parts: Vec::with_capacity(n.min(1 << 16)),
+            parts: Vec::with_capacity(room(n)),
             left: n,
         };
         let opened = match d.u8()? {
@@ -334,15 +376,18 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             T_BOOL => Next::Done(Value::Bool(d.u8()? != 0)),
             T_F32 => Next::Done(Value::F32(f32::from_bits(d.u32()?))),
             T_STR => Next::Done(Value::str(&d.str()?)),
-            T_ARRAY => Next::Open(open(Kind::Array, d.u32()? as usize)),
-            T_TUPLE => Next::Open(open(Kind::Tuple, d.u32()? as usize)),
-            T_MAP => Next::Open(open(Kind::Map, 2 * d.u32()? as usize)),
-            T_SET => Next::Open(open(Kind::Set, d.u32()? as usize)),
+            T_ARRAY => Next::Open(open(Kind::Array, d.count()?)),
+            T_INTS => Next::Done(numbers(d.block(i64::from_le_bytes)?)),
+            T_FLOATS => Next::Done(numbers(d.block(f64::from_le_bytes)?)),
+            T_F32S => Next::Done(numbers(d.block(f32::from_le_bytes)?)),
+            T_TUPLE => Next::Open(open(Kind::Tuple, d.count()?)),
+            T_MAP => Next::Open(open(Kind::Map, 2 * d.count()?)),
+            T_SET => Next::Open(open(Kind::Set, d.count()?)),
             T_RANGE => Next::Done(Value::Range(d.i64()?, d.i64()?)),
             T_STRUCT => {
                 let id = d.u32()?;
                 let layout = defs.layouts.get(&id).ok_or("unknown struct")?.clone();
-                Next::Open(open(Kind::Struct(layout), d.u32()? as usize))
+                Next::Open(open(Kind::Struct(layout), d.count()?))
             }
             T_ENUM => {
                 let key = (d.u32()?, d.u32()?);
@@ -365,7 +410,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             T_LAMBDA => {
                 let id = d.u32()?;
                 let def = defs.lambdas.get(&id).ok_or("unknown lambda")?.clone();
-                Next::Open(open(Kind::Lambda(def, Vec::new()), d.u32()? as usize))
+                Next::Open(open(Kind::Lambda(def, Vec::new()), d.count()?))
             }
             T_BUILTIN => {
                 let name = d.str()?;
@@ -427,8 +472,8 @@ pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
     };
     let message = d.str()?;
     let span = d.span()?;
-    let n = d.u32()? as usize;
-    let mut notes = Vec::with_capacity(n);
+    let n = d.count()?;
+    let mut notes = Vec::with_capacity(room(n));
     for _ in 0..n {
         notes.push(d.str()?);
     }
@@ -443,8 +488,10 @@ pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
 // ---------- request ----------
 
 /// Everything a worker process needs to run one call.
-#[derive(Clone)]
-pub struct Request {
+///
+/// The values are already encoded; the worker reads them where they are in
+/// the message, without copying them out.
+pub struct Request<'a> {
     pub pod_id: u64,
     pub trace: bool,
     /// The program, as the parent checked it: one source for a file, every
@@ -452,16 +499,19 @@ pub struct Request {
     pub repl: bool,
     pub sources: Vec<String>,
     /// Global slots (functions are skipped and rebuilt from the source).
-    pub globals: Vec<u8>,
-    pub callee: Vec<u8>,
-    pub args: Vec<u8>,
+    pub globals: Cow<'a, [u8]>,
+    pub callee: Cow<'a, [u8]>,
+    pub args: Cow<'a, [u8]>,
     pub span: Span,
     /// `env.args()`: the words after the file in `flock run`.
     pub program_args: Vec<String>,
 }
 
-impl Request {
-    pub fn encode(&self) -> Vec<u8> {
+impl<'a> Request<'a> {
+    /// Writes the request, after its length. The encoded values go straight
+    /// to `w`, not through another copy of the whole message.
+    pub fn write_to(&self, w: &mut dyn Write) -> io::Result<()> {
+        let values = [&self.globals, &self.callee, &self.args];
         let mut e = Enc::default();
         e.buf.extend_from_slice(MAGIC);
         e.u64(self.pod_id);
@@ -471,19 +521,27 @@ impl Request {
         for s in &self.sources {
             e.str(s);
         }
-        for part in [&self.globals, &self.callee, &self.args] {
-            e.u32(part.len() as u32);
-            e.buf.extend_from_slice(part);
-        }
         e.span(self.span);
         e.u32(self.program_args.len() as u32);
         for a in &self.program_args {
             e.str(a);
         }
-        e.buf
+        for part in values {
+            e.u32(part.len() as u32);
+        }
+        let len = e.buf.len() + values.iter().map(|part| part.len()).sum::<usize>();
+        // Joins the small writes; a big one goes straight through.
+        let mut w = io::BufWriter::new(w);
+        w.write_all(&(len as u64).to_le_bytes())?;
+        w.write_all(&e.buf)?;
+        for part in values {
+            w.write_all(part)?;
+        }
+        w.flush()
     }
 
-    pub fn decode(buf: &[u8]) -> DResult<Request> {
+    /// Reads a request, without its length.
+    pub fn decode(buf: &'a [u8]) -> DResult<Request<'a>> {
         let mut d = Dec::new(buf);
         if d.take(MAGIC.len())? != MAGIC {
             return Err("not a flock worker request".into());
@@ -491,32 +549,26 @@ impl Request {
         let pod_id = d.u64()?;
         let trace = d.u8()? != 0;
         let repl = d.u8()? != 0;
-        let n = d.u32()? as usize;
-        let mut sources = Vec::with_capacity(n);
-        for _ in 0..n {
-            sources.push(d.str()?);
-        }
-        let mut part = || -> DResult<Vec<u8>> {
-            let n = d.u32()? as usize;
-            Ok(d.take(n)?.to_vec())
+        let strings = |d: &mut Dec| -> DResult<Vec<String>> {
+            let n = d.count()?;
+            let mut out = Vec::with_capacity(room(n));
+            for _ in 0..n {
+                out.push(d.str()?);
+            }
+            Ok(out)
         };
-        let globals = part()?;
-        let callee = part()?;
-        let args = part()?;
+        let sources = strings(&mut d)?;
         let span = d.span()?;
-        let n = d.u32()? as usize;
-        let mut program_args = Vec::with_capacity(n.min(1 << 16));
-        for _ in 0..n {
-            program_args.push(d.str()?);
-        }
+        let program_args = strings(&mut d)?;
+        let [globals, callee, args] = [d.u32()?, d.u32()?, d.u32()?].map(|n| n as usize);
         Ok(Request {
             pod_id,
             trace,
             repl,
             sources,
-            globals,
-            callee,
-            args,
+            globals: d.take(globals)?.into(),
+            callee: d.take(callee)?.into(),
+            args: d.take(args)?.into(),
             span,
             program_args,
         })
@@ -529,10 +581,13 @@ pub fn encode_values(values: &[Value], lenient: bool) -> Result<Vec<u8>, String>
     let mut e = Enc::default();
     e.u32(values.len() as u32);
     for v in values {
-        let mut one = Enc::default();
-        match encode_value(&mut one, v) {
-            Ok(()) => e.buf.extend_from_slice(&one.buf),
-            Err(_) if lenient => e.u8(T_UNSENT),
+        let start = e.buf.len();
+        match encode_value(&mut e, v) {
+            Ok(()) => {}
+            Err(_) if lenient => {
+                e.buf.truncate(start); // what was written before the failure
+                e.u8(T_UNSENT);
+            }
             Err(m) => return Err(m),
         }
     }
@@ -541,8 +596,8 @@ pub fn encode_values(values: &[Value], lenient: bool) -> Result<Vec<u8>, String>
 
 pub fn decode_values(buf: &[u8], defs: &Defs) -> DResult<Vec<Value>> {
     let mut d = Dec::new(buf);
-    let n = d.u32()? as usize;
-    let mut out = Vec::with_capacity(n);
+    let n = d.count()?;
+    let mut out = Vec::with_capacity(room(n));
     for _ in 0..n {
         out.push(decode_value(&mut d, defs)?);
     }
@@ -565,6 +620,17 @@ pub fn write_frame(w: &mut dyn Write, tag: u8, payload: &[u8]) -> io::Result<()>
     w.flush()
 }
 
+/// Reads the `n` bytes of a message, or fails if there are fewer. A wrong
+/// `n` doesn't set aside memory for bytes that never come.
+pub fn read_message(r: &mut dyn Read, n: u64) -> io::Result<Vec<u8>> {
+    let mut message = Vec::with_capacity(n.min(1 << 20) as usize);
+    r.take(n).read_to_end(&mut message)?;
+    if message.len() as u64 != n {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(message)
+}
+
 /// Read one frame; `None` at end of stream.
 pub fn read_frame(r: &mut dyn Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0u8; 5];
@@ -573,26 +639,19 @@ pub fn read_frame(r: &mut dyn Read) -> io::Result<Option<(u8, Vec<u8>)>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
-    let n = u32::from_le_bytes(head[1..].try_into().expect("4 bytes")) as usize;
-    let mut payload = vec![0u8; n];
-    r.read_exact(&mut payload)?;
-    Ok(Some((head[0], payload)))
+    let n = u32::from_le_bytes(head[1..].try_into().expect("4 bytes"));
+    Ok(Some((head[0], read_message(r, n.into())?)))
 }
 
 pub fn encode_result(r: &Result<Value, FlockError>) -> Vec<u8> {
     let mut e = Enc::default();
     match r {
         Ok(v) => {
-            let mut one = Enc::default();
-            match encode_value(&mut one, v) {
-                Ok(()) => {
-                    e.u8(1);
-                    e.buf.extend_from_slice(&one.buf);
-                }
-                Err(m) => {
-                    e.u8(0);
-                    encode_error(&mut e, &FlockError::runtime(m, Span::new(1, 1, 1)));
-                }
+            e.u8(1);
+            if let Err(m) = encode_value(&mut e, v) {
+                e.buf.clear(); // what was written before the failure
+                e.u8(0);
+                encode_error(&mut e, &FlockError::runtime(m, Span::new(1, 1, 1)));
             }
         }
         Err(err) => {
@@ -700,17 +759,145 @@ mod tests {
             trace: true,
             repl: false,
             sources: vec!["show(1)".into()],
-            globals: vec![1, 2],
-            callee: vec![3],
-            args: vec![],
+            globals: vec![1, 2].into(),
+            callee: vec![3].into(),
+            args: vec![].into(),
             span: Span::new(2, 5, 3),
             program_args: vec!["a".into(), "b c".into()],
         };
-        let back = Request::decode(&req.encode()).unwrap();
+        let mut sent = Vec::new();
+        req.write_to(&mut sent).unwrap();
+        let (len, message) = sent.split_at(8);
+        assert_eq!(len, (message.len() as u64).to_le_bytes());
+        let back = Request::decode(message).unwrap();
         assert_eq!(back.pod_id, 4);
         assert_eq!(back.program_args, req.program_args);
         assert_eq!(back.sources, req.sources);
-        assert_eq!(back.globals, vec![1, 2]);
+        assert_eq!(*back.globals, [1, 2]);
+        assert_eq!(*back.callee, [3]);
+        assert!(back.args.is_empty());
         assert_eq!(back.span, Span::new(2, 5, 3));
+    }
+
+    fn encoded(v: &Value) -> Vec<u8> {
+        let mut e = Enc::default();
+        encode_value(&mut e, v).unwrap();
+        e.buf
+    }
+
+    fn decoded(bytes: &[u8]) -> DResult<Value> {
+        decode_value(&mut Dec::new(bytes), &Defs::default())
+    }
+
+    fn ints(xs: &[i64]) -> Value {
+        Value::Array(Array::from(xs.to_vec()))
+    }
+
+    // One tag for the array, not one per element (which took 9 bytes for
+    // an int or a float and 5 for an f32).
+    #[test]
+    fn numbers_are_sent_as_one_block() {
+        let f32s: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        let floats: Vec<f64> = (0..1000).map(f64::from).collect();
+        for (array, size) in [
+            (ints(&(0..1000).collect::<Vec<_>>()), 8),
+            (Value::Array(floats.into()), 8),
+            (Value::Array(f32s.into()), 4),
+        ] {
+            let len = encoded(&array).len();
+            assert_eq!(len, 5 + 1000 * size);
+            // The same for arrays inside other values.
+            let nested = Value::Tuple(Arc::new(vec![Value::array(vec![array.clone(); 3])]));
+            assert_eq!(encoded(&nested).len(), 5 + 5 + 3 * len);
+        }
+    }
+
+    // Every bit arrives, and the array is stored as plain numbers again.
+    #[test]
+    fn blocks_round_trip_exactly() {
+        let xs = [0, 1, -1, 256, i64::MIN, i64::MAX];
+        let Ok(Value::Array(a)) = decoded(&encoded(&ints(&xs))) else {
+            panic!("an array")
+        };
+        assert!(matches!(a.view(), View::Int(ys) if ys == xs));
+
+        // A NaN with extra bits set, both zeros, and the extremes.
+        let bits = [0x7ff8_0000_dead_beef, 0xfff8_0000_0000_0001, 1 << 63, 0, 1];
+        let xs = bits.into_iter().map(f64::from_bits);
+        let xs: Vec<f64> = xs.chain([f64::INFINITY, -f64::INFINITY, 1.5]).collect();
+        let Ok(Value::Array(a)) = decoded(&encoded(&Value::Array(xs.clone().into()))) else {
+            panic!("an array")
+        };
+        let View::Float(ys) = a.view() else {
+            panic!("floats")
+        };
+        let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(ys), bits(&xs));
+
+        let bits = [0x7fc0_beef, 0xffc0_0001, 1 << 31, 0, 1];
+        let xs = bits.into_iter().map(f32::from_bits);
+        let xs: Vec<f32> = xs.chain([f32::INFINITY, -f32::INFINITY, 0.1]).collect();
+        let Ok(Value::Array(a)) = decoded(&encoded(&Value::Array(xs.clone().into()))) else {
+            panic!("an array")
+        };
+        let View::F32(ys) = a.view() else {
+            panic!("f32s")
+        };
+        let bits = |xs: &[f32]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(ys), bits(&xs));
+    }
+
+    /// Arrays of every kind, nested and empty ones, next to other values.
+    fn mixed() -> Value {
+        Value::array(vec![
+            ints(&[1, 2, 3]),
+            Value::array(vec![ints(&[4]), ints(&[]), ints(&[5, 6])]),
+            Value::Tuple(Arc::new(vec![
+                Value::Array(vec![0.5, -0.0].into()),
+                Value::Array(vec![0.5f32].into()),
+            ])),
+            Value::array(vec![Value::str("a"), Value::str("b")]),
+            Value::array(vec![]),
+            Value::Bool(true),
+        ])
+    }
+
+    #[test]
+    fn nested_and_empty_arrays_round_trip() {
+        let back = decoded(&encoded(&mixed())).unwrap();
+        assert_eq!(back.repr(), mixed().repr());
+        assert!(back.equals(&mixed()));
+        assert_eq!(encoded(&ints(&[])), [T_ARRAY, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_message_cut_short_is_an_error() {
+        let bytes = encoded(&mixed());
+        for n in 0..bytes.len() {
+            assert!(decoded(&bytes[..n]).is_err(), "cut to {n} bytes");
+        }
+    }
+
+    // What fails halfway leaves nothing behind.
+    #[test]
+    fn a_value_that_cant_be_sent_is_unsent() {
+        let cell = crate::value::FutureCell::new(
+            1,
+            crate::ast::PodKind::Thread,
+            Span::new(1, 1, 1),
+            "f".into(),
+        );
+        let future = Value::Future(Arc::new(cell));
+        let half = Value::Tuple(Arc::new(vec![ints(&[1, 2]), future]));
+        let values = [Value::Int(1), half.clone(), Value::Int(2)];
+        assert!(encode_values(&values, false).is_err());
+        let sent = encode_values(&values, true).unwrap();
+        let back = decode_values(&sent, &Defs::default()).unwrap();
+        assert!(matches!(
+            back[..],
+            [Value::Int(1), Value::Unsent, Value::Int(2)]
+        ));
+        let result = decode_result(&encode_result(&Ok(half)), &Defs::default());
+        assert!(result.unwrap().is_err());
     }
 }

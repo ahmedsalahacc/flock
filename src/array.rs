@@ -385,6 +385,23 @@ impl FromIterator<Value> for Array {
     }
 }
 
+/// `Array::from(numbers)`: keeps the `Vec` as the array's storage.
+macro_rules! from_numbers {
+    ($number:ty, $kind:ident) => {
+        impl From<Vec<$number>> for Array {
+            fn from(items: Vec<$number>) -> Array {
+                if items.is_empty() || boxed() {
+                    return Array::of_values(items.into_iter().map(Value::$kind).collect());
+                }
+                Array(Store::$kind(Arc::new(items)))
+            }
+        }
+    };
+}
+from_numbers!(i64, Int);
+from_numbers!(f64, Float);
+from_numbers!(f32, F32);
+
 /// Builds an array one element at a time. Same result as pushing onto an
 /// empty array, but it can reserve the room up front.
 pub struct Builder {
