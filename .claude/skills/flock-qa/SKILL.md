@@ -182,9 +182,43 @@ The verdict: **ready to merge** (say what was checked), or **changes
 needed** (the fix-before-merge list first). Mention merge order for
 stacked PRs, conflicts, and that fixes must be merged up the stack.
 
+### Record every bug in an issue
+
+A bug that isn't fixed in the PR it was found in must be in a GitHub
+issue, so nothing is left only in a review comment or a chat report. When
+the review is done, open an issue (no need to ask first) for each:
+
+- **Existing bug**, including performance bugs (quadratic loops, memory
+  blowups, slowdowns) and limits that give a wrong or confusing error;
+- **Fix before merge** that the PR was merged without fixing (check with
+  `gh pr view N --json state` at the end of the review);
+- docs that don't cover the change (gather them into one issue per PR or
+  series, with a checklist), and **Minor** findings the author won't fix
+  in this PR.
+
+How:
+
+- Search first (`gh issue list --state all --search "..."`); if an issue
+  already covers it, add a comment with the new evidence instead.
+- Title starts with the area (`perf:`, `pod[isolated]:`, `docs:` ...).
+  Label `bug` for bugs and performance bugs, `documentation` for docs.
+- Body: the smallest program, what base and head print (or the timings
+  table), the cause (file and line), the suggested fix and the test that
+  should prove it (the `CLAUDE.md` rule), and the PR and commit where it
+  was found. Say plainly if something was read from the code but not run.
+- Link the issue (`#N`) next to the finding in the report and in the
+  posted review.
+
+A QA agent started by another session and told not to post hands the
+list of issues to open, and its review, back to that session, which opens
+the issues and posts the review.
+
 ## 6. Posting on GitHub
 
-Only when the user asks. Post one review per PR with `event: COMMENT`
+Every finished review is posted, without asking first, and so are the
+issues for its bugs (see "Record every bug in an issue"): open the issues
+first so the review can link them. A re-review is posted as a new review.
+Post one review per PR with `event: COMMENT`
 (the author's own PRs can't be approved or blocked), using
 `gh api repos/{owner}/{repo}/pulls/N/reviews` with a JSON body:
 
