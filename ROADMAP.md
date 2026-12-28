@@ -271,15 +271,13 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    - ✅ All array code goes through one `Array` type (`src/array.rs`) that hides how elements are stored.
    - ✅ Typed storage, with every golden test run on both storages (`FLOCK_ARRAYS=boxed` turns it off).
    - ✅ Fast built-ins: `sort`, `reverse`, `concat`, `flatten`, `slice`, `unique`, `sum` and `==` work on the numbers directly, and `map`, `fold` and others go through a range without building it.
-   - `pod[gpu]` without converting each element.
-   - Arrays sent to `pod[isolated]` as one block.
+   - ✅ `pod[gpu]` without converting each element: an `[f32]` goes to the GPU and back as plain numbers.
+   - ✅ Arrays of numbers sent to `pod[isolated]` as one block.
 
-   Known limits so far, and what fixes each:
+   Known limits, and what fixes each:
 
    | Limit | Fixed by |
    |---|---|
-   | `pod[gpu]` isn't faster yet: reading a result back still makes a `Value` for every number. | PR 4, GPU |
-   | `pod[isolated]` isn't faster yet: each number is still sent with its own type tag. | PR 5, isolated pods |
    | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
    | `[bool]` arrays still take 32 bytes per element. | Not planned yet: they're rare, so the gain is small |
 
