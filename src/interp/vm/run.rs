@@ -1,7 +1,8 @@
 //! Runs bytecode.
 
 use super::*;
-use crate::interp::tree::{grow_at, heap_id, place_in, Added, Place, Step};
+use crate::interp::pods::future;
+use crate::interp::tree::{bind_pattern, grow_at, heap_id, place_in, unpack, Added, Place, Step};
 
 impl Interpreter {
     /// Calls a compiled function from outside the VM's loop: from the
@@ -36,6 +37,27 @@ impl Interpreter {
         self.vm.stack = stack;
         self.vm.top = base;
         self.depth = depth - 1;
+        r
+    }
+
+    /// Runs top-level code. Its variables are kept in `frames[0]` between
+    /// runs (the REPL's entries), also when it stops with an error.
+    pub(in crate::interp) fn run_top_level(&mut self, code: &'static Code) -> R<Value> {
+        let mut stack = std::mem::take(&mut self.vm.stack);
+        let base = self.vm.top;
+        reserve(&mut stack, base + code.registers);
+        let variables = std::mem::take(&mut self.frames[0]);
+        let n = variables.len();
+        for (r, v) in stack[base..].iter_mut().zip(variables) {
+            *r = v;
+        }
+        let r = self.execute(&mut stack, code, base);
+        self.frames[0] = drain(&mut stack, base, n);
+        stack[base..].fill(Value::Unit);
+        self.vm.callers.clear();
+        self.vm.stack = stack;
+        self.vm.top = base;
+        self.depth = 1;
         r
     }
 
@@ -156,6 +178,25 @@ impl Interpreter {
             }};
         }
 
+        /// Returns `$v` from the current call.
+        macro_rules! ret {
+            ($v:expr) => {{
+                let v = $v;
+                for r in &mut st[base..base + code.registers] {
+                    *r = Value::Unit;
+                }
+                if self.vm.callers.len() == outermost {
+                    return Ok(v);
+                }
+                self.depth -= 1;
+                let caller = self.vm.callers.pop().expect("not the outermost");
+                code = caller.code;
+                pc = caller.pc;
+                base = caller.base;
+                reg!(caller.d) = v;
+            }};
+        }
+
         loop {
             let op = code.ops[pc];
             pc += 1;
@@ -255,6 +296,103 @@ impl Interpreter {
                     }
                     reg!(d) = Value::Array(out.finish());
                 }
+                Op::Tuple(d, first, n) => {
+                    let items = drain(st, base + first as usize, n as usize);
+                    reg!(d) = Value::Tuple(Arc::new(items));
+                }
+                Op::Interp(d, first, n) => {
+                    let mut out = String::new();
+                    for r in &mut st[base + first as usize..][..n as usize] {
+                        out.push_str(&r.to_string());
+                        *r = Value::Unit;
+                    }
+                    reg!(d) = Value::str(&out);
+                }
+                Op::Map(d, first, n) => {
+                    let mut entries = drain(st, base + first as usize, 2 * n as usize).into_iter();
+                    let mut m = imbl::OrdMap::new();
+                    while let (Some(k), Some(v)) = (entries.next(), entries.next()) {
+                        m.insert(Key(k), v);
+                    }
+                    reg!(d) = Value::Map(m);
+                }
+                Op::Struct(d, first, k) => {
+                    let layout = &code.structs[k as usize];
+                    let fields = drain(st, base + first as usize, layout.fields.len());
+                    reg!(d) = Value::Struct(Arc::new(StructValue {
+                        layout: layout.clone(),
+                        fields,
+                    }));
+                }
+                Op::Variant(d, first, k) => {
+                    let (layout, n) = &code.variants[k as usize];
+                    let fields = drain(st, base + first as usize, *n);
+                    reg!(d) = Value::Enum(Arc::new(EnumValue {
+                        layout: layout.clone(),
+                        fields,
+                    }));
+                }
+                Op::Field(d, a, k) => {
+                    let v = match &reg!(a) {
+                        Value::Struct(s) => s.fields[k as usize].clone(),
+                        Value::Tuple(items) => items[k as usize].clone(),
+                        other => fail!(rt(
+                            format!("a {} has no fields", other.type_name()),
+                            span!()
+                        )),
+                    };
+                    done!(a);
+                    reg!(d) = v;
+                }
+                Op::Match(a, k) => {
+                    // Out of its register meanwhile: binding a name
+                    // changes the others.
+                    let v = std::mem::replace(&mut reg!(a), Value::Unit);
+                    if bind_pattern(&code.patterns[k as usize], &v, &mut st[base..]) {
+                        pc += 1;
+                    }
+                    reg!(a) = v;
+                }
+                Op::NoMatch => fail!(rt("no arm of this `match` fits the value", span!())),
+                Op::Unpack(a, k) => {
+                    let v = take!(a);
+                    let pattern = &code.let_patterns[k as usize];
+                    unpack(pattern, v, &mut st[base..], &mut self.globals);
+                }
+                Op::Try(d, a) => match take!(a) {
+                    // `Some(x)` / `Ok(x)` are variant 0 of their enums.
+                    Value::Enum(e) if e.layout.index == 0 => reg!(d) = e.fields[0].clone(),
+                    other => ret!(other),
+                },
+                Op::TypeName(d, id) => {
+                    let name = self.type_names[id as usize].clone();
+                    reg!(d) = Value::Str(FStr::new(name));
+                }
+                Op::Pod(d, f, k) => {
+                    let pod = &code.pods[k as usize];
+                    let callee = take!(f);
+                    let args = drain(st, base + f as usize + 1, pod.waits.len());
+                    let waits = pod.waits.clone();
+                    let v = check!(outside!(self.spawn(pod.kind, callee, args, waits, span!())));
+                    reg!(d) = v;
+                }
+                Op::Await(d, a) => {
+                    let cell = check!(future(take!(a), span!()));
+                    let v = check!(outside!(self.await_future(&cell, span!())));
+                    reg!(d) = v;
+                }
+                Op::AwaitElse(d, a) => {
+                    let cell = check!(future(take!(a), span!()));
+                    match outside!(self.await_future(&cell, span!())) {
+                        Ok(v) => reg!(d) = v,
+                        Err(e) => {
+                            self.using_fallback(&cell, e)?;
+                            pc += 1;
+                        }
+                    }
+                }
+                Op::SetGlobal(g, v) => self.globals[g as usize] = take!(v),
+                Op::Stop(a) => return Ok(std::mem::replace(&mut reg!(a), Value::Unit)),
                 Op::Lambda(d, k) => {
                     let def = &code.lambdas[k as usize];
                     let captured = def
@@ -318,15 +456,15 @@ impl Interpreter {
                     reg!(var) = v;
                     pc -= back as usize;
                 }
-                Op::CallGlobal(g, args, d) => {
+                Op::CallGlobal(g, n, args, d) => {
                     let Value::Func(f) = &self.globals[g as usize] else {
                         unreachable!("checked when compiled")
                     };
-                    match code_of(&f.def, &self.globals) {
+                    match code_of(&f.def, &self.globals, &self.variants) {
                         Some(callee) => call!(callee, args, d),
                         None => {
                             let f = f.clone();
-                            let args = drain(st, base + args as usize, f.def.params.len());
+                            let args = drain(st, base + args as usize, n as usize);
                             let v = check!(outside!(self.call_with_frame(&f, args, span!())));
                             reg!(d) = v;
                         }
@@ -336,7 +474,7 @@ impl Interpreter {
                     let callee = take!(f);
                     let args = f + 1;
                     if let Value::Func(c) = &callee {
-                        if let Some(target) = code_of(&c.def, &self.globals) {
+                        if let Some(target) = code_of(&c.def, &self.globals, &self.variants) {
                             call!(target, args, d);
                             for (slot, v) in &c.captured {
                                 reg!(*slot) = v.clone();
@@ -355,18 +493,7 @@ impl Interpreter {
                 }
                 Op::Return(a) => {
                     let v = std::mem::replace(&mut reg!(a), Value::Unit);
-                    for r in &mut st[base..base + code.registers] {
-                        *r = Value::Unit;
-                    }
-                    if self.vm.callers.len() == outermost {
-                        return Ok(v);
-                    }
-                    self.depth -= 1;
-                    let caller = self.vm.callers.pop().expect("not the outermost");
-                    code = caller.code;
-                    pc = caller.pc;
-                    base = caller.base;
-                    reg!(caller.d) = v;
+                    ret!(v);
                 }
                 Op::SetIndex(xs, i, v) => {
                     let v = take!(v);

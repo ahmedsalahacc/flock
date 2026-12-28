@@ -252,6 +252,16 @@ impl Interpreter {
         Ok(Value::Future(cell))
     }
 
+    /// `await f else v`, where the pod failed or crashed with `e`: `v` is
+    /// used instead.
+    pub(super) fn using_fallback(&self, cell: &FutureCell, e: Ctrl) -> R<()> {
+        let Ctrl::Err(e) = e else { return Err(e) };
+        let id = cell.id;
+        self.rt
+            .trace(|| format!("pod #{id} failed ({}); using the `else` value", e.message));
+        Ok(())
+    }
+
     pub(super) fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
         let start = Instant::now();
         // `flock bench`: once a pod[gpu] has submitted its work (its own
@@ -337,6 +347,17 @@ impl Drop for CompleteOnDrop {
             "internal error: the pod crashed",
             self.span,
         )));
+    }
+}
+
+/// What `await` waits for.
+pub(super) fn future(v: Value, span: Span) -> R<Arc<FutureCell>> {
+    match v {
+        Value::Future(cell) => Ok(cell),
+        other => Err(rt(
+            format!("`await` needs a future, found a {}", other.type_name()),
+            span,
+        )),
     }
 }
 
