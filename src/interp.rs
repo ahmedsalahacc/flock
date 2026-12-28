@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use crate::array::{Array, Builder};
 use crate::ast::*;
+use crate::builtins::Builtin;
 use crate::error::{FlockError, Span};
 use crate::place::{growth, Growth};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
@@ -1010,7 +1011,7 @@ impl Interpreter {
                     )),
                     v => Ok(v.clone()),
                 },
-                Res::Builtin(b) => Ok(Value::Builtin(b)),
+                Res::Builtin(b) => Ok(Value::Builtin(*b)),
                 Res::Variant(e, v) => Ok(Value::Enum(Arc::new(EnumValue {
                     layout: self.variant(*e, *v),
                     fields: Vec::new(),
@@ -1539,8 +1540,8 @@ impl Interpreter {
     ) -> R<Value> {
         let def = &closure.def;
         if def.intrinsic {
-            let name = def.name.clone().unwrap_or_default();
-            return self.call_intrinsic(stdlib::intrinsic_name(&name), frame, span);
+            let f = def.native.expect("set by the checker");
+            return self.call_extern(f, frame, span);
         }
         if self.frames.len() >= MAX_DEPTH {
             return Err(rt(
@@ -1566,7 +1567,7 @@ impl Interpreter {
 
     // ---------- built-in functions ----------
 
-    fn call_builtin(&mut self, name: &str, args: Vec<Value>, span: Span) -> R<Value> {
+    fn call_builtin(&mut self, name: Builtin, args: Vec<Value>, span: Span) -> R<Value> {
         let num = |v: &Value| -> f64 {
             match v {
                 Value::Int(n) => *n as f64,
@@ -1576,15 +1577,15 @@ impl Interpreter {
             }
         };
         match name {
-            "show" => {
+            Builtin::Show => {
                 let parts: Vec<String> = args.iter().map(|v| v.to_string()).collect();
                 self.rt
                     .show_line(&parts.join(" "))
                     .map_err(|e| rt(e.to_string(), span))?;
                 Ok(Value::Unit)
             }
-            "pod_id" => Ok(Value::Int(std::process::id() as i64)),
-            "exit" => {
+            Builtin::PodId => Ok(Value::Int(std::process::id() as i64)),
+            Builtin::Exit => {
                 let code = match &args[0] {
                     Value::Int(n) => *n,
                     _ => 1,
@@ -1610,9 +1611,9 @@ impl Interpreter {
                 self.rt.flush();
                 std::process::exit(code as i32)
             }
-            "thread_id" => Ok(Value::Int(self.thread_id as i64)),
-            "clock" => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
-            "len" => match &args[0] {
+            Builtin::ThreadId => Ok(Value::Int(self.thread_id as i64)),
+            Builtin::Clock => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
+            Builtin::Len => match &args[0] {
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
                 Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
@@ -1623,7 +1624,7 @@ impl Interpreter {
                     span,
                 )),
             },
-            "map" => {
+            Builtin::Map => {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(items.len());
                 for v in items.iter() {
@@ -1631,7 +1632,7 @@ impl Interpreter {
                 }
                 Ok(Value::Array(out.finish()))
             }
-            "filter" => {
+            Builtin::Filter => {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(0);
                 for v in items.iter() {
@@ -1644,7 +1645,7 @@ impl Interpreter {
                 }
                 Ok(Value::Array(out.finish()))
             }
-            "reduce" => {
+            Builtin::Reduce => {
                 let items = elements(&args[0], span)?;
                 let Some(first) = items.first() else {
                     return Err(rt(
@@ -1673,20 +1674,20 @@ impl Interpreter {
                 }
                 Ok(acc)
             }
-            "fold" => {
+            Builtin::Fold => {
                 let mut acc = args[1].clone();
                 for v in elements(&args[0], span)?.iter() {
                     acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
                 }
                 Ok(acc)
             }
-            "push" => {
+            Builtin::Push => {
                 let mut v = items(&args[0], span)?;
                 v.push(args[1].clone());
                 Ok(Value::Array(v))
             }
-            "str" => Ok(Value::str(&args[0].to_string())),
-            "#format" => {
+            Builtin::Str => Ok(Value::str(&args[0].to_string())),
+            Builtin::Format => {
                 let spec = match &args[1] {
                     Value::Str(s) => s.to_string(),
                     _ => String::new(),
@@ -1697,7 +1698,7 @@ impl Interpreter {
                     .map(|s| Value::str(&s))
                     .ok_or_else(|| rt("a number format only works on a number", span))
             }
-            "int" => match &args[0] {
+            Builtin::Int => match &args[0] {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::F32(x) => {
                     if x.is_finite() && x.abs() < 9.2e18 {
@@ -1730,7 +1731,7 @@ impl Interpreter {
                     span,
                 )),
             },
-            "f32" => match &args[0] {
+            Builtin::F32 => match &args[0] {
                 Value::Str(s) => s
                     .trim()
                     .parse()
@@ -1738,11 +1739,11 @@ impl Interpreter {
                     .map_err(|_| rt(format!("cannot convert \"{s}\" to f32"), span)),
                 v => Ok(Value::F32(num(v) as f32)),
             },
-            "assert" => match &args[0] {
+            Builtin::Assert => match &args[0] {
                 Value::Bool(true) => Ok(Value::Unit),
                 _ => Err(rt("assertion failed", span)),
             },
-            "assert_eq" => {
+            Builtin::AssertEq => {
                 if args[0].equals(&args[1]) {
                     Ok(Value::Unit)
                 } else {
@@ -1756,10 +1757,10 @@ impl Interpreter {
                     ))
                 }
             }
-            "set" => Ok(Value::Set(
+            Builtin::Set => Ok(Value::Set(
                 elements(&args[0], span)?.iter().map(Key).collect(),
             )),
-            "get" => match (&args[0], &args[1]) {
+            Builtin::Get => match (&args[0], &args[1]) {
                 (Value::Map(m), k) => Ok(match m.get(&Key(k.clone())) {
                     Some(v) => self.some(v.clone()),
                     None => self.none(),
@@ -1769,7 +1770,7 @@ impl Interpreter {
                     span,
                 )),
             },
-            "insert" => {
+            Builtin::Insert => {
                 let mut args = args.into_iter();
                 match (args.next(), args.next(), args.next()) {
                     (Some(Value::Map(m)), Some(k), Some(v)) => Ok(Value::Map(m.update(Key(k), v))),
@@ -1777,7 +1778,7 @@ impl Interpreter {
                     _ => Err(rt("`insert` needs (map, key, value) or (set, value)", span)),
                 }
             }
-            "remove" => match (&args[0], &args[1]) {
+            Builtin::Remove => match (&args[0], &args[1]) {
                 (Value::Map(m), k) => Ok(Value::Map(m.without(&Key(k.clone())))),
                 (Value::Set(s), x) => Ok(Value::Set(s.without(&Key(x.clone())))),
                 (other, _) => Err(rt(
@@ -1785,7 +1786,7 @@ impl Interpreter {
                     span,
                 )),
             },
-            "contains" => Ok(Value::Bool(match (&args[0], &args[1]) {
+            Builtin::Contains => Ok(Value::Bool(match (&args[0], &args[1]) {
                 (Value::Map(m), k) => m.contains_key(&Key(k.clone())),
                 (Value::Set(s), x) => s.contains(&Key(x.clone())),
                 (Value::Str(s), Value::Str(part)) => s.contains(&**part),
@@ -1797,8 +1798,8 @@ impl Interpreter {
                     ))
                 }
             })),
-            "keys" | "values" => match &args[0] {
-                Value::Map(m) => Ok(Value::Array(if name == "keys" {
+            Builtin::Keys | Builtin::Values => match &args[0] {
+                Value::Map(m) => Ok(Value::Array(if name == Builtin::Keys {
                     m.keys().map(|k| k.0.clone()).collect()
                 } else {
                     m.values().cloned().collect()
@@ -1808,15 +1809,15 @@ impl Interpreter {
                     span,
                 )),
             },
-            "union" | "intersect" | "difference" => match (&args[0], &args[1]) {
+            Builtin::Union | Builtin::Intersect | Builtin::Difference => match (&args[0], &args[1]) {
                 (Value::Set(a), Value::Set(b)) => Ok(Value::Set(match name {
-                    "union" => a.clone().union(b.clone()),
-                    "intersect" => a.clone().intersection(b.clone()),
+                    Builtin::Union => a.clone().union(b.clone()),
+                    Builtin::Intersect => a.clone().intersection(b.clone()),
                     _ => a.clone().relative_complement(b.clone()),
                 })),
                 _ => Err(rt(format!("`{name}` needs two sets"), span)),
             },
-            "zip_with" => {
+            Builtin::ZipWith => {
                 let xs = elements(&args[0], span)?;
                 let ys = elements(&args[1], span)?;
                 if xs.len() != ys.len() {
@@ -1835,7 +1836,7 @@ impl Interpreter {
                 }
                 Ok(Value::Array(out.finish()))
             }
-            "float" => match &args[0] {
+            Builtin::Float => match &args[0] {
                 Value::Str(s) => s
                     .trim()
                     .parse()
@@ -1843,7 +1844,7 @@ impl Interpreter {
                     .map_err(|_| rt(format!("cannot convert \"{s}\" to float"), span)),
                 v => Ok(Value::Float(num(v))),
             },
-            "abs" => match &args[0] {
+            Builtin::Abs => match &args[0] {
                 Value::Int(n) => n
                     .checked_abs()
                     .map(Value::Int)
@@ -1852,15 +1853,15 @@ impl Interpreter {
                 v => Ok(Value::Float(num(v).abs())),
             },
             // IEEE 754, as on the GPU: `sqrt` of a negative number is NaN.
-            "sqrt" | "exp" if matches!(args[0], Value::F32(_)) => {
+            Builtin::Sqrt | Builtin::Exp if matches!(args[0], Value::F32(_)) => {
                 let Value::F32(x) = args[0] else {
                     unreachable!()
                 };
-                Ok(Value::F32(if name == "sqrt" { x.sqrt() } else { x.exp() }))
+                Ok(Value::F32(if name == Builtin::Sqrt { x.sqrt() } else { x.exp() }))
             }
-            "sqrt" => Ok(Value::Float(num(&args[0]).sqrt())),
-            "exp" => Ok(Value::Float(num(&args[0]).exp())),
-            "pow" => match (&args[0], &args[1]) {
+            Builtin::Sqrt => Ok(Value::Float(num(&args[0]).sqrt())),
+            Builtin::Exp => Ok(Value::Float(num(&args[0]).exp())),
+            Builtin::Pow => match (&args[0], &args[1]) {
                 (Value::Int(b), Value::Int(e)) => {
                     if *e < 0 {
                         return Err(rt(
@@ -1877,30 +1878,31 @@ impl Interpreter {
                 (Value::F32(b), Value::F32(e)) => Ok(Value::F32(b.powf(*e))),
                 (a, b) => Ok(Value::Float(num(a).powf(num(b)))),
             },
-            "min" | "max" => {
+            Builtin::Min | Builtin::Max => {
                 let (a, b) = (&args[0], &args[1]);
                 if let (Value::Int(x), Value::Int(y)) = (a, b) {
-                    return Ok(Value::Int(if name == "min" {
+                    return Ok(Value::Int(if name == Builtin::Min {
                         *x.min(y)
                     } else {
                         *x.max(y)
                     }));
                 }
                 if let (Value::F32(x), Value::F32(y)) = (a, b) {
-                    return Ok(Value::F32(if name == "min" {
+                    return Ok(Value::F32(if name == Builtin::Min {
                         x.min(*y)
                     } else {
                         x.max(*y)
                     }));
                 }
                 let (x, y) = (num(a), num(b));
-                Ok(Value::Float(if name == "min" {
+                Ok(Value::Float(if name == Builtin::Min {
                     x.min(y)
                 } else {
                     x.max(y)
                 }))
             }
-            other => Err(rt(format!("unknown function `{other}`"), span)),
+            // The checker replaces it with the type's name.
+            Builtin::TypeOf => Err(rt("`type_of` can only be called directly", span)),
         }
     }
 }

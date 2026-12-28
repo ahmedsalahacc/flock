@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::*;
+use crate::builtins::{Builtin, Extern};
 use crate::error::{FlockError, Span};
 use crate::types::*;
 
@@ -20,78 +21,6 @@ fn err<T>(msg: impl Into<String>, span: Span) -> CResult<T> {
     Err(FlockError::check(msg, span))
 }
 
-pub const BUILTINS: &[&str] = &[
-    "show",
-    "len",
-    "map",
-    "filter",
-    "reduce",
-    "fold",
-    "push",
-    "str",
-    "int",
-    "float",
-    "abs",
-    "sqrt",
-    "exp",
-    "pow",
-    "min",
-    "max",
-    "type_of",
-    "thread_id",
-    "clock",
-    "pod_id",
-    "exit",
-    "f32",
-    "zip_with",
-    "set",
-    "get",
-    "insert",
-    "remove",
-    "contains",
-    "keys",
-    "values",
-    "union",
-    "intersect",
-    "difference",
-    "assert",
-    "assert_eq",
-    // `"{x:.2}"` (the parser makes it; no program can name it).
-    "#format",
-];
-
-/// Built-ins that compute a new value and have no side effects.
-const PURE_BUILTINS: &[&str] = &[
-    "len",
-    "map",
-    "filter",
-    "reduce",
-    "fold",
-    "push",
-    "str",
-    "int",
-    "float",
-    "abs",
-    "sqrt",
-    "exp",
-    "pow",
-    "min",
-    "max",
-    "type_of",
-    "f32",
-    "zip_with",
-    "set",
-    "get",
-    "insert",
-    "remove",
-    "contains",
-    "keys",
-    "values",
-    "union",
-    "intersect",
-    "difference",
-    "#format",
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CtxKind {
@@ -168,12 +97,12 @@ enum Imported {
 /// A module as a program imports it: `std.math` for the standard library,
 /// `game/util` for a project module (whose key is `game.util`).
 /// Why a call with an effect can't be in GPU code (design rule 9).
-fn gpu_effect_message(what: &str, effect: crate::interp::stdlib::Effect) -> String {
+fn gpu_effect_message(what: &str, effect: crate::builtins::Effect) -> String {
     format!(
         "{what} is not allowed in pod[gpu]: it's {} ({}), and GPU code can only compute",
         effect.word(),
         match effect {
-            crate::interp::stdlib::Effect::Io => "it reaches the outside world",
+            crate::builtins::Effect::Io => "it reaches the outside world",
             _ => "it can give a different answer on each run",
         }
     )
@@ -458,7 +387,7 @@ impl Checker {
             }
             // A function, built-in or top-level variable with this name
             // (declared earlier in the REPL) would hide the variant.
-            let clash = if BUILTINS.contains(&v.name.as_str()) {
+            let clash = if Builtin::from_name(&v.name).is_some() {
                 Some("a built-in function")
             } else if self.globals.get(&stored).is_some_and(|g| g.is_fn) {
                 Some("a function")
@@ -991,7 +920,7 @@ impl Checker {
             format!("{key}.{name}")
         } else if self.is_local(&name)
             || self.globals.contains_key(&self.global_name(&name))
-            || BUILTINS.contains(&name.as_str())
+            || Builtin::from_name(&name).is_some()
         {
             name.clone()
         } else if let [key] = &self.importers_of(&name)[..] {
@@ -1306,6 +1235,7 @@ impl Checker {
             type_params: Vec::new(),
             bounds: Vec::new(),
             intrinsic: false,
+            native: None,
             params: vec![Param {
                 name: "#xs".into(),
                 ty: None,
@@ -1752,9 +1682,7 @@ impl Checker {
                         .collect();
                     self.fn_type_bounds.insert(self.global_count, kinds);
                 }
-                if def.intrinsic
-                    && !crate::interp::stdlib::exists(crate::interp::stdlib::intrinsic_name(&name))
-                {
+                if def.intrinsic && Extern::stored(&name).is_none() {
                     return err(
                         format!("`extern fn {name}`: there is no built-in implementation with that name"),
                         def.span,
@@ -1890,8 +1818,8 @@ impl Checker {
         &self,
         slot: u32,
         seen: &mut HashSet<u32>,
-    ) -> Option<(String, crate::interp::stdlib::Effect, Span)> {
-        use crate::interp::stdlib::{effect, Effect};
+    ) -> Option<(String, crate::builtins::Effect, Span)> {
+        use crate::builtins::Effect;
         if !seen.insert(slot) {
             return None;
         }
@@ -1903,14 +1831,12 @@ impl Checker {
         d.add_body(&def.body);
         for (res, name, span) in d.calls {
             let found = match res {
-                Res::Builtin(b) => Some((format!("`{b}`"), effect(b))),
+                Res::Builtin(b) => Some((format!("`{b}`"), b.effect())),
                 Res::Global(g) => match self.fn_defs.get(&g) {
                     Some(f) if f.intrinsic => {
                         let stored = f.name.clone().unwrap_or_default();
                         // Shown as a program writes it: `fs.read_file`.
-                        let n = crate::interp::stdlib::intrinsic_name(&stored);
-                        let e = effect(n);
-                        Some((format!("`{n}`"), e))
+                        Extern::stored(&stored).map(|f| (format!("`{f}`"), f.effect()))
                     }
                     Some(_) => self
                         .effect_of(g, seen)
@@ -2268,7 +2194,7 @@ impl Checker {
             };
             return Ok((Res::Global(slot), ty, None));
         }
-        if let Some(b) = BUILTINS.iter().find(|b| **b == name) {
+        if let Some(b) = Builtin::from_name(name) {
             return Ok((Res::Builtin(b), Ty::Unit, None));
         }
         if let Some((e, v)) = self.variant_by_name(name, span)? {
@@ -2695,10 +2621,10 @@ impl Checker {
         if let ExprKind::Call { callee, args } = &e.kind {
             if let ExprKind::Var {
                 name,
-                res: Res::Builtin(_),
+                res: Res::Builtin(b),
             } = &callee.kind
             {
-                if PURE_BUILTINS.contains(&name.as_str()) {
+                if b.only_computes() {
                     let base = match args.first().map(|a| &a.kind) {
                         Some(ExprKind::Var { name: v, .. }) => Some(v.clone()),
                         _ => None,
@@ -3001,6 +2927,7 @@ impl Checker {
         let name = def.name.clone().unwrap_or_default();
         if def.intrinsic {
             // Implemented in Rust: nothing to check but its signature.
+            def.native = Extern::stored(&name);
             def.frame_size = def.params.len() as u32;
             return Ok(());
         }
@@ -3182,7 +3109,7 @@ impl Checker {
                         *res = r;
                         if !matches!(r, Res::Variant(..)) {
                             if let Res::Builtin(b) = r {
-                                return self.builtin_value_type(b, expected, span);
+                                return self.builtin_value_type(b.name(), expected, span);
                             }
                             return Ok(t);
                         }
@@ -3570,7 +3497,7 @@ impl Checker {
                             span: arg_span,
                         });
                         *name = "str".to_string();
-                        *res = Res::Builtin("str");
+                        *res = Res::Builtin(Builtin::Str);
                         return Ok(Ty::Future(Box::new(Ty::Str)));
                     }
                 }
@@ -3820,7 +3747,7 @@ impl Checker {
                         r
                     } else {
                         if let Res::Builtin(b) = r {
-                            let t = self.builtin_call(b, args, expected, span);
+                            let t = self.builtin_call(b.name(), args, expected, span);
                             // `pod_arg_types` must describe this call, not
                             // the last pod call inside its arguments. Built-in
                             // argument types aren't recorded.

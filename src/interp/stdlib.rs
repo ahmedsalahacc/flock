@@ -7,170 +7,9 @@ use std::sync::Arc;
 
 use super::{items, rt, Interpreter, R};
 use crate::array::{Array, View};
+use crate::builtins::Extern;
 use crate::error::Span;
 use crate::value::{Key, Value};
-
-/// Every `extern fn` with an implementation here. The checker rejects an
-/// `extern fn` that isn't in this list.
-const NAMES: &[&str] = &[
-    // std.string
-    "string.split",
-    "string.join",
-    "string.trim",
-    "string.replace",
-    "string.starts_with",
-    "string.ends_with",
-    "string.upper",
-    "string.lower",
-    "string.repeat",
-    "string.slice",
-    "string.find",
-    "string.chars",
-    "string.parse_int",
-    "string.parse_float",
-    "string.char_code",
-    "string.from_char_code",
-    "string.fixed",
-    "string.sci",
-    "string.full",
-    "string.pad_left",
-    "string.pad_right",
-    // std.list
-    "list.sort",
-    "list.sort_by",
-    "list.reverse",
-    "list.slice",
-    "list.concat",
-    "list.zip",
-    "list.enumerate",
-    "list.any",
-    "list.all",
-    "list.find",
-    "list.index_of",
-    "list.sum",
-    "list.product",
-    "list.unique",
-    "list.flatten",
-    "list.take",
-    "list.drop",
-    "list.chunks",
-    "list.set_at",
-    "list.repeat",
-    // std.map
-    "map.entries",
-    "map.merge",
-    "map.from_entries",
-    // std.math
-    "math.floor",
-    "math.ceil",
-    "math.round",
-    "math.trunc",
-    "math.log",
-    "math.log2",
-    "math.log10",
-    "math.sin",
-    "math.cos",
-    "math.tan",
-    "math.asin",
-    "math.acos",
-    "math.atan",
-    "math.atan2",
-    "math.hypot",
-    "math.clamp",
-    "math.sign",
-    "math.is_nan",
-    "math.is_inf",
-    "math.is_finite",
-    "math.div",
-    "math.mod",
-    // std.bits
-    "bits.band",
-    "bits.bor",
-    "bits.bxor",
-    "bits.bnot",
-    "bits.shl",
-    "bits.shr",
-    "bits.ushr",
-    "bits.wrapping_add",
-    "bits.wrapping_sub",
-    "bits.wrapping_mul",
-    "bits.count_ones",
-    "bits.leading_zeros",
-    "bits.trailing_zeros",
-    // std.random
-    "random.mix",
-    "random.random_seed",
-    // std.io
-    "io.print",
-    "io.eprint",
-    "io.read_line",
-    // std.fs
-    "fs.read_file",
-    "fs.write_file",
-    "fs.append_file",
-    "fs.exists",
-    "fs.list_dir",
-    "fs.remove",
-    // std.env
-    "env.args",
-    "env.env",
-    // std.time
-    "time.now",
-    "time.clock",
-    "time.sleep",
-    // std.pod
-    "pods.await_any",
-    "pods.await_timeout",
-    "pods.cores",
-];
-
-/// The Rust function an `extern fn` stands for: a standard library module's
-/// names are stored as `std.<module>.<name>`, and the table below leaves
-/// out the `std.`.
-pub fn intrinsic_name(stored: &str) -> &str {
-    stored.strip_prefix("std.").unwrap_or(stored)
-}
-
-pub fn exists(name: &str) -> bool {
-    NAMES.contains(&name)
-}
-
-/// What a built-in can do besides computing a value (see `Effect`).
-pub fn effect(name: &str) -> Effect {
-    match name {
-        // Reading the clock, the OS's randomness, the program's arguments
-        // or which thread runs: a different answer on different runs.
-        "time.now" | "time.clock" | "random.random_seed" | "env.args" | "env.env"
-        | "pods.cores" | "clock" | "thread_id" | "pod_id" => Effect::Nondet,
-        // Which pod finishes first, or in time, depends on timing.
-        "pods.await_any" | "pods.await_timeout" => Effect::Nondet,
-        _ if name.starts_with("io.") || name.starts_with("fs.") => Effect::Io,
-        "time.sleep" | "show" | "exit" => Effect::Io,
-        _ => Effect::Pure,
-    }
-}
-
-/// What a function may do besides computing its result. The checker works
-/// out each function's effect from what it calls (design rule 9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Effect {
-    /// Only computes: the same arguments always give the same result.
-    Pure,
-    /// Reads something that changes between runs (the time, OS randomness).
-    Nondet,
-    /// Talks to the outside world (the console, files, sleeping).
-    Io,
-}
-
-impl Effect {
-    pub fn word(self) -> &'static str {
-        match self {
-            Effect::Pure => "pure",
-            Effect::Nondet => "nondet",
-            Effect::Io => "io",
-        }
-    }
-}
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
 static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -341,11 +180,11 @@ fn bounds(a: i64, b: i64, n: usize) -> (usize, usize) {
 
 impl Interpreter {
     /// Runs the `extern fn` called `name` (module-prefixed).
-    pub(super) fn call_intrinsic(&mut self, name: &str, args: Vec<Value>, span: Span) -> R<Value> {
+    pub(super) fn call_extern(&mut self, name: Extern, args: Vec<Value>, span: Span) -> R<Value> {
         let a = &args;
         Ok(match name {
             // ---------- std.string ----------
-            "string.split" => {
+            Extern::StringSplit => {
                 let (s, sep) = (text(&a[0]), text(&a[1]));
                 if sep.is_empty() {
                     // Like `chars`: splitting on nothing gives each character.
@@ -354,7 +193,7 @@ impl Interpreter {
                     strs(s.split(sep))
                 }
             }
-            "string.join" => {
+            Extern::StringJoin => {
                 let parts = items(&a[0], span)?;
                 let parts: Vec<String> = match parts.view() {
                     View::Values(v) => v.iter().map(|v| v.to_string()).collect(),
@@ -362,20 +201,20 @@ impl Interpreter {
                 };
                 Value::str(&parts.join(text(&a[1])))
             }
-            "string.trim" => Value::str(text(&a[0]).trim()),
-            "string.replace" => Value::str(&text(&a[0]).replace(text(&a[1]), text(&a[2]))),
-            "string.starts_with" => Value::Bool(text(&a[0]).starts_with(text(&a[1]))),
-            "string.ends_with" => Value::Bool(text(&a[0]).ends_with(text(&a[1]))),
-            "string.upper" => Value::str(&text(&a[0]).to_uppercase()),
-            "string.lower" => Value::str(&text(&a[0]).to_lowercase()),
-            "string.repeat" => {
+            Extern::StringTrim => Value::str(text(&a[0]).trim()),
+            Extern::StringReplace => Value::str(&text(&a[0]).replace(text(&a[1]), text(&a[2]))),
+            Extern::StringStartsWith => Value::Bool(text(&a[0]).starts_with(text(&a[1]))),
+            Extern::StringEndsWith => Value::Bool(text(&a[0]).ends_with(text(&a[1]))),
+            Extern::StringUpper => Value::str(&text(&a[0]).to_uppercase()),
+            Extern::StringLower => Value::str(&text(&a[0]).to_lowercase()),
+            Extern::StringRepeat => {
                 let s = text(&a[0]);
                 match string_repeat_count(s, int(&a[1]), span)? {
                     0 => Value::str(""),
                     n => Value::str(&s.repeat(n)),
                 }
             }
-            "string.slice" => {
+            Extern::StringSlice => {
                 // Touches only the characters up to the end of the slice
                 // (and only the slice itself for ASCII text).
                 let s = text(&a[0]);
@@ -389,7 +228,7 @@ impl Interpreter {
                     Value::str(&s.chars().take(to).skip(from).collect::<String>())
                 }
             }
-            "string.find" => {
+            Extern::StringFind => {
                 let (s, part) = (text(&a[0]), text(&a[1]));
                 match s.find(part) {
                     // A character position, like indexing.
@@ -397,40 +236,40 @@ impl Interpreter {
                     None => self.none(),
                 }
             }
-            "string.chars" => Value::array(
+            Extern::StringChars => Value::array(
                 text(&a[0])
                     .chars()
                     .map(|c| Value::str(&c.to_string()))
                     .collect(),
             ),
-            "string.parse_int" => {
+            Extern::StringParseInt => {
                 let s = text(&a[0]).trim();
                 match s.replace('_', "").parse::<i64>() {
                     Ok(n) => self.ok(Value::Int(n)),
                     Err(_) => self.err(Value::str(&format!("not an int: {s:?}"))),
                 }
             }
-            "string.parse_float" => {
+            Extern::StringParseFloat => {
                 let s = text(&a[0]).trim();
                 match s.replace('_', "").parse::<f64>() {
                     Ok(x) => self.ok(Value::Float(x)),
                     Err(_) => self.err(Value::str(&format!("not a number: {s:?}"))),
                 }
             }
-            "string.char_code" => match text(&a[0]).chars().next() {
+            Extern::StringCharCode => match text(&a[0]).chars().next() {
                 Some(c) => Value::Int(c as i64),
                 None => return Err(rt("`char_code` of an empty string", span)),
             },
-            "string.from_char_code" => match char::from_u32(int(&a[0]) as u32) {
+            Extern::StringFromCharCode => match char::from_u32(int(&a[0]) as u32) {
                 Some(c) => Value::str(&c.to_string()),
                 None => return Err(rt(format!("{} isn't a character code", int(&a[0])), span)),
             },
 
-            "string.fixed" | "string.sci" | "string.full" => {
+            Extern::StringFixed | Extern::StringSci | Extern::StringFull => {
                 use crate::value::NumFormat;
                 let format = match name {
-                    "string.sci" => NumFormat::Exp(None),
-                    "string.full" => NumFormat::Full,
+                    Extern::StringSci => NumFormat::Exp(None),
+                    Extern::StringFull => NumFormat::Full,
                     _ => {
                         let d = int(&a[1]);
                         if !(0..=NumFormat::MAX_DIGITS as i64).contains(&d) {
@@ -451,7 +290,7 @@ impl Interpreter {
                 }
             }
 
-            "string.pad_left" | "string.pad_right" => {
+            Extern::StringPadLeft | Extern::StringPadRight => {
                 let fill = text(&a[2]);
                 let mut fill_chars = fill.chars();
                 let c = match (fill_chars.next(), fill_chars.next()) {
@@ -470,7 +309,7 @@ impl Interpreter {
                         span,
                     ));
                 }
-                let align = if name == "string.pad_left" {
+                let align = if name == Extern::StringPadLeft {
                     crate::value::Align::Right
                 } else {
                     crate::value::Align::Left
@@ -484,8 +323,8 @@ impl Interpreter {
             }
 
             // ---------- std.list ----------
-            "list.sort" => Value::Array(items(&a[0], span)?.sorted(compare)),
-            "list.sort_by" => {
+            Extern::ListSort => Value::Array(items(&a[0], span)?.sorted(compare)),
+            Extern::ListSortBy => {
                 let xs = items(&a[0], span)?;
                 let mut keyed = Vec::with_capacity(xs.len());
                 for x in xs.iter() {
@@ -496,32 +335,32 @@ impl Interpreter {
                 keyed.sort_by(|p, q| compare(&p.0, &q.0));
                 Value::Array(keyed.into_iter().map(|(_, x)| x).collect())
             }
-            "list.reverse" => Value::Array(items(&a[0], span)?.reversed()),
-            "list.slice" => {
+            Extern::ListReverse => Value::Array(items(&a[0], span)?.reversed()),
+            Extern::ListSlice => {
                 let v = items(&a[0], span)?;
                 let (x, y) = bounds(int(&a[1]), int(&a[2]), v.len());
                 Value::Array(v.slice(x..y))
             }
-            "list.concat" => {
+            Extern::ListConcat => {
                 let mut v = items(&a[0], span)?;
                 v.extend(&items(&a[1], span)?);
                 Value::Array(v)
             }
-            "list.zip" => {
+            Extern::ListZip => {
                 let (x, y) = (items(&a[0], span)?, items(&a[1], span)?);
                 Value::array(x.iter().zip(y.iter()).map(|(p, q)| pair(p, q)).collect())
             }
-            "list.enumerate" => Value::array(
+            Extern::ListEnumerate => Value::array(
                 items(&a[0], span)?
                     .iter()
                     .enumerate()
                     .map(|(i, x)| pair(Value::Int(i as i64), x))
                     .collect(),
             ),
-            "list.any" | "list.all" | "list.find" | "list.index_of" => {
+            Extern::ListAny | Extern::ListAll | Extern::ListFind | Extern::ListIndexOf => {
                 // Borrowed, not copied: an answer at element i costs i steps.
                 let xs = items(&a[0], span)?;
-                let want = name != "list.all";
+                let want = name != Extern::ListAll;
                 for (i, x) in xs.iter().enumerate() {
                     let hit = match self.call_value(a[1].clone(), vec![x.clone()], span)? {
                         Value::Bool(b) => b,
@@ -529,22 +368,22 @@ impl Interpreter {
                     };
                     if hit == want {
                         return Ok(match name {
-                            "list.any" => Value::Bool(true),
-                            "list.all" => Value::Bool(false),
-                            "list.find" => self.some(x),
+                            Extern::ListAny => Value::Bool(true),
+                            Extern::ListAll => Value::Bool(false),
+                            Extern::ListFind => self.some(x),
                             _ => self.some(Value::Int(i as i64)),
                         });
                     }
                 }
                 match name {
-                    "list.any" => Value::Bool(false),
-                    "list.all" => Value::Bool(true),
+                    Extern::ListAny => Value::Bool(false),
+                    Extern::ListAll => Value::Bool(true),
                     _ => self.none(),
                 }
             }
-            "list.sum" | "list.product" => {
+            Extern::ListSum | Extern::ListProduct => {
                 let xs = items(&a[0], span)?;
-                let sum = name == "list.sum";
+                let sum = name == Extern::ListSum;
                 let start = if sum { 0 } else { 1 };
                 // An empty array: the checker's hidden last argument names
                 // the result type (see `Checker::add_zero_type`).
@@ -570,7 +409,7 @@ impl Interpreter {
                 };
                 total.ok_or_else(|| rt("integer overflow", span))?
             }
-            "list.unique" => {
+            Extern::ListUnique => {
                 let xs = items(&a[0], span)?;
                 if let View::Int(v) = xs.view() {
                     let mut seen = std::collections::HashSet::new();
@@ -600,17 +439,17 @@ impl Interpreter {
                 }
                 Value::array(out)
             }
-            "list.flatten" => Value::Array(items(&a[0], span)?.flattened()),
-            "list.take" | "list.drop" => {
+            Extern::ListFlatten => Value::Array(items(&a[0], span)?.flattened()),
+            Extern::ListTake | Extern::ListDrop => {
                 let v = items(&a[0], span)?;
                 let n = int(&a[1]).clamp(0, v.len() as i64) as usize;
-                Value::Array(if name == "list.take" {
+                Value::Array(if name == Extern::ListTake {
                     v.slice(0..n)
                 } else {
                     v.slice(n..v.len())
                 })
             }
-            "list.chunks" => {
+            Extern::ListChunks => {
                 let n = int(&a[1]);
                 if n <= 0 {
                     return Err(rt(
@@ -621,7 +460,7 @@ impl Interpreter {
                 let v = items(&a[0], span)?;
                 Value::Array(v.chunks(n as usize))
             }
-            "list.set_at" => {
+            Extern::ListSetAt => {
                 let mut v = items(&a[0], span)?;
                 let i = int(&a[1]);
                 if i < 0 || i as usize >= v.len() {
@@ -633,19 +472,19 @@ impl Interpreter {
                 v.set(i as usize, a[2].clone());
                 Value::Array(v)
             }
-            "list.repeat" => {
+            Extern::ListRepeat => {
                 let n = repeat_count(int(&a[1]), 1, "a value", span)?;
                 Value::Array(Array::repeat(a[0].clone(), n))
             }
 
             // ---------- std.map ----------
-            "map.entries" => Value::Array(items(&a[0], span)?),
-            "map.merge" => match (&a[0], &a[1]) {
+            Extern::MapEntries => Value::Array(items(&a[0], span)?),
+            Extern::MapMerge => match (&a[0], &a[1]) {
                 // The second map's values win.
                 (Value::Map(x), Value::Map(y)) => Value::Map(y.clone().union(x.clone())),
                 _ => return Err(rt("`merge` needs two maps", span)),
             },
-            "map.from_entries" => {
+            Extern::MapFromEntries => {
                 let mut m = imbl::OrdMap::new();
                 for e in items(&a[0], span)?.iter() {
                     if let Value::Tuple(kv) = e {
@@ -656,28 +495,28 @@ impl Interpreter {
             }
 
             // ---------- std.math ----------
-            "math.floor" => Value::Float(float(&a[0]).floor()),
-            "math.ceil" => Value::Float(float(&a[0]).ceil()),
-            "math.round" => Value::Float(float(&a[0]).round()),
-            "math.trunc" => Value::Float(float(&a[0]).trunc()),
+            Extern::MathFloor => Value::Float(float(&a[0]).floor()),
+            Extern::MathCeil => Value::Float(float(&a[0]).ceil()),
+            Extern::MathRound => Value::Float(float(&a[0]).round()),
+            Extern::MathTrunc => Value::Float(float(&a[0]).trunc()),
             // IEEE 754: the log of 0 is -inf, of a negative number NaN.
-            "math.log" | "math.log2" | "math.log10" => {
+            Extern::MathLog | Extern::MathLog2 | Extern::MathLog10 => {
                 let x = float(&a[0]);
                 Value::Float(match name {
-                    "math.log" => x.ln(),
-                    "math.log2" => x.log2(),
+                    Extern::MathLog => x.ln(),
+                    Extern::MathLog2 => x.log2(),
                     _ => x.log10(),
                 })
             }
-            "math.sin" => Value::Float(float(&a[0]).sin()),
-            "math.cos" => Value::Float(float(&a[0]).cos()),
-            "math.tan" => Value::Float(float(&a[0]).tan()),
-            "math.asin" => Value::Float(float(&a[0]).asin()),
-            "math.acos" => Value::Float(float(&a[0]).acos()),
-            "math.atan" => Value::Float(float(&a[0]).atan()),
-            "math.atan2" => Value::Float(float(&a[0]).atan2(float(&a[1]))),
-            "math.hypot" => Value::Float(float(&a[0]).hypot(float(&a[1]))),
-            "math.clamp" => {
+            Extern::MathSin => Value::Float(float(&a[0]).sin()),
+            Extern::MathCos => Value::Float(float(&a[0]).cos()),
+            Extern::MathTan => Value::Float(float(&a[0]).tan()),
+            Extern::MathAsin => Value::Float(float(&a[0]).asin()),
+            Extern::MathAcos => Value::Float(float(&a[0]).acos()),
+            Extern::MathAtan => Value::Float(float(&a[0]).atan()),
+            Extern::MathAtan2 => Value::Float(float(&a[0]).atan2(float(&a[1]))),
+            Extern::MathHypot => Value::Float(float(&a[0]).hypot(float(&a[1]))),
+            Extern::MathClamp => {
                 if compare(&a[1], &a[2]).is_gt() {
                     return Err(rt(
                         format!(
@@ -698,10 +537,10 @@ impl Interpreter {
                     a[0].clone()
                 }
             }
-            "math.is_nan" => Value::Bool(is_nan(&a[0])),
-            "math.is_inf" => Value::Bool(float(&a[0]).is_infinite()),
-            "math.is_finite" => Value::Bool(float(&a[0]).is_finite()),
-            "math.sign" => match &a[0] {
+            Extern::MathIsNan => Value::Bool(is_nan(&a[0])),
+            Extern::MathIsInf => Value::Bool(float(&a[0]).is_infinite()),
+            Extern::MathIsFinite => Value::Bool(float(&a[0]).is_finite()),
+            Extern::MathSign => match &a[0] {
                 Value::Int(n) => Value::Int(n.signum()),
                 Value::F32(x) => Value::F32(if *x == 0.0 { 0.0 } else { x.signum() }),
                 v => {
@@ -709,12 +548,12 @@ impl Interpreter {
                     Value::Float(if x == 0.0 { 0.0 } else { x.signum() })
                 }
             },
-            "math.div" | "math.mod" => {
+            Extern::MathDiv | Extern::MathMod => {
                 let (x, y) = (int(&a[0]), int(&a[1]));
                 if y == 0 {
                     return Err(rt("division by zero", span));
                 }
-                let r = if name == "math.div" {
+                let r = if name == Extern::MathDiv {
                     x.checked_div_euclid(y)
                 } else {
                     x.checked_rem_euclid(y)
@@ -723,28 +562,28 @@ impl Interpreter {
             }
 
             // ---------- std.bits ----------
-            "bits.band" => Value::Int(int(&a[0]) & int(&a[1])),
-            "bits.bor" => Value::Int(int(&a[0]) | int(&a[1])),
-            "bits.bxor" => Value::Int(int(&a[0]) ^ int(&a[1])),
-            "bits.bnot" => Value::Int(!int(&a[0])),
-            "bits.shl" | "bits.shr" | "bits.ushr" => {
+            Extern::BitsBand => Value::Int(int(&a[0]) & int(&a[1])),
+            Extern::BitsBor => Value::Int(int(&a[0]) | int(&a[1])),
+            Extern::BitsBxor => Value::Int(int(&a[0]) ^ int(&a[1])),
+            Extern::BitsBnot => Value::Int(!int(&a[0])),
+            Extern::BitsShl | Extern::BitsShr | Extern::BitsUshr => {
                 let (x, n) = (int(&a[0]), int(&a[1]));
                 let n = shift_amount(n).map_err(|m| rt(m, span))?;
                 Value::Int(match name {
-                    "bits.shl" => x << n,
-                    "bits.shr" => x >> n,
+                    Extern::BitsShl => x << n,
+                    Extern::BitsShr => x >> n,
                     _ => ((x as u64) >> n) as i64,
                 })
             }
-            "bits.wrapping_add" => Value::Int(int(&a[0]).wrapping_add(int(&a[1]))),
-            "bits.wrapping_sub" => Value::Int(int(&a[0]).wrapping_sub(int(&a[1]))),
-            "bits.wrapping_mul" => Value::Int(int(&a[0]).wrapping_mul(int(&a[1]))),
-            "bits.count_ones" => Value::Int(int(&a[0]).count_ones() as i64),
-            "bits.leading_zeros" => Value::Int(int(&a[0]).leading_zeros() as i64),
-            "bits.trailing_zeros" => Value::Int(int(&a[0]).trailing_zeros() as i64),
+            Extern::BitsWrappingAdd => Value::Int(int(&a[0]).wrapping_add(int(&a[1]))),
+            Extern::BitsWrappingSub => Value::Int(int(&a[0]).wrapping_sub(int(&a[1]))),
+            Extern::BitsWrappingMul => Value::Int(int(&a[0]).wrapping_mul(int(&a[1]))),
+            Extern::BitsCountOnes => Value::Int(int(&a[0]).count_ones() as i64),
+            Extern::BitsLeadingZeros => Value::Int(int(&a[0]).leading_zeros() as i64),
+            Extern::BitsTrailingZeros => Value::Int(int(&a[0]).trailing_zeros() as i64),
 
             // ---------- std.random ----------
-            "random.mix" => {
+            Extern::RandomMix => {
                 // SplitMix64: the next number and the next state.
                 let state = (int(&a[0]) as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
                 let mut z = state;
@@ -753,7 +592,7 @@ impl Interpreter {
                 z ^= z >> 31;
                 pair(Value::Int((z >> 1) as i64), Value::Int(state as i64))
             }
-            "random.random_seed" => {
+            Extern::RandomRandomSeed => {
                 let nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos() as u64)
@@ -763,18 +602,18 @@ impl Interpreter {
                 Value::Int((std::hash::Hasher::finish(&h) >> 1) as i64)
             }
             // ---------- std.io ----------
-            "io.print" => {
+            Extern::IoPrint => {
                 self.rt
                     .write_text(text(&a[0]))
                     .map_err(|e| rt(e.to_string(), span))?;
                 Value::Unit
             }
-            "io.eprint" => {
+            Extern::IoEprint => {
                 self.rt.flush();
                 eprintln!("{}", text(&a[0]));
                 Value::Unit
             }
-            "io.read_line" => {
+            Extern::IoReadLine => {
                 if IN_WORKER.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(rt(
                         "an isolated pod has no input to read: read it in the main program and pass it to the pod",
@@ -794,14 +633,14 @@ impl Interpreter {
             }
 
             // ---------- std.fs ----------
-            "fs.read_file" => match std::fs::read_to_string(text(&a[0])) {
+            Extern::FsReadFile => match std::fs::read_to_string(text(&a[0])) {
                 Ok(t) => self.ok(Value::str(&t)),
                 Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
             },
-            "fs.write_file" | "fs.append_file" => {
+            Extern::FsWriteFile | Extern::FsAppendFile => {
                 use std::io::Write;
                 let path = text(&a[0]);
-                let r = if name == "fs.write_file" {
+                let r = if name == Extern::FsWriteFile {
                     std::fs::write(path, text(&a[1]))
                 } else {
                     std::fs::OpenOptions::new()
@@ -815,8 +654,8 @@ impl Interpreter {
                     Err(e) => self.err(Value::str(&io_error(e, path))),
                 }
             }
-            "fs.exists" => Value::Bool(std::path::Path::new(text(&a[0])).exists()),
-            "fs.list_dir" => match std::fs::read_dir(text(&a[0])) {
+            Extern::FsExists => Value::Bool(std::path::Path::new(text(&a[0])).exists()),
+            Extern::FsListDir => match std::fs::read_dir(text(&a[0])) {
                 Ok(entries) => {
                     let mut names: Vec<String> = entries
                         .filter_map(|e| e.ok())
@@ -827,7 +666,7 @@ impl Interpreter {
                 }
                 Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
             },
-            "fs.remove" => {
+            Extern::FsRemove => {
                 let path = std::path::Path::new(text(&a[0]));
                 // `symlink_metadata`: a link to a folder is removed as a
                 // link (the folder stays), not as a folder.
@@ -844,24 +683,24 @@ impl Interpreter {
             }
 
             // ---------- std.env ----------
-            "env.args" => {
+            Extern::EnvArgs => {
                 let args = program_args();
                 strs(args.iter().map(String::as_str))
             }
-            "env.env" => match std::env::var(text(&a[0])) {
+            Extern::EnvEnv => match std::env::var(text(&a[0])) {
                 Ok(v) => self.some(Value::str(&v)),
                 Err(_) => self.none(),
             },
 
             // ---------- std.time ----------
-            "time.now" => Value::Float(
+            Extern::TimeNow => Value::Float(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs_f64())
                     .unwrap_or(0.0),
             ),
-            "time.clock" => Value::Float(self.rt.start.elapsed().as_secs_f64()),
-            "time.sleep" => {
+            Extern::TimeClock => Value::Float(self.rt.start.elapsed().as_secs_f64()),
+            Extern::TimeSleep => {
                 let s = float(&a[0]);
                 if !(0.0..=1e9).contains(&s) {
                     return Err(rt(format!("can't sleep for {s} seconds"), span));
@@ -871,7 +710,7 @@ impl Interpreter {
             }
 
             // ---------- std.pod ----------
-            "pods.await_any" => {
+            Extern::PodsAwaitAny => {
                 let cells: Vec<_> = items(&a[0], span)?
                     .iter()
                     .filter_map(|v| match v {
@@ -892,7 +731,7 @@ impl Interpreter {
                     cells[0].wait_done_for(std::time::Duration::from_millis(1));
                 }
             }
-            "pods.await_timeout" => {
+            Extern::PodsAwaitTimeout => {
                 let Value::Future(cell) = &a[0] else {
                     return Err(rt("`await_timeout` needs a future", span));
                 };
@@ -904,12 +743,11 @@ impl Interpreter {
                     self.none()
                 }
             }
-            "pods.cores" => Value::Int(
+            Extern::PodsCores => Value::Int(
                 std::thread::available_parallelism()
                     .map(|n| n.get() as i64)
                     .unwrap_or(1),
             ),
-            other => return Err(rt(format!("no built-in `{other}`"), span)),
         })
     }
 }

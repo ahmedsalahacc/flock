@@ -424,6 +424,7 @@ impl Parser {
                     type_params,
                     bounds,
                     intrinsic: true,
+                    native: None,
                     params,
                     ret,
                     body: Block {
@@ -568,6 +569,7 @@ impl Parser {
             type_params: Vec::new(),
             bounds: Vec::new(),
             intrinsic: false,
+                    native: None,
             params,
             ret,
             body,
@@ -1481,6 +1483,7 @@ impl Parser {
             type_params: Vec::new(),
             bounds: Vec::new(),
             intrinsic: false,
+                    native: None,
             params,
             ret: None,
             body,

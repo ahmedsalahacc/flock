@@ -7,6 +7,7 @@
 pub mod array;
 pub mod ast;
 pub mod bench;
+pub mod builtins;
 pub mod check;
 pub mod error;
 pub mod gpu;

@@ -13,6 +13,7 @@
 //!   the only reference and `push` on one of its fields grows in place (#30).
 
 use crate::ast::VariantPats;
+use crate::builtins::Builtin;
 use crate::ast::{
     BinOp, Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, Stmt, StmtKind,
 };
@@ -102,7 +103,7 @@ pub fn growth<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, Growth<'a
                 return None;
             }
             match res {
-                Res::Builtin("push") => Some((xs, Growth::Item(added))),
+                Res::Builtin(Builtin::Push) => Some((xs, Growth::Item(added))),
                 Res::Global(_) if name == "std.list.concat" => {
                     Some((xs, Growth::Arrays(vec![added])))
                 }
