@@ -1,0 +1,43 @@
+// Calls use GPU buffers again, with old data in them. Every kind of kernel,
+// with lengths that go up and down so arrays share buffers larger than they
+// are. Each result must be what the function gives inline.
+
+fn scaled(xs: [f32], k: f32) -> [f32] { return map(xs, (x) => x * k) }
+fn sums(xs: [f32], ys: [f32]) -> [f32] { return zip_with(xs, ys, (x, y) => x + y) }
+fn ones(xs: [f32]) -> [f32] { return map(xs, (x) => 1.0) }
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+fn top(xs: [f32]) -> f32 { return reduce(xs, max) }
+fn squares(xs: [f32]) -> f32 { return reduce(map(xs, (x) => x * x), (a, b) => a + b) }
+fn half_length(xs: [f32]) -> f32 { return f32(len(xs)) * 0.5 }
+fn centered(xs: [f32]) -> [f32] {
+  let low = reduce(xs, min)
+  let high = reduce(xs, max)
+  return map(xs, (x) => x - (low + high) * 0.5)
+}
+
+// One, two and three reduction passes.
+let lengths = [70000, 3, 1, 300, 257, 256, 255, 100, 65537, 65536, 2, 5000, 4097]
+for round in 0..3 {
+  var good = 0
+  for n in lengths {
+    let xs: [f32] = map(0..n, (i) => f32((i * 7 + round) % 50 - 20))
+    assert(await pod[gpu] scaled(xs, 0.5) == scaled(xs, 0.5))
+    assert(await pod[gpu] sums(xs, xs) == sums(xs, xs))
+    assert(await pod[gpu] ones(xs) == ones(xs))
+    assert(await pod[gpu] total(xs) == total(xs))
+    assert(await pod[gpu] top(xs) == top(xs))
+    assert(await pod[gpu] squares(xs) == squares(xs))
+    assert(await pod[gpu] half_length(xs) == half_length(xs))
+    assert(await pod[gpu] centered(xs) == centered(xs))
+    // Results that stay on the GPU while other calls take buffers.
+    let a = pod[gpu] scaled(xs, 2.0)
+    let b = pod[gpu] ones(xs)
+    let c = pod[gpu] sums(a, b)
+    let d = pod[gpu] scaled(c, pod[gpu] half_length(a))
+    assert(await d == scaled(sums(scaled(xs, 2.0), ones(xs)), half_length(xs)))
+    assert(await a == scaled(xs, 2.0))
+    good = good + 1
+  }
+  let none: [f32] = []
+  show(good, await pod[gpu] scaled(none, 2.0), await pod[gpu] half_length(none))
+}
