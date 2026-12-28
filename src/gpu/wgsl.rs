@@ -272,6 +272,7 @@ mod tests {
             }],
             result: GResult::Array(2),
             helpers: vec![],
+            kernels: Default::default(),
         }
     }
 

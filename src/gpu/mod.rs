@@ -10,13 +10,15 @@
 //!
 //! Scalars (parameters, reduction results, array lengths) live in one small
 //! "scalars" buffer that every kernel can read. [`wgsl`] turns steps into
-//! shader code; [`device`] runs them with `wgpu`.
+//! shader code; [`device`] runs them with `wgpu`, reusing buffers from
+//! `pool`.
 //!
 //! GPU code can call other functions declared with `fn` when they only
 //! compute on single `f32` / `bool` values (see [`Helper`]). Each one becomes
 //! a WGSL function that the kernels call.
 
 pub mod device;
+mod pool;
 pub mod wgsl;
 
 use std::collections::HashMap;
@@ -289,6 +291,8 @@ pub struct GpuFn {
     pub result: GResult,
     /// The functions the kernels call, each a WGSL function.
     pub helpers: Vec<Helper>,
+    /// The kernels on the GPU, once they've run.
+    pub kernels: device::Kernels,
 }
 
 impl GpuFn {
@@ -412,6 +416,7 @@ pub fn compile(def: &FnDef, params: &[Ty], ret: &Ty, fns: &dyn FnLookup) -> CRes
             steps: Vec::new(),
             result: GResult::Scalar(GExpr::Const(0.0)),
             helpers: Vec::new(),
+            kernels: Default::default(),
         },
     };
     let mut env: HashMap<String, Val> = HashMap::new();
