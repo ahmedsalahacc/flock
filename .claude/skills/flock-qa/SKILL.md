@@ -210,12 +210,15 @@ How:
   posted review.
 
 A QA agent started by another session and told not to post hands the
-list of issues to open back to that session, which opens them.
+list of issues to open, and its review, back to that session, which opens
+the issues and posts the review.
 
 ## 6. Posting on GitHub
 
-Issues for bugs are always opened (see "Record every bug in an issue").
-Reviews are posted only when the user asks. Post one review per PR with `event: COMMENT`
+Every finished review is posted, without asking first, and so are the
+issues for its bugs (see "Record every bug in an issue"): open the issues
+first so the review can link them. A re-review is posted as a new review.
+Post one review per PR with `event: COMMENT`
 (the author's own PRs can't be approved or blocked), using
 `gh api repos/{owner}/{repo}/pulls/N/reviews` with a JSON body:
 
