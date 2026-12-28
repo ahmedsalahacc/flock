@@ -122,10 +122,11 @@ impl Interpreter {
             run,
             what,
             done,
-            queued: Instant::now(),
+            started: Instant::now(),
             live,
+            queued: false,
         };
-        self.rt.pool.add(pod, |task| cell.set_task(task));
+        pool::add(pod, &cell);
         Ok(Value::Future(cell))
     }
 
@@ -225,8 +226,10 @@ pub struct Pod {
     run: How,
     what: String,
     done: CompleteOnDrop,
-    queued: Instant,
+    started: Instant,
     live: LivePod,
+    /// Has the pool got it? Not before its arguments are ready.
+    pub(super) queued: bool,
 }
 
 /// Where a pod runs, with what it takes there.
@@ -239,6 +242,32 @@ enum How {
 impl Pod {
     pub(super) fn pool(&self) -> &Pool {
         &self.interp.rt.pool
+    }
+
+    /// The futures it waits for before it runs.
+    pub(super) fn waits_for(&self) -> impl Iterator<Item = &Arc<FutureCell>> {
+        self.args
+            .iter()
+            .zip(&self.waits)
+            .filter_map(|(v, wait)| match v {
+                Value::Future(cell) if *wait => Some(cell),
+                _ => None,
+            })
+    }
+
+    /// What it has to wait for next: `None` if it can run. That's also so
+    /// once an argument has failed, if those before it are done: the pod
+    /// fails with that error, without waiting for the rest.
+    pub(super) fn next_wait(&self) -> Option<&Arc<FutureCell>> {
+        for cell in self.waits_for() {
+            if !cell.is_done() {
+                return Some(cell);
+            }
+            if cell.has_failed() {
+                return None;
+            }
+        }
+        None
     }
 
     /// It can't run: whoever awaits it gets this error.
@@ -271,7 +300,7 @@ impl Pod {
             args,
             run,
             done,
-            queued,
+            started,
             live,
             ..
         } = self;
@@ -283,7 +312,7 @@ impl Pod {
             format!(
                 "pod #{} {how} after {:.1} ms",
                 done.cell.id,
-                queued.elapsed().as_secs_f64() * 1000.0
+                started.elapsed().as_secs_f64() * 1000.0
             )
         });
         let failed = r.is_err();
@@ -299,8 +328,8 @@ impl Pod {
 
     fn call(&mut self, running_since: &mut Instant) -> Result<Value, FlockError> {
         let span = self.done.span;
-        // Wait for future arguments; a pod[gpu] result stays on the GPU when
-        // it goes to another pod[gpu].
+        // Its future arguments are ready; a pod[gpu] result stays on the GPU
+        // when it goes to another pod[gpu].
         let to_gpu = matches!(self.run, How::Gpu(_));
         let mut args = Vec::with_capacity(self.args.len());
         for (v, wait) in std::mem::take(&mut self.args).into_iter().zip(&self.waits) {
@@ -347,7 +376,9 @@ impl Pod {
 /// Waits for a pod, running it here if nobody has started it. A pod[gpu]'s
 /// result stays on the GPU.
 fn wait_ready(cell: &FutureCell) -> crate::value::Ready {
-    cell.run_here();
+    if !cell.is_done() {
+        pool::run_here(cell);
+    }
     match cell.value_now() {
         Some(r) => crate::value::Ready::Value(r),
         None => pool::blocking(|| cell.wait_ready()),

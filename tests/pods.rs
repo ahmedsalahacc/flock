@@ -334,6 +334,25 @@ fn with_futures(kind: int, seed: int, fs: [Future[int]]) -> int {
 fn three_of(x: int) -> int { return leaf(await pod[thread] slow(x)) }
 fn with_values(kind: int, seed: int, a: int, b: int) -> int { return plain(kind, seed, [a, b]) }
 
+// Pods that wait for their arguments: a chain of them, awaited at once, and
+// some that take a pod that fails.
+fn broken(x: int) -> int { if x % 2 == 0 { time.sleep(0.001) }
+return x % 0 }
+fn pick(a: int, b: int, c: int) -> int { return a }
+fn chained(seed: int, f: Future[int], g: Future[int]) -> int {
+  let a = pod[thread] with_values(0, seed, f, g)
+  let b = pod[thread] with_values(0, seed, a, f)
+  let c = pod[thread] with_values(0, seed, pod[thread] slow(b), a)
+  let bad = await pod[thread] pick(a, pod[thread] broken(seed), c) else 0 - 7
+  if bad != 0 - 7 { return bad }
+  return await c
+}
+fn chained_plain(seed: int, f: int, g: int) -> int {
+  let a = plain(0, seed, [f, g])
+  let b = plain(0, seed, [a, f])
+  return plain(0, seed, [leaf(b), a])
+}
+
 fn graph(seed: int, size: int) -> int {
   var rng = random.new(seed)
   var fs = [pod[thread] leaf(seed)]
@@ -352,7 +371,11 @@ fn graph(seed: int, size: int) -> int {
     }
     let mine = map(deps, (d) => fs[d])
     let known = map(deps, (d) => values[d])
-    if kind == 4 {
+    if i % 7 == 0 {
+      let (f, g) = (mine[0], mine[len(mine) - 1])
+      fs = push(fs, pod[thread] chained(i, f, g))
+      values = push(values, chained_plain(i, known[0], known[len(known) - 1]))
+    } else if kind == 4 {
       let two = [known[0], known[len(known) - 1]]
       fs = push(fs, pod[thread] with_values(i % 3, i, mine[0], mine[len(mine) - 1]))
       values = push(values, plain(i % 3, i, two))
@@ -377,6 +400,45 @@ for seed in 0..15 {
 ";
     let expected: Vec<String> = (0..15).map(|seed| format!("{seed} 0 0")).collect();
     check("graphs", src, &expected.join("\n"));
+}
+
+// The error of a pod that others take as an argument reaches all of them,
+// in the order of the arguments, with the same notes as ever. A pod with an
+// argument that failed doesn't wait for those after it.
+#[test]
+fn errors_go_through_arguments() {
+    let src = "import std.time
+fn bad(x: int) -> int { return x % 0 }
+fn nap(x: int) -> int { time.sleep(3.0)
+return x }
+fn inc(x: int) -> int { return x + 1 }
+fn first(a: int, b: int) -> int { return a }
+var f = pod[thread] bad(1)
+for i in 0..200 { f = pod[thread] inc(f) }
+show(await f else 0 - 1)
+let start = clock()
+show(await pod[thread] first(pod[thread] bad(1), pod[thread] nap(1)) else 0 - 2, clock() - start < 2.0)
+let g = pod[thread] inc(pod[thread] bad(2))
+show(await pod[thread] inc(g))
+";
+    for run in RUNS {
+        let mut p = Program::start("arg-errors", src, run, 60);
+        assert_eq!(p.line().as_deref(), Some("-1"));
+        assert_eq!(p.line().as_deref(), Some("-2 true"));
+        assert_eq!(p.line(), None);
+        assert!(!p.child.wait().unwrap().success());
+        let errors = p.errors.join().unwrap();
+        let _ = std::fs::remove_file(&p.file);
+        assert!(errors.contains("division by zero"), "{errors}");
+        let waited = errors.matches("whose result this pod (line 13)").count();
+        let waited = waited + errors.matches("whose result this pod (line 12)").count();
+        assert_eq!(waited, 2, "{errors}");
+        assert!(
+            errors.contains("started at line 13 and awaited at line 13"),
+            "{errors}"
+        );
+        assert!(!errors.contains("never awaited"), "{errors}");
+    }
 }
 
 /// How many threads a program starts for its pods. Not in a process of its
@@ -423,4 +485,15 @@ return i }
 for i in 0..20 { let _ = map(map(0..4, (i) => pod[thread] nap(i)), (p) => await p) }";
     let started = threads_started(naps);
     assert!(started <= 4 + cores, "{started} threads");
+
+    // Each pod that waited for its argument held a thread: 252 here.
+    let chain = "import std.time
+fn slow() -> int { time.sleep(0.2)
+return 0 }
+fn inc(x: int) -> int { return x + 1 }
+var f = pod[thread] slow()
+for i in 0..1000 { f = pod[thread] inc(f) }
+let n = await f";
+    let started = threads_started(chain);
+    assert!(started <= cores + 1, "{started} threads");
 }

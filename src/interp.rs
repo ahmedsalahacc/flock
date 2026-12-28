@@ -461,10 +461,15 @@ mod tests {
     /// Check and run `src` on a fresh interpreter (without waiting for pods
     /// at the end), returning the runtime so tests can inspect it.
     fn run_program(src: &str) -> Arc<Runtime> {
+        run_program_with(src, |_| ())
+    }
+
+    pub(super) fn run_program_with(src: &str, setup: impl FnOnce(&Runtime)) -> Arc<Runtime> {
         let mut program = crate::parser::parse(crate::lexer::lex(src).unwrap()).unwrap();
         let mut checker = crate::check::Checker::new(false);
         let out = checker.check_program(&mut program).unwrap();
         let rt = Runtime::new(Box::new(std::io::sink()), false);
+        setup(&rt);
         let mut interp = Interpreter::new(rt.clone());
         interp
             .run(

@@ -1,0 +1,17 @@
+// limit: 5s
+// `await_any` looked at its futures once a millisecond: 10 s here.
+import std.pods
+import std.time
+fn slow() -> int {
+  time.sleep(100.0)
+  return 1
+}
+fn quick(x: int) -> int { return x }
+let first = pod[thread] slow()
+var n = 0
+while n < 10000 {
+  let (i, v) = pods.await_any([first, pod[thread] quick(1)])
+  n = n + 1
+}
+show(n)
+exit(0)   // without waiting for `slow`
