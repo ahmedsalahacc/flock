@@ -25,24 +25,36 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 // An `[int]` or `[float]` takes 8 bytes per element and an `[f32]` 4, not
-// the 32 of a `Value`: kept in a variable, and (with room for the input and
-// the result) while a built-in makes it.
+// the 32 of a `Value`: kept in a variable, and at the peak while a built-in
+// makes it. Going through a range doesn't build it first, and sorting,
+// reversing and joining work on the numbers directly.
 #[test]
 fn numbers_in_arrays_take_their_own_size() {
     const N: usize = 1_000_000;
     // Room for the program itself and everything else.
     const OTHER: usize = 1_000_000;
     let mut session = flock::Session::new(Box::new(std::io::sink()), false, false);
-    session.run("let warm_up = [0]").expect("runs");
+    session
+        .run("import std.list\nlet xs = map(0..1_000_000, (i) => (i * 7919) % 1_000_003)\nlet fs = map(xs, (x) => float(x))\nlet parts = list.chunks(xs, 1000)")
+        .expect("runs");
     for (source, kept, making) in [
-        ("map(0..1_000_000, (i) => i)", 8, 16),
-        ("map(0..1_000_000, (i) => float(i))", 8, 16),
-        ("map(0..1_000_000, (i) => f32(i))", 4, 12),
-        ("filter(0..1_000_000, (i) => i >= 0)", 17, 33),
+        ("map(0..1_000_000, (i) => i)", 8, 8),
+        ("map(0..1_000_000, (i) => float(i))", 8, 8),
+        ("map(0..1_000_000, (i) => f32(i))", 4, 4),
+        ("fold(0..1_000_000, 0, (a, i) => a + i)", 0, 0),
+        // Growing: up to twice the room, and a copy while it moves.
+        ("filter(0..1_000_000, (i) => i >= 0)", 16, 24),
+        ("list.sort(xs)", 8, 8),
+        ("list.sort(fs)", 8, 8),
+        ("list.reverse(xs)", 8, 8),
+        ("list.concat(xs, xs)", 16, 16),
+        ("list.flatten(parts)", 8, 8),
+        // Also a set of the ints seen so far.
+        ("list.unique(xs)", 16, 48),
     ] {
         let before = LIVE.load(Relaxed);
         PEAK.store(before, Relaxed);
-        let name = format!("a{kept}_{making}_{}", source.len());
+        let name = format!("a{}", source.replace(|c: char| !c.is_alphanumeric(), "_"));
         session
             .run(&format!("let {name} = {source}"))
             .expect("runs");

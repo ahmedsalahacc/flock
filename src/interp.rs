@@ -1608,7 +1608,7 @@ impl Interpreter {
                 )),
             },
             "map" => {
-                let items = items(&args[0], span)?;
+                let items = elements(&args[0], span)?;
                 let mut out = Builder::new(items.len());
                 for v in items.iter() {
                     out.push(self.call_value(args[1].clone(), vec![v], span)?);
@@ -1616,7 +1616,7 @@ impl Interpreter {
                 Ok(Value::Array(out.finish()))
             }
             "filter" => {
-                let items = items(&args[0], span)?;
+                let items = elements(&args[0], span)?;
                 let mut out = Builder::new(0);
                 for v in items.iter() {
                     if self
@@ -1629,7 +1629,7 @@ impl Interpreter {
                 Ok(Value::Array(out.finish()))
             }
             "reduce" => {
-                let items = items(&args[0], span)?;
+                let items = elements(&args[0], span)?;
                 let Some(first) = items.first() else {
                     return Err(rt(
                         "`reduce` of an empty array (use `fold` with a starting value)",
@@ -1642,13 +1642,10 @@ impl Interpreter {
                 if let (Value::F32(_), Value::Func(f)) = (&first, &args[1]) {
                     use crate::gpu::{lambda_reduction_op, tree_reduce_f32, RedOp};
                     if let Some(op @ (RedOp::Sum | RedOp::Product)) = lambda_reduction_op(&f.def) {
-                        let xs: Option<Vec<f32>> = items
-                            .iter()
-                            .map(|v| match v {
-                                Value::F32(x) => Some(x),
-                                _ => None,
-                            })
-                            .collect();
+                        let xs = match &items {
+                            Elements::Array(a) => crate::gpu::device::to_f32s(a).ok(),
+                            Elements::Range(..) => None,
+                        };
                         if let Some(xs) = xs {
                             return Ok(Value::F32(tree_reduce_f32(&xs, op)));
                         }
@@ -1662,7 +1659,7 @@ impl Interpreter {
             }
             "fold" => {
                 let mut acc = args[1].clone();
-                for v in items(&args[0], span)?.iter() {
+                for v in elements(&args[0], span)?.iter() {
                     acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
                 }
                 Ok(acc)
@@ -1743,7 +1740,9 @@ impl Interpreter {
                     ))
                 }
             }
-            "set" => Ok(Value::Set(items(&args[0], span)?.iter().map(Key).collect())),
+            "set" => Ok(Value::Set(
+                elements(&args[0], span)?.iter().map(Key).collect(),
+            )),
             "get" => match (&args[0], &args[1]) {
                 (Value::Map(m), k) => Ok(match m.get(&Key(k.clone())) {
                     Some(v) => self.some(v.clone()),
@@ -1783,7 +1782,7 @@ impl Interpreter {
                 }
             })),
             "keys" | "values" => match &args[0] {
-                Value::Map(m) => Ok(Value::array(if name == "keys" {
+                Value::Map(m) => Ok(Value::Array(if name == "keys" {
                     m.keys().map(|k| k.0.clone()).collect()
                 } else {
                     m.values().cloned().collect()
@@ -1802,8 +1801,8 @@ impl Interpreter {
                 _ => Err(rt(format!("`{name}` needs two sets"), span)),
             },
             "zip_with" => {
-                let xs = items(&args[0], span)?;
-                let ys = items(&args[1], span)?;
+                let xs = elements(&args[0], span)?;
+                let ys = elements(&args[1], span)?;
                 if xs.len() != ys.len() {
                     return Err(rt(
                         format!(
@@ -2061,15 +2060,66 @@ fn heap_id(v: &Value) -> Option<*const ()> {
     }
 }
 
+/// What a built-in goes through one element at a time.
+enum Elements {
+    Array(Array),
+    /// A range's ints, made as they're needed: building the array first
+    /// would take 8 bytes for each.
+    Range(i64, i64),
+}
+
+/// Like [`items`], for code that only goes through the elements in order.
+fn elements(v: &Value, span: Span) -> R<Elements> {
+    match v {
+        Value::Range(a, b) => {
+            check_range(*a, *b, span)?;
+            Ok(Elements::Range(*a, *a.max(b)))
+        }
+        v => items(v, span).map(Elements::Array),
+    }
+}
+
+impl Elements {
+    fn len(&self) -> usize {
+        match self {
+            Elements::Array(a) => a.len(),
+            Elements::Range(a, b) => (b - a) as usize,
+        }
+    }
+
+    fn get(&self, i: usize) -> Value {
+        match self {
+            Elements::Array(a) => a.get(i),
+            Elements::Range(a, _) => Value::Int(a + i as i64),
+        }
+    }
+
+    fn first(&self) -> Option<Value> {
+        (self.len() > 0).then(|| self.get(0))
+    }
+
+    fn iter(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+}
+
+/// Built-ins only go through ranges up to a size, so a mistake like
+/// `map(0..1_000_000_000_000, f)` is an error, not a program that never ends
+/// or runs out of memory.
+fn check_range(a: i64, b: i64, span: Span) -> R<()> {
+    if range_len(a, b).map_err(|e| rt(e, span))? > 100_000_000 {
+        return Err(rt("range is too large to turn into an array", span));
+    }
+    Ok(())
+}
+
 /// The elements of an array (that same array, not a copy), a range, a
-/// string, a map or a set.
+/// string, a map or a set, as an array.
 fn items(v: &Value, span: Span) -> R<Array> {
     match v {
         Value::Array(a) => Ok(a.clone()),
         Value::Range(a, b) => {
-            if range_len(*a, *b).map_err(|e| rt(e, span))? > 100_000_000 {
-                return Err(rt("range is too large to turn into an array", span));
-            }
+            check_range(*a, *b, span)?;
             Ok((*a..*b).map(Value::Int).collect())
         }
         Value::Str(s) => Ok(s.chars().map(|c| Value::str(&c.to_string())).collect()),

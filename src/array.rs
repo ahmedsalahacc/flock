@@ -17,6 +17,7 @@
 //! `FLOCK_ARRAYS=boxed` stores every array as `Value`s. The tests run every
 //! program both ways: the output must be the same.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -180,11 +181,24 @@ impl Array {
             *self = other.clone();
             return;
         }
+        /// In place if possible, else into a new `Vec` with room for both
+        /// (copying `v` first and growing it after would copy it twice).
+        fn join<T: Clone>(v: &mut Arc<Vec<T>>, w: &[T]) {
+            match Arc::get_mut(v) {
+                Some(v) => v.extend_from_slice(w),
+                None => {
+                    let mut both = Vec::with_capacity(v.len() + w.len());
+                    both.extend_from_slice(v);
+                    both.extend_from_slice(w);
+                    *v = Arc::new(both);
+                }
+            }
+        }
         match (&mut self.0, &other.0) {
-            (Store::Int(v), Store::Int(w)) => Arc::make_mut(v).extend_from_slice(w),
-            (Store::Float(v), Store::Float(w)) => Arc::make_mut(v).extend_from_slice(w),
-            (Store::F32(v), Store::F32(w)) => Arc::make_mut(v).extend_from_slice(w),
-            (Store::Values(v), Store::Values(w)) => Arc::make_mut(v).extend_from_slice(w),
+            (Store::Int(v), Store::Int(w)) => join(v, w),
+            (Store::Float(v), Store::Float(w)) => join(v, w),
+            (Store::F32(v), Store::F32(w)) => join(v, w),
+            (Store::Values(v), Store::Values(w)) => join(v, w),
             _ => other.iter().for_each(|x| self.push(x)),
         }
     }
@@ -230,6 +244,108 @@ impl Array {
         })
     }
 
+    /// The elements of the arrays in this one, in one array.
+    pub fn flattened(&self) -> Array {
+        /// Joins the parts into one `Vec` of the right size, or `None` if
+        /// `slice` can't read one of them.
+        fn join<'a, T: Clone + 'a>(
+            parts: &[&'a Array],
+            slice: impl Fn(&'a Store) -> Option<&'a [T]>,
+        ) -> Option<Arc<Vec<T>>> {
+            let mut out = Vec::with_capacity(parts.iter().map(|a| a.len()).sum());
+            for a in parts {
+                out.extend_from_slice(slice(&a.0)?);
+            }
+            Some(Arc::new(out))
+        }
+        let Store::Values(arrays) = &self.0 else {
+            return self.clone(); // no arrays inside
+        };
+        // Empty arrays store `Value`s whatever their type, so leave them out.
+        let parts: Vec<&Array> = arrays
+            .iter()
+            .filter_map(|v| match v {
+                Value::Array(a) if !a.is_empty() => Some(a),
+                _ => None,
+            })
+            .collect();
+        let Some(first) = parts.first() else {
+            return Array::of_values(Vec::new());
+        };
+        // All the parts have the same type, so the first one's storage.
+        let joined = match &first.0 {
+            Store::Values(_) => join(&parts, |s| match s {
+                Store::Values(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Values),
+            Store::Int(_) => join(&parts, |s| match s {
+                Store::Int(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Int),
+            Store::Float(_) => join(&parts, |s| match s {
+                Store::Float(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::Float),
+            Store::F32(_) => join(&parts, |s| match s {
+                Store::F32(v) => Some(&v[..]),
+                _ => None,
+            })
+            .map(Store::F32),
+        };
+        match joined {
+            Some(s) => Array(s),
+            // Parts of different types: see `Array::values_mut`.
+            None => parts.iter().flat_map(|a| a.iter()).collect(),
+        }
+    }
+
+    /// The elements from last to first.
+    pub fn reversed(&self) -> Array {
+        fn rev<T: Clone>(v: &[T]) -> Arc<Vec<T>> {
+            Arc::new(v.iter().rev().cloned().collect())
+        }
+        Array(match &self.0 {
+            Store::Values(v) => Store::Values(rev(v)),
+            Store::Int(v) => Store::Int(rev(v)),
+            Store::Float(v) => Store::Float(rev(v)),
+            Store::F32(v) => Store::F32(rev(v)),
+        })
+    }
+
+    /// The elements in order. `compare` orders `Value`s; numbers sort
+    /// without it, in the same order: -inf first, -0.0 before 0.0, NaN last.
+    pub fn sorted(&self, compare: impl FnMut(&Value, &Value) -> Ordering) -> Array {
+        /// Moves the NaNs to the end, then sorts what's before them.
+        fn floats<T: Copy>(
+            v: &[T],
+            is_nan: impl Fn(&T) -> bool,
+            compare: impl FnMut(&T, &T) -> Ordering,
+        ) -> Arc<Vec<T>> {
+            let mut out = Vec::with_capacity(v.len());
+            out.extend(v.iter().filter(|x| !is_nan(x)));
+            out.sort_unstable_by(compare);
+            out.extend(v.iter().filter(|x| is_nan(x)));
+            Arc::new(out)
+        }
+        Array(match &self.0 {
+            Store::Values(v) => {
+                let mut v = v.to_vec();
+                v.sort_by(compare);
+                Store::Values(Arc::new(v))
+            }
+            Store::Int(v) => {
+                let mut v = v.to_vec();
+                v.sort_unstable();
+                Store::Int(Arc::new(v))
+            }
+            Store::Float(v) => Store::Float(floats(v, |x| x.is_nan(), f64::total_cmp)),
+            Store::F32(v) => Store::F32(floats(v, |x| x.is_nan(), f32::total_cmp)),
+        })
+    }
+
     pub fn contains(&self, x: &Value) -> bool {
         match (&self.0, x) {
             (Store::Values(v), x) => v.iter().any(|y| y.equals(x)),
@@ -268,6 +384,23 @@ impl FromIterator<Value> for Array {
         out.finish()
     }
 }
+
+/// `Array::from(numbers)`: keeps the `Vec` as the array's storage.
+macro_rules! from_numbers {
+    ($number:ty, $kind:ident) => {
+        impl From<Vec<$number>> for Array {
+            fn from(items: Vec<$number>) -> Array {
+                if items.is_empty() || boxed() {
+                    return Array::of_values(items.into_iter().map(Value::$kind).collect());
+                }
+                Array(Store::$kind(Arc::new(items)))
+            }
+        }
+    };
+}
+from_numbers!(i64, Int);
+from_numbers!(f64, Float);
+from_numbers!(f32, F32);
 
 /// Builds an array one element at a time. Same result as pushing onto an
 /// empty array, but it can reserve the room up front.
@@ -506,5 +639,23 @@ mod tests {
     fn a_number_takes_its_own_size() {
         assert_eq!(std::mem::size_of::<Array>(), 16);
         assert_eq!(std::mem::size_of::<Value>(), 32);
+    }
+
+    // Sorting plain numbers must order them as sorting `Value`s does.
+    #[test]
+    fn numbers_sort_like_values() {
+        let compare = crate::interp::stdlib::compare;
+        let f = [2.5, f64::NAN, -0.0, 0.0, -f64::NAN, f64::INFINITY, -1.0];
+        let f = f.into_iter().chain([f64::NEG_INFINITY, 0.0, -0.0, 1e-320]);
+        let floats: Vec<Value> = f.clone().map(Value::Float).collect();
+        let f32s: Vec<Value> = f.map(|x| Value::F32(x as f32)).collect();
+        let ints = [3, i64::MIN, (1 << 53) + 1, 1 << 53, -1, i64::MAX, 3];
+        for values in [floats, f32s, ints.map(Value::Int).to_vec()] {
+            let typed: Array = values.iter().cloned().collect();
+            assert_ne!(kind(&typed), "values");
+            let boxed = Array::of_values(values);
+            assert_eq!(text(&typed.sorted(compare)), text(&boxed.sorted(compare)));
+            assert_eq!(text(&typed.reversed()), text(&boxed.reversed()));
+        }
     }
 }

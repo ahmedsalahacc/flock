@@ -1,6 +1,7 @@
 //! Running compiled GPU functions with `wgpu` (Vulkan, Metal, DX12 or
 //! OpenGL, whichever the machine has).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -326,17 +327,26 @@ impl Gpu {
         p
     }
 
-    fn storage(&self, data: &[f32]) -> wgpu::Buffer {
+    /// A buffer holding `data` (or one 0 if it's empty: a buffer can't be),
+    /// written straight into the buffer's memory.
+    fn storage(&self, data: &[f32]) -> Result<wgpu::Buffer, String> {
         let data = if data.is_empty() { &[0.0][..] } else { data };
-        let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: &bytes,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-            })
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: data.len() as u64 * 4,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        let mut view = buffer
+            .get_mapped_range_mut(..)
+            .map_err(|e| format!("copying an array to the GPU failed: {e}"))?;
+        let (words, _) = view.slice(..).into_chunks::<4>();
+        words.write_iter(data.iter().map(|x| x.to_le_bytes()));
+        drop(view); // before `unmap`
+        buffer.unmap();
+        Ok(buffer)
     }
 
     fn empty(&self, n: u32) -> wgpu::Buffer {
@@ -473,16 +483,11 @@ fn to_f32(v: &Value) -> Result<f32, String> {
     }
 }
 
-fn to_f32s(v: &Value) -> Result<Vec<f32>, String> {
-    match v {
-        Value::Array(items) => match items.view() {
-            View::F32(xs) => Ok(xs.to_vec()),
-            _ => items.iter().map(|v| to_f32(&v)).collect(),
-        },
-        other => Err(format!(
-            "pod[gpu] expected an [f32], got a {}",
-            other.type_name()
-        )),
+/// The numbers in an `[f32]`, copied only if they're stored as `Value`s.
+pub(crate) fn to_f32s(items: &Array) -> Result<Cow<'_, [f32]>, String> {
+    match items.view() {
+        View::F32(xs) => Ok(Cow::Borrowed(xs)),
+        _ => items.iter().map(|v| to_f32(&v)).collect(),
     }
 }
 
@@ -516,12 +521,10 @@ impl Resident {
         if self.scalar {
             return Ok(Value::F32(data.first().copied().unwrap_or(f32::NAN)));
         }
-        let value = Value::array(data.into_iter().map(Value::F32).collect());
+        let items = Array::from(data);
         // Passing this array to another pod[gpu] won't upload it again.
-        if let Value::Array(items) = &value {
-            gpu.remember(items, &self.buffer, self.len);
-        }
-        Ok(value)
+        gpu.remember(&items, &self.buffer, self.len);
+        Ok(Value::Array(items))
     }
 }
 
@@ -602,10 +605,10 @@ impl Gpu {
             });
         }
         drop(cache);
-        let data = to_f32s(v)?;
+        let data = to_f32s(items)?;
         let len = u32::try_from(data.len())
             .map_err(|_| "this array is too large for the GPU".to_string())?;
-        let buffer = self.storage(&data);
+        let buffer = self.storage(&data)?;
         Ok(Upload {
             buffer,
             len,
@@ -727,7 +730,7 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     for (a, n) in lens.iter().enumerate() {
         scalars[base + a] = *n as f32;
     }
-    let scalar_buf = gpu.storage(&scalars);
+    let scalar_buf = gpu.storage(&scalars)?;
 
     let mut enc = gpu
         .device

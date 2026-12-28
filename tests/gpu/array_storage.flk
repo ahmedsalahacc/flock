@@ -1,0 +1,53 @@
+// An `[f32]` is written to the GPU and read back as plain numbers. Every
+// number must survive the trip, and the result must be an ordinary array.
+import std.math
+
+// No kernel, only the trip there and back: GPUs may round tiny numbers to 0
+// or assume there are no NaNs when they compute.
+fn same(xs: [f32]) -> [f32] { return xs }
+fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
+fn add(a: [f32], b: [f32]) -> [f32] { return zip_with(a, b, (x, y) => x + y) }
+fn total(xs: [f32]) -> f32 { return reduce(xs, (a, b) => a + b) }
+
+fn main() {
+  // NaN, infinities, -0.0, and the largest and smallest f32.
+  let odd: [f32] = [f32(0.0 / 0.0), f32(math.inf), f32(-math.inf), -0.0, 0.0, 3.4028235e38, 1.1754944e-38, 0.1]
+  let back = await pod[gpu] same(odd)
+  show(back)
+  show(map(back, (x) => f32(1.0) / x))          // 1 / -0.0 is -inf
+  show(await pod[gpu] same(back))
+
+  // No elements, and one.
+  let none: [f32] = []
+  var grown = await pod[gpu] double(none)
+  show(grown, len(grown), grown == none)
+  grown.push(1.5)
+  show(grown, await pod[gpu] double(grown))
+  let one: [f32] = [21]
+  show(await pod[gpu] double(one), await pod[gpu] total(one))
+
+  // One result passed to another pod[gpu], and one array passed twice.
+  show(await pod[gpu] double(pod[gpu] double(one)))
+  let xs: [f32] = [1, 2, 3]
+  show(await pod[gpu] add(xs, xs))
+  let r = await pod[gpu] double(xs)
+  show(await pod[gpu] add(r, r), await pod[gpu] add(r, xs))
+
+  // Changing an awaited result: the GPU still holds the old numbers, and
+  // must not use them. `r` keeps its own.
+  var ys = r
+  ys[0] = 100
+  show(ys, await pod[gpu] double(ys), await pod[gpu] total(ys))
+  ys.push(0.5)
+  show(ys, await pod[gpu] double(ys), await pod[gpu] total(ys))
+  show(r, await pod[gpu] double(r))
+  // The only reference, so changed in place.
+  var zs = await pod[gpu] double(xs)
+  zs[2] = -1
+  show(zs, await pod[gpu] double(zs))
+  zs.push(7)
+  show(zs, await pod[gpu] double(zs))
+
+  // It's an ordinary [f32].
+  show(r == double(xs), r == [f32(2.0), f32(4.0), f32(6.0)], r[1], await pod[isolated] double(r))
+}

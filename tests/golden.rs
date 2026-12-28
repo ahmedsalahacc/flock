@@ -609,6 +609,16 @@ fn gpu_or_skip() -> bool {
 // Skipped (with a note) on machines where no GPU can be used.
 #[test]
 fn gpu_programs() {
+    run_gpu_programs(&[]);
+}
+
+// The same with arrays that store `Value`s: see `golden_programs_with_boxed_arrays`.
+#[test]
+fn gpu_programs_with_boxed_arrays() {
+    run_gpu_programs(&[("FLOCK_ARRAYS", "boxed")]);
+}
+
+fn run_gpu_programs(env: &[(&str, &str)]) {
     if !gpu_or_skip() {
         return;
     }
@@ -627,7 +637,7 @@ fn gpu_programs() {
     names.sort();
     assert!(!names.is_empty());
     for name in names {
-        let (ok, stdout, stderr) = flock_env(&["run", &format!("tests/gpu/{name}.flk")], &[]);
+        let (ok, stdout, stderr) = flock_env(&["run", &format!("tests/gpu/{name}.flk")], env);
         let expected =
             normalize(&fs::read_to_string(root.join(format!("tests/gpu/{name}.out"))).unwrap());
         assert!(ok, "{name} failed: {stderr}");

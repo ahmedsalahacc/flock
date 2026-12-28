@@ -270,9 +270,19 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 1. **Typed array storage** (first, so the VM is built on it): `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 32-byte `Value`s. 4–8× less memory, whole-array built-ins become plain number loops, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`). In five PRs:
    - ✅ All array code goes through one `Array` type (`src/array.rs`) that hides how elements are stored.
    - ✅ Typed storage, with every golden test run on both storages (`FLOCK_ARRAYS=boxed` turns it off).
-   - Fast built-ins (`sum`, `sort`, `reverse`, `slice`, ...).
+   - ✅ Fast built-ins: `sort`, `reverse`, `concat`, `flatten`, `slice`, `unique`, `sum` and `==` work on the numbers directly, and `map`, `fold` and others go through a range without building it.
    - `pod[gpu]` without converting each element.
    - Arrays sent to `pod[isolated]` as one block.
+
+   Known limits so far, and what fixes each:
+
+   | Limit | Fixed by |
+   |---|---|
+   | `pod[gpu]` isn't faster yet: reading a result back still makes a `Value` for every number. | PR 4, GPU |
+   | `pod[isolated]` isn't faster yet: each number is still sent with its own type tag. | PR 5, isolated pods |
+   | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
+   | `[bool]` arrays still take 32 bytes per element. | Not planned yet: they're rare, so the gain is small |
+
 2. **Bytecode VM** (was Phase 10 step A): compile the checked program to bytecode with one value stack and a base pointer per call (no `Vec` per call), built-ins called by registry index. ~2–3× on general code; `fib(30)` is 5.7× slower than CPython today. The tree-walking interpreter stays as the reference: every golden test runs on both.
 3. **Warm isolated workers**: keep a pool of `flock __worker` processes, cache the checked program by hash, and send only the globals the function uses. Today every `pod[isolated]` call re-lexes, re-parses and re-checks the whole program (now including the library) and resends every global: 1.6 ms per call, 49 ms with one 1M-element global.
 4. **Pod pool with helping**: a work-stealing pool instead of one OS thread per pod; `await` runs queued pods while it waits, so pods that await pods still can't deadlock. Starting a pod drops from ~76 µs to a few µs, fine-grained pods (`std.pod.pmap`, chained GPU steps) pay off, and the pool's queue replaces Phase 6's 256-live-pods cap as back-pressure.
