@@ -13,6 +13,14 @@ Any fix of any kind (bug, crash, wrong error message, wrong output, performance 
 - Before committing, confirm the test fails without the fix (stash or revert the fix and run `cargo test`), then passes with it.
 - Name the test in the PR description, under "Tests".
 
+## Every bug found goes in an issue
+
+A bug or performance problem found while reviewing or working on something
+else, and not fixed in that same PR, gets a GitHub issue straight away:
+with a program that shows it, the cause if known, and the test the fix
+needs. Search for an existing issue first. Don't leave bugs only in review
+comments, chat or TODOs. The QA steps are in `.claude/skills/flock-qa/SKILL.md`.
+
 ## Before every PR
 
 `main` is protected: changes go through a pull request, and CI must pass. Run the same checks locally first:
