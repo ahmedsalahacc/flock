@@ -1642,13 +1642,10 @@ impl Interpreter {
                 if let (Value::F32(_), Value::Func(f)) = (&first, &args[1]) {
                     use crate::gpu::{lambda_reduction_op, tree_reduce_f32, RedOp};
                     if let Some(op @ (RedOp::Sum | RedOp::Product)) = lambda_reduction_op(&f.def) {
-                        let xs: Option<Vec<f32>> = items
-                            .iter()
-                            .map(|v| match v {
-                                Value::F32(x) => Some(x),
-                                _ => None,
-                            })
-                            .collect();
+                        let xs = match &items {
+                            Elements::Array(a) => crate::gpu::device::to_f32s(a).ok(),
+                            Elements::Range(..) => None,
+                        };
                         if let Some(xs) = xs {
                             return Ok(Value::F32(tree_reduce_f32(&xs, op)));
                         }
