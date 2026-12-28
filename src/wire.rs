@@ -17,6 +17,7 @@
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
+use crate::array::View;
 use crate::ast::Defs;
 use crate::error::{ErrorKind, FlockError, Span};
 use crate::value::{Closure, StructValue, Value};
@@ -173,7 +174,27 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             Value::Array(items) => {
                 e.u8(T_ARRAY);
                 e.u32(items.len() as u32);
-                work.extend(items.values().iter().rev().map(Item::Value));
+                match items.view() {
+                    View::Values(items) => work.extend(items.iter().rev().map(Item::Value)),
+                    View::Int(xs) => {
+                        for x in xs {
+                            e.u8(T_INT);
+                            e.i64(*x);
+                        }
+                    }
+                    View::Float(xs) => {
+                        for x in xs {
+                            e.u8(T_FLOAT);
+                            e.f64(*x);
+                        }
+                    }
+                    View::F32(xs) => {
+                        for x in xs {
+                            e.u8(T_F32);
+                            e.u32(x.to_bits());
+                        }
+                    }
+                }
             }
             Value::Map(m) => {
                 e.u8(T_MAP);

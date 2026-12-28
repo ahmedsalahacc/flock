@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::array::Array;
+use crate::array::{Array, Builder};
 use crate::ast::*;
 use crate::error::{FlockError, Span};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
@@ -843,20 +843,14 @@ impl Interpreter {
         // If the place can't be reached any more (the item replaced the map
         // or shortened the array), it has changed: the general path below
         // assigns like a normal `=`, adding a map key if needed.
-        if let Ok(place) = self.place_mut(slot, &steps, false, target.span) {
-            let unchanged = match (&before, &*place) {
-                (Value::Array(a), Value::Array(b)) => a.same(b),
-                _ => false,
-            };
-            if unchanged {
+        if let Ok(Place::Value(Value::Array(items))) =
+            self.place_mut(slot, &steps, false, target.span)
+        {
+            if matches!(&before, Value::Array(b) if b.same(items)) {
                 // The place still holds the array that was read: drop our
                 // extra reference so the push can happen in place.
                 drop(before);
-                let Value::Array(mut items) = std::mem::replace(place, Value::Unit) else {
-                    unreachable!("checked above")
-                };
                 items.push(v);
-                *place = Value::Array(items);
                 return Ok(Value::Unit);
             }
         }
@@ -864,8 +858,8 @@ impl Interpreter {
         // value `xs` had, as a normal call would, and assign the result.
         let mut items = items(&before, item.span)?;
         items.push(v);
-        let place = self.place_mut(slot, &steps, true, target.span)?;
-        *place = Value::Array(items);
+        self.place_mut(slot, &steps, true, target.span)?
+            .set(Value::Array(items));
         Ok(Value::Unit)
     }
 
@@ -881,7 +875,7 @@ impl Interpreter {
         let Ok((slot, steps)) = self.place_path(place) else {
             return;
         };
-        if let Ok(p) = self.place_mut(slot, &steps, false, place.span) {
+        if let Ok(Place::Value(p)) = self.place_mut(slot, &steps, false, place.span) {
             if heap_id(p) == Some(id) {
                 *p = Value::Unit;
             }
@@ -898,7 +892,7 @@ impl Interpreter {
             return Ok(());
         }
         let (slot, steps) = self.place_path(target)?;
-        *self.place_mut(slot, &steps, true, target.span)? = value;
+        self.place_mut(slot, &steps, true, target.span)?.set(value);
         Ok(())
     }
 
@@ -937,7 +931,7 @@ impl Interpreter {
         steps: &[Step],
         add_key: bool,
         span: Span,
-    ) -> R<&mut Value> {
+    ) -> R<Place<'_>> {
         let mut place = &mut self.frames.last_mut().expect("frame")[slot];
         let last = steps.len().saturating_sub(1);
         for (n, step) in steps.iter().enumerate() {
@@ -955,7 +949,13 @@ impl Interpreter {
                 }
                 (Step::Index(i, span), Value::Array(a)) => {
                     let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
-                    a.get_mut(k) // copy-on-write
+                    if n == last && a.value_mut(k).is_none() {
+                        return Ok(Place::Number(a, k));
+                    }
+                    match a.value_mut(k) {
+                        Some(v) => v, // copy-on-write
+                        None => return Err(rt("cannot assign inside a number", *span)),
+                    }
                 }
                 (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
                 (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
@@ -968,7 +968,7 @@ impl Interpreter {
                 (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
             };
         }
-        Ok(place)
+        Ok(Place::Value(place))
     }
 
     // ---------- expressions ----------
@@ -1044,11 +1044,11 @@ impl Interpreter {
                 other => Ok(other),
             },
             ExprKind::Array(items) => {
-                let mut out = Vec::with_capacity(items.len());
+                let mut out = Builder::new(items.len());
                 for e in items {
                     out.push(self.eval(e)?);
                 }
-                Ok(Value::array(out))
+                Ok(Value::Array(out.finish()))
             }
             ExprKind::Unary(UnOp::Neg, inner) => match self.eval(inner)? {
                 Value::Int(n) => n
@@ -1609,15 +1609,15 @@ impl Interpreter {
             },
             "map" => {
                 let items = items(&args[0], span)?;
-                let mut out = Vec::with_capacity(items.len());
+                let mut out = Builder::new(items.len());
                 for v in items.iter() {
                     out.push(self.call_value(args[1].clone(), vec![v], span)?);
                 }
-                Ok(Value::array(out))
+                Ok(Value::Array(out.finish()))
             }
             "filter" => {
                 let items = items(&args[0], span)?;
-                let mut out = Vec::new();
+                let mut out = Builder::new(0);
                 for v in items.iter() {
                     if self
                         .call_value(args[1].clone(), vec![v.clone()], span)?
@@ -1626,7 +1626,7 @@ impl Interpreter {
                         out.push(v);
                     }
                 }
-                Ok(Value::array(out))
+                Ok(Value::Array(out.finish()))
             }
             "reduce" => {
                 let items = items(&args[0], span)?;
@@ -1814,11 +1814,11 @@ impl Interpreter {
                         span,
                     ));
                 }
-                let mut out = Vec::with_capacity(xs.len());
+                let mut out = Builder::new(xs.len());
                 for (x, y) in xs.iter().zip(ys.iter()) {
                     out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
                 }
-                Ok(Value::array(out))
+                Ok(Value::Array(out.finish()))
             }
             "float" => match &args[0] {
                 Value::Str(s) => s
@@ -2029,6 +2029,23 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
             },
         ) => crate::place::same_index(ia, ib) && same_place(ta, tb),
         _ => false,
+    }
+}
+
+/// Where an assignment goes (see `Interpreter::place_mut`).
+enum Place<'a> {
+    Value(&'a mut Value),
+    /// An element of an array that stores plain numbers, which has no
+    /// `Value` to point at.
+    Number(&'a mut Array, usize),
+}
+
+impl Place<'_> {
+    fn set(self, v: Value) {
+        match self {
+            Place::Value(p) => *p = v,
+            Place::Number(a, i) => a.set(i, v),
+        }
     }
 }
 

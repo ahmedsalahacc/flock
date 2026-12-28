@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
 use super::{ArraySource, GResult, GpuFn, Step};
-use crate::array::{Array, WeakArray};
+use crate::array::{Array, View, WeakArray};
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -475,7 +475,10 @@ fn to_f32(v: &Value) -> Result<f32, String> {
 
 fn to_f32s(v: &Value) -> Result<Vec<f32>, String> {
     match v {
-        Value::Array(items) => items.values().iter().map(to_f32).collect(),
+        Value::Array(items) => match items.view() {
+            View::F32(xs) => Ok(xs.to_vec()),
+            _ => items.iter().map(|v| to_f32(&v)).collect(),
+        },
         other => Err(format!(
             "pod[gpu] expected an [f32], got a {}",
             other.type_name()

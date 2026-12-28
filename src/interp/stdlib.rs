@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::{items, rt, Interpreter, R};
-use crate::array::Array;
+use crate::array::{Array, View};
 use crate::error::Span;
 use crate::value::{Key, Value};
 
@@ -246,6 +246,30 @@ fn pair(a: Value, b: Value) -> Value {
     Value::Tuple(Arc::new(vec![a, b]))
 }
 
+/// The sum (or product) of some ints, or `None` if it overflows.
+fn add_ints(mut xs: impl Iterator<Item = i64>, sum: bool) -> Option<Value> {
+    let total = if sum {
+        xs.try_fold(0i64, i64::checked_add)
+    } else {
+        xs.try_fold(1i64, i64::checked_mul)
+    };
+    total.map(Value::Int)
+}
+
+fn add_floats(xs: impl Iterator<Item = f64>, sum: bool) -> Value {
+    Value::Float(if sum { xs.sum() } else { xs.product() })
+}
+
+/// The same tree as `reduce(xs, (a, b) => a + b)` and pod[gpu], so all
+/// three agree (issue #34).
+fn add_f32s(xs: &[f32], sum: bool) -> Value {
+    use crate::gpu::{tree_reduce_f32, RedOp};
+    Value::F32(tree_reduce_f32(
+        xs,
+        if sum { RedOp::Sum } else { RedOp::Product },
+    ))
+}
+
 /// Can `v` be a map key (int, str, bool, or a tuple of those)? An array's
 /// elements all have one type, so checking the first is enough.
 fn can_be_key(v: &Value) -> bool {
@@ -332,7 +356,10 @@ impl Interpreter {
             }
             "string.join" => {
                 let parts = items(&a[0], span)?;
-                let parts: Vec<String> = parts.values().iter().map(|v| v.to_string()).collect();
+                let parts: Vec<String> = match parts.view() {
+                    View::Values(v) => v.iter().map(|v| v.to_string()).collect(),
+                    _ => parts.iter().map(|v| v.to_string()).collect(),
+                };
                 Value::str(&parts.join(text(&a[1])))
             }
             "string.trim" => Value::str(text(&a[0]).trim()),
@@ -536,33 +563,20 @@ impl Interpreter {
                         _ => Value::Int(start),
                     });
                 }
-                match xs.first() {
-                    None | Some(Value::Int(_)) => {
-                        let mut acc: i64 = start;
-                        for x in xs.values() {
-                            let n = int(x);
-                            acc = if sum {
-                                acc.checked_add(n)
-                            } else {
-                                acc.checked_mul(n)
-                            }
-                            .ok_or_else(|| rt("integer overflow", span))?;
+                let total = match xs.view() {
+                    View::Int(v) => add_ints(v.iter().copied(), sum),
+                    View::Float(v) => Some(add_floats(v.iter().copied(), sum)),
+                    View::F32(v) => Some(add_f32s(v, sum)),
+                    View::Values(v) => match v[0] {
+                        Value::Int(_) => add_ints(v.iter().map(int), sum),
+                        Value::F32(_) => {
+                            let v: Vec<f32> = v.iter().map(|x| float(x) as f32).collect();
+                            Some(add_f32s(&v, sum))
                         }
-                        Value::Int(acc)
-                    }
-                    Some(Value::F32(_)) => {
-                        // The same tree as `reduce(xs, (a, b) => a + b)` and
-                        // pod[gpu], so all three agree (issue #34).
-                        use crate::gpu::{tree_reduce_f32, RedOp};
-                        let xs: Vec<f32> = xs.values().iter().map(|x| float(x) as f32).collect();
-                        let op = if sum { RedOp::Sum } else { RedOp::Product };
-                        Value::F32(tree_reduce_f32(&xs, op))
-                    }
-                    Some(_) => {
-                        let it = xs.values().iter().map(float);
-                        Value::Float(if sum { it.sum() } else { it.product() })
-                    }
-                }
+                        _ => Some(add_floats(v.iter().map(float), sum)),
+                    },
+                };
+                total.ok_or_else(|| rt("integer overflow", span))?
             }
             "list.unique" => {
                 let xs = items(&a[0], span)?;
@@ -591,8 +605,8 @@ impl Interpreter {
             }
             "list.flatten" => {
                 let mut out = Array::new(Vec::new());
-                for x in items(&a[0], span)?.values() {
-                    out.extend(&items(x, span)?);
+                for x in items(&a[0], span)?.iter() {
+                    out.extend(&items(&x, span)?);
                 }
                 Value::Array(out)
             }
@@ -614,12 +628,7 @@ impl Interpreter {
                     ));
                 }
                 let v = items(&a[0], span)?;
-                Value::array(
-                    v.values()
-                        .chunks(n as usize)
-                        .map(|c| Value::array(c.to_vec()))
-                        .collect(),
-                )
+                Value::Array(v.chunks(n as usize))
             }
             "list.set_at" => {
                 let mut v = items(&a[0], span)?;
@@ -630,12 +639,12 @@ impl Interpreter {
                         span,
                     ));
                 }
-                *v.get_mut(i as usize) = a[2].clone();
+                v.set(i as usize, a[2].clone());
                 Value::Array(v)
             }
             "list.repeat" => {
                 let n = repeat_count(int(&a[1]), 1, "a value", span)?;
-                Value::array(vec![a[0].clone(); n])
+                Value::Array(Array::repeat(a[0].clone(), n))
             }
 
             // ---------- std.map ----------
