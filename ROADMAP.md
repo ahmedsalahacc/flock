@@ -270,16 +270,14 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 1. **Typed array storage** (first, so the VM is built on it): `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 32-byte `Value`s. 4–8× less memory, whole-array built-ins become plain number loops, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`). In five PRs:
    - ✅ All array code goes through one `Array` type (`src/array.rs`) that hides how elements are stored.
    - ✅ Typed storage, with every golden test run on both storages (`FLOCK_ARRAYS=boxed` turns it off).
-   - Fast built-ins (`sum`, `sort`, `reverse`, `slice`, ...).
+   - ✅ Fast built-ins: `sort`, `reverse`, `concat`, `flatten`, `slice`, `unique`, `sum` and `==` work on the numbers directly, and `map`, `fold` and others go through a range without building it.
    - `pod[gpu]` without converting each element.
    - Arrays sent to `pod[isolated]` as one block.
 
-   Known limits after the first two PRs, and what fixes each:
+   Known limits so far, and what fixes each:
 
    | Limit | Fixed by |
    |---|---|
-   | `list.sort` is about 9% slower than before typed storage (353 ms against 325 ms for 2M floats): it turns the numbers into `Value`s to sort them, then back. `sort_by` and `reverse` convert too. | PR 3, fast built-ins |
-   | `map`, `filter`, `fold` and others turn a range into a whole array first, so `map(0..n, f)` briefly needs room for two arrays (81 MB at the peak for 5M ints, where the result is 40 MB). | PR 3: go through the range without building it |
    | `pod[gpu]` isn't faster yet: reading a result back still makes a `Value` for every number. | PR 4, GPU |
    | `pod[isolated]` isn't faster yet: each number is still sent with its own type tag. | PR 5, isolated pods |
    | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
