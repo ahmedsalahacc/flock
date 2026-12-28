@@ -100,7 +100,11 @@ impl Interpreter {
                 )
             }
         };
-        let live = self.rt.start_pod(self.thread_id == 0);
+        let from_main = self.thread_id == 0;
+        if from_main {
+            self.rt.make_room();
+        }
+        let live = self.rt.start_pod();
         let pod = Pod {
             interp: Interpreter {
                 rt: self.rt.clone(),
@@ -127,6 +131,13 @@ impl Interpreter {
             queued: false,
         };
         pool::add(pod, &cell);
+        // Too many already: runs the new one right here, if it can. That's
+        // as if this pod awaited it now, which a program may always do. (Not
+        // an older one, as the main program does: that could be waiting for
+        // this pod.)
+        if !from_main && self.rt.too_many_for_a_pod() {
+            pool::run_here(&cell);
+        }
         Ok(Value::Future(cell))
     }
 

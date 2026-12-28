@@ -286,16 +286,22 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    - ✅ VM core: numbers, control flow, calls, arrays.
    - ✅ The rest of the language; only a function too large for 16-bit registers still runs on the tree-walker.
    - ✅ Fast paths (compare-and-jump, constants, lambdas in `map` and `fold`), and on by default.
-3. **Warm isolated workers**: reuse `flock __worker` processes. Today every `pod[isolated]` call starts a process, checks the whole program again and resends every global: 1.6 ms per call, 3.0 ms with three `std` imports, 15 ms with an unused 1M-int global. PRs:
-   - Send only the globals the call can reach, and a clear error for values of 4 GB or more (#73).
-   - Reuse the process: it keeps the checked program and the globals it was sent, and runs one call at a time. One that crashed or exited is replaced. Two isolated pods that run one after the other can then have the same `pod_id()`.
-4. **Pod pool**: a queue and a few threads instead of one OS thread per pod (~76 µs each today; target: under 5 µs when starting many, under 25 µs one at a time). PRs:
-   - The pool. `await` runs the pod it's waiting for if that one hasn't started, and never another one: a pod run on top of a paused one could be waiting for it, and neither would finish. When a thread has to block (a running pod, `time.sleep`, input, files, an isolated pod, the GPU), the pool can start a spare one.
-   - Completion signals: `await_any` stops polling every 1 ms, and a pod with future arguments is queued when they're ready instead of holding a thread.
-   - A queue limit replaces the main program's cap of 256 live pods.
+3. ✅ **Warm isolated workers**: reuse `flock __worker` processes. Every `pod[isolated]` call started a process, checked the whole program again and resent every global. PRs:
+   - ✅ Send only the globals the call can reach, and a clear error for values of 4 GB or more (#73).
+   - ✅ Reuse the process: it keeps the checked program and the globals it was sent, and runs one call at a time. One that crashed or exited is replaced. Two isolated pods that run one after the other can then have the same `pod_id()`.
 
-   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it.
-5. **GPU buffer pool**: reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now). A tiny call takes ~200 µs on a software GPU: ~63 µs is the submit, ~60 µs starting the pod's thread (step 4), ~50 µs buffers and shader text. Error scopes are ~3 µs, so they stay per call. Submitting several chained steps together comes after, only if a real GPU shows that submitting is the main cost.
+   Measured: a tiny call takes about 0.05 ms once the process runs (it was 1.6 ms), also with `std` imports (3.0 ms) or a 1M-int global (15 ms). At most one waiting process per core is kept, so with more calls at once than cores the others still start one.
+4. ✅ **Pod pool**: a queue and a few threads instead of one OS thread per pod. PRs:
+   - ✅ The pool. `await` runs the pod it's waiting for if that one hasn't started, and never another one: a pod run on top of a paused one could be waiting for it, and neither would finish. When a thread has to block (a running pod, `time.sleep`, input, files, an isolated pod, the GPU), the pool can start a spare one.
+   - ✅ Completion signals: `await_any` no longer polls every 1 ms, and a pod with future arguments is queued when they're ready instead of holding a thread.
+   - ✅ With 256 pods unfinished, the main program runs a queued one itself instead of waiting. A pod that starts others runs the new one at once when there are 10,000.
+
+   Measured (2-core VM): 3.4 µs per pod when starting many (46 µs before; target 5), 6.7 µs one at a time (67 µs; target 25), `fib(16)` with a pod per call 5 ms (227 ms), 10,000 `await_any` calls with a slow pod in them 0.04 s (10.7 s).
+
+   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it. The same goes for the main program, once a pod can wait for a message from it.
+5. **GPU buffer pool**. PRs:
+   - ✅ Reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now; OpenGL still takes turns). Measured on a software GPU: tiny calls 10–25% faster, 4 buffers made in 1,000 calls instead of 4,000. `train.flk` is about the same there: nearly all its time is the kernels.
+   - Submitting several chained steps together: only if a real GPU shows that submitting is the main cost (it's ~63 µs of a tiny call on a software GPU).
 
 After step 1, steps 3–5 can be built alongside step 2.
 
@@ -304,7 +310,7 @@ Every step comes with a `flock bench` case in the CI speed gate (Phase 7 step 0)
 **Done when / try it yourself**
 ```
 flock run   examples/phase8/calls.flk        # fib, loops, lambdas, structs; with FLOCK_ENGINE=tree: the old interpreter
-flock bench examples/phase8/pods.flk         # many small thread and isolated pods: pool + warm workers
+flock bench examples/phase8/pods.flk         # many small thread and isolated pods, pods starting pods: pool + warm workers
 flock run   examples/phase6/train.flk        # chained GPU steps: most of today's per-step cost gone
 FLOCK_ENGINE=tree cargo test                 # the tests on the reference interpreter too
 ```

@@ -999,6 +999,14 @@ let total = fold(jobs, 0, (acc, job) => acc + await job)
 
 All four pods run at the same time, so on a machine with 4+ cores this is up to ~4× faster than `work(0, n)`. See `examples/phase3/parallel_sum.flk`.
 
+How to split:
+
+- For an array, `pods.pmap(xs, f)` from [`std.pods`](STDLIB.md) does it for you, with one part per core.
+- When some parts take longer than others, use more parts than cores: a thread that is done takes the next one.
+- Starting and awaiting a pod costs a few µs, so thousands of pods are fine if each does more work than that. For tiny pieces of work, put many in one pod.
+
+`flock bench examples/phase8/pods.flk` compares some of these.
+
 ### Pods get snapshots
 
 The arguments are evaluated **when the pod starts**, and the pod gets its own copy. Changing a variable afterwards can't affect the pod, and the pod can't change anything outside itself. It can only return a value:
@@ -1084,7 +1092,7 @@ A pod call can take a future where the function takes a value. The pod waits for
 ```
 let a = pod[thread] load(1)
 let b = pod[thread] load(2)
-let c = pod[thread] combine(a, b)     // starts now; waits inside the pod for a and b
+let c = pod[thread] combine(a, b)     // doesn't wait here: runs once a and b are ready
 show(await c)
 ```
 
@@ -1105,7 +1113,7 @@ This lets you queue a whole chain of work and wait once, at the end. Rules:
 
 ### Under the hood
 
-**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. The main program runs at most 256 pods at once; starting another waits for one to finish. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods at once. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop can't start pods without end: with 256 that haven't finished, the main program first runs a waiting one itself (or waits, if they all run already). In a pod the limit is 10,000; past that, a new pod runs at once, on the thread that starts it. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods at once. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
 **Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. For the next call, it only sends what that process doesn't have yet. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
@@ -1243,7 +1251,7 @@ for i in 0..1000 {
 }
 ```
 
-Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and the main program runs at most 256 pods at once (starting another waits for one to finish; pods started by pods don't wait). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program runs one itself, or waits for one, before it starts another. Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
 ### Fused kernels
 

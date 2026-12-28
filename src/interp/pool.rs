@@ -276,16 +276,9 @@ fn run_task(task: &Task) -> bool {
     if on_pool_thread {
         drop(state);
         pod.run();
-        return true;
+    } else {
+        pool.run_on_main(state, pod);
     }
-    state.running += 1;
-    drop(state);
-    THREAD.with(|t| *t.pool.borrow_mut() = Some(pool.clone()));
-    pod.run();
-    THREAD.with(|t| *t.pool.borrow_mut() = None);
-    let mut state = pool.state();
-    state.running -= 1;
-    pool.staff(state);
     true
 }
 
@@ -314,6 +307,23 @@ impl Pool {
             state: Mutex::default(),
             wake: Condvar::new(),
         }))
+    }
+
+    /// The main program runs the oldest pod in the queue on its stack (see
+    /// `Runtime::make_room`). False if there's none, or no room for it.
+    pub(super) fn run_oldest(&self) -> bool {
+        if !room_on_stack() {
+            return false;
+        }
+        let mut state = self.0.state();
+        while let Some(task) = state.queue.pop_front() {
+            if let Some(pod) = task.take() {
+                self.0.run_on_main(state, pod);
+                return true;
+            }
+            state.taken = state.taken.saturating_sub(1);
+        }
+        false
     }
 
     /// How many threads it has started so far.
@@ -353,6 +363,19 @@ impl State {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs a pod on the main program's thread, which is one of the pool's
+    /// meanwhile.
+    fn run_on_main<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>, pod: Pod) {
+        state.running += 1;
+        drop(state);
+        THREAD.with(|t| *t.pool.borrow_mut() = Some(self.clone()));
+        pod.run();
+        THREAD.with(|t| *t.pool.borrow_mut() = None);
+        let mut state = self.state();
+        state.running -= 1;
+        self.staff(state);
     }
 
     /// Makes sure that the queue is being worked on: calls or starts a

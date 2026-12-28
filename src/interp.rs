@@ -505,14 +505,14 @@ mod tests {
         );
         let peak = rt.peak_live_pods();
         assert!(
-            peak as usize <= MAX_LIVE_PODS,
+            peak as usize <= MAX_PODS,
             "{peak} pods were running at once"
         );
     }
 
     // Review of PR #10: a pod that has waited for its future argument must
     // stop tracking it, like `await` does. Otherwise a chain of pod[gpu]s
-    // keeps up to MAX_LIVE_PODS results in GPU memory until the program ends.
+    // keeps up to MAX_PODS results in GPU memory until the program ends.
     #[test]
     fn chained_pods_are_not_kept() {
         let rt = run_program(

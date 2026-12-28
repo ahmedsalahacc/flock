@@ -33,15 +33,19 @@ pub struct Runtime {
     pub(super) testing: std::sync::atomic::AtomicBool,
 }
 
-/// The most pods the main program keeps running at once: starting another
-/// waits for one to finish. A loop like `w = pod[gpu] step(w)` can queue
-/// work much faster than it runs; this keeps it from using up memory (and
-/// threads, if the pods wait). Pods started by pods don't wait (a pod waiting for a slot that
-/// its own children hold would never finish).
-pub const MAX_LIVE_PODS: usize = 256;
+/// With this many pods that haven't finished, the main program doesn't add
+/// another one before it has run one of those itself, or waited for one. A
+/// loop like `w = pod[gpu] step(w)` can start pods much faster than they
+/// run. Any of them can turn out to wait for something, and then takes a
+/// thread, or a process if it's isolated: that's why the limit is low.
+pub const MAX_PODS: usize = 256;
 
-/// See [`Runtime::start_pod`].
-const FREE_ENOUGH: usize = MAX_LIVE_PODS / 2;
+/// The same for a pod that starts pods. Much higher, because it's normal
+/// that many pods wait for the ones they started.
+pub const MAX_PODS_FROM_PODS: usize = 10_000;
+
+/// See [`Runtime::make_room`].
+const FREE_ENOUGH: usize = MAX_PODS / 2;
 
 /// Counts a pod as live until it has finished.
 pub(super) struct LivePod(pub(super) Arc<Runtime>);
@@ -51,7 +55,7 @@ impl Drop for LivePod {
         let mut live = self.0.live();
         *live -= 1;
         // The main program waits for one of these, or looks for itself.
-        if matches!(*live, 0 | FREE_ENOUGH) || *live == MAX_LIVE_PODS - 1 {
+        if matches!(*live, 0 | FREE_ENOUGH) || *live == MAX_PODS - 1 {
             self.0.live_changed.notify_all();
         }
     }
@@ -136,29 +140,43 @@ impl Runtime {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Counts a new pod; the main program first waits while
-    /// [`MAX_LIVE_PODS`] haven't finished.
-    pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
+    /// Counts a new pod.
+    pub(super) fn start_pod(self: &Arc<Self>) -> LivePod {
         let mut live = self.live();
-        if from_main && *live >= MAX_LIVE_PODS {
-            // Any free slot will do, but tiny pods finish faster than the
-            // main program wakes up: give them a moment to free several.
-            const MOMENT: std::time::Duration = std::time::Duration::from_micros(200);
-            while *live >= MAX_LIVE_PODS {
-                live = self
-                    .live_changed
-                    .wait_while(live, |n| *n >= MAX_LIVE_PODS)
-                    .unwrap_or_else(|e| e.into_inner());
-                live = self
-                    .live_changed
-                    .wait_timeout_while(live, MOMENT, |n| *n > FREE_ENOUGH)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-            }
-        }
         *live += 1;
         self.peak_live.fetch_max(*live as u64, Ordering::Relaxed);
         LivePod(self.clone())
+    }
+
+    /// The main program is about to start a pod: runs others here while
+    /// there are [`MAX_PODS`].
+    ///
+    /// Any pod will do, and it can't hang: running a pod on the stack of
+    /// another one is a problem if it waits for the one below, but no pod
+    /// can wait for the main program, which has no future.
+    pub(super) fn make_room(&self) {
+        while *self.live() >= MAX_PODS {
+            if self.pool.run_oldest() {
+                continue;
+            }
+            // None is in the queue: they all run, or wait for something.
+            // Any free place will do, but tiny pods finish faster than the
+            // main program wakes up: give them a moment to free several.
+            const MOMENT: std::time::Duration = std::time::Duration::from_micros(200);
+            let live = self
+                .live_changed
+                .wait_while(self.live(), |n| *n >= MAX_PODS)
+                .unwrap_or_else(|e| e.into_inner());
+            drop(
+                self.live_changed
+                    .wait_timeout_while(live, MOMENT, |n| *n > FREE_ENOUGH)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+        }
+    }
+
+    pub(super) fn too_many_for_a_pod(&self) -> bool {
+        *self.live() >= MAX_PODS_FROM_PODS
     }
 
     /// The most pods that were running at once.
