@@ -13,10 +13,10 @@
 //!   the only reference and `push` on one of its fields grows in place (#30).
 
 use crate::ast::VariantPats;
-use crate::builtins::Builtin;
 use crate::ast::{
     BinOp, Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, Stmt, StmtKind,
 };
+use crate::builtins::Builtin;
 
 /// Can reading `e` change anything, or give a different value when read
 /// again with no assignment in between? `false` for literals, variables

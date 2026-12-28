@@ -750,9 +750,9 @@ mod tests {
             stale.join(", ")
         );
         // The built-ins a program can call, no more and no fewer.
-        let builtins: Vec<&str> = crate::check::BUILTINS
+        let builtins: Vec<&str> = crate::builtins::Builtin::ALL
             .iter()
-            .copied()
+            .map(|b| b.name())
             .filter(|name| !name.starts_with('#'))
             .collect();
         for name in &builtins {

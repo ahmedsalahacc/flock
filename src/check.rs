@@ -21,7 +21,6 @@ fn err<T>(msg: impl Into<String>, span: Span) -> CResult<T> {
     Err(FlockError::check(msg, span))
 }
 
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CtxKind {
     Top,

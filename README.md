@@ -197,7 +197,9 @@ src/
   types.rs     types and unification (inference with constraints)
   check.rs     type checker, scoping rules, unused values, slot resolution
   value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
-  interp.rs    tree-walking interpreter; one per thread. Also starts pods and awaits them
+  builtins.rs  every function written in Rust, by number: its name and effect
+  interp.rs    runs a checked program; one interpreter per thread
+  interp/      the tree-walker (tree.rs), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
   bench.rs     flock bench: one run per placement, and the report

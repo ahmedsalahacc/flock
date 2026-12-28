@@ -103,7 +103,10 @@ impl Builtin {
     /// Does it only compute a new value? (Its result shouldn't be unused.)
     pub fn only_computes(self) -> bool {
         use Builtin::*;
-        !matches!(self, Show | ThreadId | Clock | PodId | Exit | Assert | AssertEq)
+        !matches!(
+            self,
+            Show | ThreadId | Clock | PodId | Exit | Assert | AssertEq
+        )
     }
 }
 
