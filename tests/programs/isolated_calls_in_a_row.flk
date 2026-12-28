@@ -1,0 +1,36 @@
+// Calls that run in the same process, one after another, see nothing of
+// each other, and get the constants as they are now.
+import std.time
+
+fn number() -> int { return thread_id() }
+// Pods started inside a pod are numbered from 1 each time.
+fn inner() -> int { return await pod[thread] number() }
+fn slow() -> bool {
+  time.sleep(0.5)
+  return clock() > 0.4
+}
+fn started_now() -> bool { return clock() < 0.4 }
+fn say(n: int) -> int {
+  for i in 0..n { show("line", i, "of", n) }
+  return n
+}
+fn rec(n: int) -> int { if n == 0 { return 0 } else { return 1 + rec(n - 1) } }
+fn too_deep(n: int) -> int { return too_deep(n + 1) }
+
+show(await pod[isolated] number(), await pod[isolated] number())
+show(await pod[isolated] inner(), await pod[isolated] inner())
+show(await pod[isolated] slow(), await pod[isolated] started_now())
+show(await pod[isolated] say(2))
+show(await pod[isolated] say(3))
+show(await pod[isolated] too_deep(0) else 0 - 1)
+show(await pod[isolated] rec(9000))
+
+// A constant that gets its value between two calls, used by the function
+// and by another constant that was sent before.
+let ADD_LATE = (x: int) => x + late()
+show(await pod[isolated] late() else 0 - 1, await pod[isolated] add(1) else 0 - 1)
+let LATE = 5
+fn late() -> int { return LATE }
+fn add(x: int) -> int { return ADD_LATE(x) }
+show(await pod[isolated] late(), await pod[isolated] add(1))
+show(await pod[isolated] late(), await pod[isolated] add(2))
