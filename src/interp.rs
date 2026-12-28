@@ -4,6 +4,7 @@
 //! - `builtins.rs`, `stdlib.rs`: the functions written in Rust
 //! - `ops.rs`: arithmetic, comparing, indexing
 //! - `pods.rs`: starting pods and waiting for them
+//! - `workers.rs`: the processes that run isolated pods
 //! - `runtime.rs`: what the main program and its pods share
 //!
 //! Calls go through `call_value`, which is all that the built-ins and the
@@ -38,9 +39,11 @@ mod pods;
 mod runtime;
 pub mod stdlib;
 mod tree;
+mod workers;
 
 use ops::*;
 pub use runtime::*;
+pub use workers::{SentProgram, Source, Workers};
 
 /// Non-error ways to leave a block.
 enum Ctrl {
@@ -238,22 +241,40 @@ impl Interpreter {
         }
     }
 
-    /// Run one call as an isolated pod's worker: with the parent's globals
-    /// that it can use (by slot), numbered like the parent's pod.
+    /// In an isolated pod's worker: `prepare` for what was added to the
+    /// program. The new constants haven't been sent yet.
+    pub fn prepare_worker(
+        &mut self,
+        programs: &[Program],
+        global_count: u32,
+        top_slots: u32,
+        type_names: Vec<Arc<str>>,
+    ) {
+        let known = self.globals.len();
+        self.prepare(programs, global_count, top_slots, type_names);
+        for v in &mut self.globals[known..] {
+            if matches!(v, Value::Uninit) {
+                *v = Value::NotUsed;
+            }
+        }
+    }
+
+    /// Run one call as an isolated pod's worker, numbered like the parent's
+    /// pod. `globals` are the ones it can use, by slot, that weren't sent
+    /// for an earlier call; those stay. Everything else starts afresh, with
+    /// `rt` made for this call.
     pub fn call_as_pod(
         &mut self,
+        rt: Arc<Runtime>,
         pod_id: u64,
         globals: Vec<(u32, Value)>,
         f: Value,
         args: Vec<Value>,
         span: Span,
     ) -> Result<Value, FlockError> {
+        self.rt = rt;
         self.thread_id = pod_id;
-        for v in &mut self.globals {
-            if !matches!(v, Value::Func(_)) {
-                *v = Value::NotUsed;
-            }
-        }
+        self.frames.truncate(1);
         for (slot, v) in globals {
             self.globals[slot as usize] = v;
         }

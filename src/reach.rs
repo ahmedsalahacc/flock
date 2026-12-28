@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use crate::ast::FnDef;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Reached {
     /// Functions already looked at: (named?, global slot or lambda number),
     /// which is also how they are sent.
@@ -28,10 +28,14 @@ impl Reached {
             None => (false, def.lambda_id),
         };
         if self.fns.insert(id) {
-            for slot in def.globals_used() {
-                if self.slots.insert(*slot) {
-                    self.todo.push(*slot);
-                }
+            self.add_slots(def.globals_used());
+        }
+    }
+
+    pub fn add_slots(&mut self, slots: &[u32]) {
+        for slot in slots {
+            if self.slots.insert(*slot) {
+                self.todo.push(*slot);
             }
         }
     }
@@ -40,6 +44,11 @@ impl Reached {
     /// may lead to more: call `add_fn` for each function in it.
     pub fn next_slot(&mut self) -> Option<u32> {
         self.todo.pop()
+    }
+
+    /// Every slot found so far.
+    pub fn into_slots(self) -> Vec<u32> {
+        self.slots.into_iter().collect()
     }
 
     #[cfg(test)]
@@ -60,7 +69,7 @@ mod tests {
     use super::*;
     use crate::ast::{LetPattern, Res, StmtKind};
     use crate::value::{Closure, Value};
-    use crate::wire::{decode_globals, Request};
+    use crate::wire::{decode_globals, Call, Kept};
 
     /// The names of the program's functions and constants, by slot, and
     /// what each function's body names.
@@ -220,32 +229,23 @@ mod tests {
                 _ => Value::Int(1),
             };
         }
-        let sent = |args: &[Value]| {
-            let mut req = Request {
-                pod_id: 1,
-                trace: false,
-                repl: false,
-                sources: Vec::new(),
-                globals: Default::default(),
-                callee: Default::default(),
-                args: Default::default(),
-                span: crate::error::Span::new(1, 1, 1),
-                program_args: Vec::new(),
-                reached: Default::default(),
-            };
-            req.set_callee(&func("f")).unwrap();
-            req.set_args(args, &globals).unwrap();
-            assert!(req.values_size() < 1000, "{} bytes", req.values_size());
+        let send = |args: &[Value], globals: &[Value], kept: &mut Kept| {
+            let mut call = Call::new(1, crate::error::Span::new(1, 1, 1), &func("f")).unwrap();
+            call.set_args(args).unwrap();
+            let sent = call.globals(globals, kept).unwrap();
+            assert!(sent.bytes.len() < 1000, "{} bytes", sent.bytes.len());
             let mut defs = crate::ast::Defs::default();
             defs.fns.extend(fns.values().map(|d| (d.global, d.clone())));
-            let back = decode_globals(&req.globals, &defs).unwrap();
+            let back = decode_globals(&sent.bytes, &defs).unwrap();
             for (slot, v) in &back {
                 assert_eq!(v.repr(), globals[*slot as usize].repr());
             }
+            kept.add(sent);
             let mut sent: Vec<_> = back.iter().map(|(s, _)| names[s].clone()).collect();
             sent.sort();
             sent.join(" ")
         };
+        let sent = |args: &[Value]| send(args, &globals, &mut Kept::default());
         let always = "DEEP DIRECT FN FNS IN_FNS";
         assert_eq!(sent(&[]), format!("{always} NOT_YET"));
         // A function inside an argument.
@@ -253,6 +253,23 @@ mod tests {
             crate::value::Key(Value::Int(1)),
             func("arg"),
         ));
-        assert_eq!(sent(&[some]), "DEEP DIRECT FN FNS IN_ARG IN_FNS NOT_YET");
+        assert_eq!(
+            sent(std::slice::from_ref(&some)),
+            "DEEP DIRECT FN FNS IN_ARG IN_FNS NOT_YET"
+        );
+
+        // A worker keeps what it was sent. One without a value is sent again,
+        // also when it's only reached through one that is kept.
+        let mut kept = Kept::default();
+        assert_eq!(send(&[], &globals, &mut kept), format!("{always} NOT_YET"));
+        assert_eq!(send(&[], &globals, &mut kept), "NOT_YET");
+        let mut later = globals.clone();
+        let slot = names.iter().find(|(_, n)| *n == "NOT_YET").unwrap().0;
+        later[*slot as usize] = Value::Int(6);
+        assert_eq!(send(&[some], &later, &mut kept), "IN_ARG NOT_YET");
+        assert_eq!(send(&[], &later, &mut kept), "");
+        // A call from before it had its value must not see it.
+        assert_eq!(send(&[], &globals, &mut kept), "NOT_YET");
+        assert_eq!(send(&[], &later, &mut kept), "NOT_YET");
     }
 }

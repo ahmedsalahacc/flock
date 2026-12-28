@@ -1,14 +1,16 @@
 //! The bytes exchanged with an isolated pod's process.
 //!
-//! The parent starts `flock __worker`, writes one [`Request`] to its stdin
+//! The parent starts `flock __worker`, writes a [`Request`] to its stdin
 //! (prefixed with its length as a little-endian `u64`), keeps stdin open
 //! while the pod runs (if the parent dies, the worker sees end-of-input and
 //! stops), and reads frames from its stdout:
 //!
+//! - `S`: the call starts now;
 //! - `O` + text: one line printed by `show` inside the pod;
 //! - `R` + result: the call's value or error (always the last frame).
 //!
-//! If the process ends without an `R` frame, it crashed or exited.
+//! The worker then waits for the next request. If the process ends without
+//! an `R` frame, it crashed or exited.
 //!
 //! Values are sent by *content*, except code: a named function is sent as
 //! its global slot and a lambda as its number plus its captured values.
@@ -25,6 +27,7 @@
 //! Only the top-level constants the call can use are sent (see `reach.rs`).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
@@ -34,7 +37,7 @@ use crate::error::{ErrorKind, FlockError, Span};
 use crate::reach::Reached;
 use crate::value::{Closure, StructValue, Value};
 
-const MAGIC: &[u8; 5] = b"FLKW2";
+const MAGIC: &[u8; 5] = b"FLKW3";
 
 // ---------- low-level encoding ----------
 
@@ -548,6 +551,81 @@ pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
 
 // ---------- request ----------
 
+/// One call of an isolated pod: the function and its arguments, encoded.
+pub struct Call {
+    pub pod_id: u64,
+    pub span: Span,
+    callee: Vec<u8>,
+    args: Vec<u8>,
+    /// What the function and the arguments can use.
+    reached: Reached,
+}
+
+impl Call {
+    /// Encodes the function; `set_args` adds the arguments.
+    pub fn new(pod_id: u64, span: Span, f: &Value) -> Result<Call, String> {
+        let mut e = Enc::default();
+        encode_value(&mut e, f).map_err(|c| c.message(CALLEE_IS))?;
+        Ok(Call {
+            pod_id,
+            span,
+            callee: e.buf,
+            args: Vec::new(),
+            reached: e.reached,
+        })
+    }
+
+    pub fn set_args(&mut self, args: &[Value]) -> Result<(), String> {
+        let mut e = Enc {
+            reached: std::mem::take(&mut self.reached),
+            ..Enc::default()
+        };
+        write_values(&mut e, args).map_err(|c| c.message(ARGS_ARE))?;
+        self.args = e.buf;
+        self.reached = e.reached;
+        Ok(())
+    }
+
+    /// Encodes the globals the call can use, without those in `kept`.
+    pub fn globals(&self, globals: &[Value], kept: &Kept) -> Result<NewGlobals, String> {
+        encode_globals(globals, self.reached.clone(), kept).map_err(|c| c.message(GLOBALS_ARE))
+    }
+
+    /// The size of the encoded function and arguments.
+    pub fn size(&self) -> usize {
+        self.callee.len() + self.args.len()
+    }
+}
+
+/// The globals a worker process already has. A top-level `let` never changes
+/// once it has its value, so it's sent to each worker once.
+#[derive(Default)]
+pub struct Kept {
+    /// By slot: the slots that the functions in its value name.
+    slots: HashMap<u32, Vec<u32>>,
+    /// The size of their values in the messages.
+    pub bytes: usize,
+}
+
+/// Globals to send to a worker, from [`Call::globals`].
+pub struct NewGlobals {
+    pub bytes: Vec<u8>,
+    keep: Vec<(u32, Vec<u32>)>,
+    /// Slots without a value (yet): sent again next time.
+    forget: Vec<u32>,
+}
+
+impl Kept {
+    /// The worker has been sent these.
+    pub fn add(&mut self, new: NewGlobals) {
+        self.bytes += new.bytes.len();
+        self.slots.extend(new.keep);
+        for slot in new.forget {
+            self.slots.remove(&slot);
+        }
+    }
+}
+
 /// Everything a worker process needs to run one call.
 ///
 /// The values are already encoded; the worker reads them where they are in
@@ -555,50 +633,35 @@ pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
 pub struct Request<'a> {
     pub pod_id: u64,
     pub trace: bool,
-    /// The program, as the parent checked it: one source for a file, every
-    /// accepted entry for the REPL.
     pub repl: bool,
-    pub sources: Vec<String>,
-    /// The top-level constants the call can use, with their slots
-    /// (functions are rebuilt from the source).
+    /// What the worker doesn't have yet of the program, as the parent
+    /// checked it: one source for a file, every entry for the REPL. `true`:
+    /// an entry that failed while running, so its names can't be used.
+    pub sources: Vec<(bool, Cow<'a, str>)>,
+    /// The top-level constants the call can use and the worker doesn't have
+    /// yet, with their slots (functions are rebuilt from the source).
     pub globals: Cow<'a, [u8]>,
     pub callee: Cow<'a, [u8]>,
     pub args: Cow<'a, [u8]>,
     pub span: Span,
-    /// `env.args()`: the words after the file in `flock run`.
+    /// `env.args()`: the words after the file in `flock run`. Only in a
+    /// worker's first request.
     pub program_args: Vec<String>,
-    /// What the callee can use, for `set_args`.
-    pub reached: Reached,
 }
 
 impl<'a> Request<'a> {
-    /// Encodes the function to call.
-    pub fn set_callee(&mut self, f: &Value) -> Result<(), String> {
-        let mut e = Enc::default();
-        encode_value(&mut e, f).map_err(|c| c.message(CALLEE_IS))?;
-        self.callee = e.buf.into();
-        self.reached = e.reached;
-        Ok(())
-    }
-
-    /// Encodes the arguments, and the globals that they and the callee (set
-    /// before) can use.
-    pub fn set_args(&mut self, args: &[Value], globals: &[Value]) -> Result<(), String> {
-        let mut e = Enc {
-            reached: std::mem::take(&mut self.reached),
-            ..Enc::default()
-        };
-        write_values(&mut e, args).map_err(|c| c.message(ARGS_ARE))?;
-        self.args = e.buf.into();
-        self.globals = encode_globals(globals, e.reached)
-            .map_err(|c| c.message(GLOBALS_ARE))?
-            .into();
-        Ok(())
-    }
-
-    /// The size of the encoded values.
-    pub fn values_size(&self) -> usize {
-        self.globals.len() + self.callee.len() + self.args.len()
+    pub fn new(call: &'a Call, globals: &'a [u8]) -> Request<'a> {
+        Request {
+            pod_id: call.pod_id,
+            trace: false,
+            repl: false,
+            sources: Vec::new(),
+            globals: globals.into(),
+            callee: call.callee.as_slice().into(),
+            args: call.args.as_slice().into(),
+            span: call.span,
+            program_args: Vec::new(),
+        }
     }
 
     /// Writes the request, after its length. The encoded values go straight
@@ -616,7 +679,8 @@ impl<'a> Request<'a> {
         e.u8(self.trace as u8);
         e.u8(self.repl as u8);
         e.length(self.sources.len(), 4).map_err(too_big)?;
-        for s in &self.sources {
+        for (failed, s) in &self.sources {
+            e.u8(*failed as u8);
             e.str(s).map_err(too_big)?;
         }
         e.span(self.span);
@@ -625,7 +689,7 @@ impl<'a> Request<'a> {
             e.str(a).map_err(too_big)?;
         }
         for part in values {
-            // `set_callee` and `set_args` have checked these.
+            // `Call` has checked these.
             e.u32(u32::try_from(part.len()).map_err(|_| too_big(CantSend::TooBig))?);
         }
         let len = e.buf.len() + values.iter().map(|part| part.len()).sum::<usize>();
@@ -656,7 +720,11 @@ impl<'a> Request<'a> {
             }
             Ok(out)
         };
-        let sources = strings(&mut d)?;
+        let n = d.count()?;
+        let mut sources = Vec::with_capacity(room(n));
+        for _ in 0..n {
+            sources.push((d.u8()? != 0, d.str()?.into()));
+        }
         let span = d.span()?;
         let program_args = strings(&mut d)?;
         let [globals, callee, args] = [d.u32()?, d.u32()?, d.u32()?].map(|n| n as usize);
@@ -670,7 +738,6 @@ impl<'a> Request<'a> {
             args: d.take(args)?.into(),
             span,
             program_args,
-            reached: Reached::default(),
         })
     }
 }
@@ -687,38 +754,66 @@ pub fn encode_values(values: &[Value]) -> Result<Vec<u8>, CantSend> {
     Ok(e.buf)
 }
 
-/// Encode the globals `reached`, and those reached from their values: how
-/// many, then each one's slot and value. One that can't be sent (it holds a
-/// future) becomes `Unsent`.
-fn encode_globals(globals: &[Value], reached: Reached) -> Result<Vec<u8>, CantSend> {
-    let mut e = Enc {
-        reached,
-        ..Enc::default()
-    };
+/// Encode the globals `reached`, and those reached from their values, but
+/// not those in `kept`: how many, then each one's slot and value. One that
+/// can't be sent (it holds a future) becomes `Unsent`.
+fn encode_globals(
+    globals: &[Value],
+    mut reached: Reached,
+    kept: &Kept,
+) -> Result<NewGlobals, CantSend> {
+    let mut buf = 0u32.to_le_bytes().to_vec(); // the count, set below
     let mut count = 0u32;
-    e.u32(0); // the count, set below
-    while let Some(slot) = e.reached.next_slot() {
+    let mut keep = Vec::new();
+    let mut forget = Vec::new();
+    while let Some(slot) = reached.next_slot() {
         let v = &globals[slot as usize];
+        let has_value = !matches!(v, Value::Uninit | Value::Unsent | Value::NotUsed);
+        // The worker has it, but maybe not everything it can use: that may
+        // have had no value yet. (A call can also be older than the last one
+        // the worker ran, from before this one had its value.)
+        if let (true, Some(uses)) = (has_value, kept.slots.get(&slot)) {
+            reached.add_slots(uses);
+            continue;
+        }
         // A function's own slot: the worker has it from the source.
         if let Value::Func(c) = v {
             if c.def.name.is_some() && c.def.global == slot {
-                e.reached.add_fn(&c.def);
+                reached.add_fn(&c.def);
                 continue;
             }
         }
+        let mut e = Enc {
+            buf,
+            reached: Reached::default(),
+        };
         e.u32(slot);
         let start = e.buf.len();
         match encode_value(&mut e, v) {
+            Ok(()) => {
+                let uses = e.reached.into_slots();
+                reached.add_slots(&uses);
+                if has_value {
+                    keep.push((slot, uses));
+                } else {
+                    forget.push(slot);
+                }
+            }
             Err(CantSend::Future) => {
                 e.buf.truncate(start); // what was written before the failure
                 e.u8(T_UNSENT);
             }
-            r => r?,
+            Err(c) => return Err(c),
         }
+        buf = e.buf;
         count += 1;
     }
-    e.buf[..4].copy_from_slice(&count.to_le_bytes());
-    Ok(e.buf)
+    buf[..4].copy_from_slice(&count.to_le_bytes());
+    Ok(NewGlobals {
+        bytes: buf,
+        keep,
+        forget,
+    })
 }
 
 /// The slots and values written by `encode_globals`.
@@ -748,6 +843,9 @@ pub const F_OUTPUT: u8 = b'O';
 /// Output that isn't a whole line yet (`io.print("a")`): written as it is.
 pub const F_PARTIAL: u8 = b'P';
 pub const F_RESULT: u8 = b'R';
+/// The call is about to run. Without it, a worker that ended hasn't run any
+/// of it, so the call can be given to another one.
+pub const F_STARTED: u8 = b'S';
 
 pub fn write_frame(w: &mut dyn Write, tag: u8, payload: &[u8]) -> io::Result<()> {
     if payload.len() as u64 > max_size() {
@@ -916,13 +1014,12 @@ mod tests {
             pod_id: 4,
             trace: true,
             repl: false,
-            sources: vec!["show(1)".into()],
+            sources: vec![(false, "show(1)".into()), (true, "1 % 0".into())],
             globals: vec![1, 2].into(),
             callee: vec![3].into(),
             args: vec![].into(),
             span: Span::new(2, 5, 3),
             program_args: vec!["a".into(), "b c".into()],
-            reached: Reached::default(),
         };
         let mut sent = Vec::new();
         req.write_to(&mut sent).unwrap();
@@ -1050,8 +1147,9 @@ mod tests {
         let half = Value::Tuple(Arc::new(vec![ints(&[1, 2]), future]));
         let values = [Value::Int(1), half.clone(), Value::Int(2)];
         assert_eq!(encode_values(&values), Err(CantSend::Future));
-        let sent = encode_globals(&values, Reached::of_slots(0..3)).unwrap();
-        let back = decode_globals(&sent, &Defs::default()).unwrap();
+        let sent = encode_globals(&values, Reached::of_slots(0..3), &Kept::default()).unwrap();
+        assert_eq!(sent.keep.len(), 2); // `Unsent` isn't kept
+        let back = decode_globals(&sent.bytes, &Defs::default()).unwrap();
         assert!(matches!(
             back[..],
             [(0, Value::Int(1)), (1, Value::Unsent), (2, Value::Int(2))]
@@ -1120,21 +1218,6 @@ mod tests {
         assert_eq!(frame.len(), 5 + 100);
     }
 
-    fn request() -> Request<'static> {
-        Request {
-            pod_id: 1,
-            trace: false,
-            repl: false,
-            sources: vec![],
-            globals: vec![].into(),
-            callee: vec![].into(),
-            args: vec![].into(),
-            span: Span::new(1, 1, 1),
-            program_args: vec![],
-            reached: Reached::default(),
-        }
-    }
-
     #[test]
     fn a_request_that_is_too_big_says_which_part() {
         MAX.set(100);
@@ -1156,25 +1239,27 @@ mod tests {
         let mut globals = vec![Value::Unit; slot as usize + 1];
         let big = || ints(&[1; 20]);
 
-        let mut req = request();
+        let call = |f: &Value| Call::new(1, Span::new(1, 1, 1), f);
         assert_eq!(
-            req.set_callee(&lambda(vec![(0, big())])).unwrap_err(),
+            call(&lambda(vec![(0, big())])).err().unwrap(),
             "the function this isolated pod runs, with the values it captured, is too big to send: more than 4 GB"
         );
-        req.set_callee(&lambda(vec![])).unwrap();
+        let mut call = call(&lambda(vec![])).unwrap();
         assert_eq!(
-            req.set_args(&[big()], &globals).unwrap_err(),
+            call.set_args(&[big()]).unwrap_err(),
             "the arguments of this isolated pod are too big to send: more than 4 GB"
         );
+        let mut call = Call::new(1, Span::new(1, 1, 1), &lambda(vec![])).unwrap();
+        call.set_args(&[]).unwrap();
+        assert!(call.globals(&globals, &Kept::default()).is_ok());
         globals[slot as usize] = big();
-        req.set_callee(&lambda(vec![])).unwrap();
         assert_eq!(
-            req.set_args(&[], &globals).unwrap_err(),
+            call.globals(&globals, &Kept::default()).err().unwrap(),
             "the top-level constants this isolated pod uses are too big to send: more than 4 GB"
         );
 
-        let mut req = request();
-        req.sources = vec!["x".repeat(101)];
+        let mut req = Request::new(&call, &[]);
+        req.sources = vec![(false, "x".repeat(101).into())];
         let mut sent = Vec::new();
         let e = req.write_to(&mut sent).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);

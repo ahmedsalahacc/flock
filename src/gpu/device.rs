@@ -548,10 +548,25 @@ struct CacheEntry {
 
 const CACHE_BYTES: u64 = 512 << 20;
 
+/// Frees the GPU copies of arrays that no longer exist. (Otherwise the next
+/// upload does it; an isolated pod's process may never have one.)
+pub fn free_unused_uploads() {
+    if let Some(Ok(gpu)) = GPU.get() {
+        let mut cache = gpu.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        cache.drop_dead();
+        drop(cache);
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+    }
+}
+
 impl UploadCache {
-    fn find(&mut self, items: &Array) -> Option<(wgpu::Buffer, u32)> {
+    fn drop_dead(&mut self) {
         self.entries.retain(|e| e.array.is_alive());
         self.bytes = self.entries.iter().map(|e| e.len as u64 * 4).sum();
+    }
+
+    fn find(&mut self, items: &Array) -> Option<(wgpu::Buffer, u32)> {
+        self.drop_dead();
         let hit = self
             .entries
             .iter()

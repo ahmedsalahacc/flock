@@ -25,9 +25,10 @@ pub struct Runtime {
     /// `flock run --trace`: log when pods start, finish and are awaited.
     pub(super) trace: bool,
     pub(super) start: Instant,
-    /// The program's source(s), to send to isolated pods: one for a file,
-    /// every accepted entry for the REPL (`true` = REPL).
-    pub(super) program: Mutex<(bool, Vec<String>)>,
+    /// The program's source(s), to send to isolated pods.
+    pub(super) program: Mutex<SentProgram>,
+    /// The processes that run isolated pods.
+    pub(super) workers: Workers,
     /// Functions, lambdas and structs by number, to rebuild values that
     /// come back from isolated pods.
     pub(super) defs: Mutex<Arc<Defs>>,
@@ -114,7 +115,8 @@ impl Runtime {
             pods: Mutex::new(Vec::new()),
             trace,
             start: Instant::now(),
-            program: Mutex::new((false, Vec::new())),
+            program: Mutex::default(),
+            workers: Workers::default(),
             defs: Mutex::new(Arc::new(Defs::default())),
             bench: OnceLock::new(),
             live: Mutex::new(0),
@@ -158,29 +160,42 @@ impl Runtime {
         self.bench.get()
     }
 
-    /// Record a checked source (and its definitions) so isolated pods can
-    /// be given the same program.
-    pub fn add_source(&self, repl: bool, source: &str, defs: Defs) {
-        let mut p = self.program.lock().unwrap_or_else(|e| e.into_inner());
-        p.0 = repl;
-        p.1.push(source.to_string());
-        *self.defs.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(defs);
+    /// Record a checked source (and all definitions so far) so isolated
+    /// pods can be given the same program.
+    pub fn add_source(&self, source: &str, defs: Arc<Defs>) {
+        let mut program = self.program();
+        program.sources.push(Source::new(false, source));
+        self.set_program(program, defs);
     }
 
-    /// Forget the last source (a REPL entry that failed while running).
-    pub fn drop_last_source(&self) {
-        self.program
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .1
-            .pop();
+    /// The last source, a REPL entry, failed while running: its names can't
+    /// be used any more. It gets a new id, so that no worker that has it
+    /// with its names is used again.
+    pub fn last_source_failed(&self) {
+        {
+            let mut p = self.program.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = p.sources.last_mut() {
+                *s = Source::new(true, &s.text);
+            }
+        }
+        self.workers.end_outdated(&self.program());
     }
 
-    pub(super) fn program(&self) -> (bool, Vec<String>) {
+    pub fn set_program(&self, program: SentProgram, defs: Arc<Defs>) {
+        *self.program.lock().unwrap_or_else(|e| e.into_inner()) = program;
+        *self.defs.lock().unwrap_or_else(|e| e.into_inner()) = defs;
+    }
+
+    pub(super) fn program(&self) -> SentProgram {
         self.program
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Ends the processes that wait for an isolated pod to run.
+    pub fn end_workers(&self) {
+        self.workers.end_idle();
     }
 
     pub(super) fn defs(&self) -> Arc<Defs> {

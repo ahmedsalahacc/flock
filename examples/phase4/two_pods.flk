@@ -1,4 +1,4 @@
-// Each pod[isolated] runs in its own process: pod_id() (the process id)
+// Each pod[isolated] runs in another process: pod_id() (the process id)
 // differs from the main program's, while a pod[thread] shares it.
 fn where_am_i(label: str) -> str {
   return label + " runs in process " + str(pod_id())
