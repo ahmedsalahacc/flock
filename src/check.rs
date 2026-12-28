@@ -2371,9 +2371,15 @@ impl Checker {
                 }
                 self.unpack(pattern, &t, *mutable)
             }
-            StmtKind::Assign { target, value } => {
+            StmtKind::Assign {
+                target,
+                value,
+                grows,
+            } => {
                 let t = self.check_assign_target(target)?;
-                self.check_against(value, &t)
+                self.check_against(value, &t)?;
+                *grows = self.grows(&t, target, value);
+                Ok(())
             }
             StmtKind::Fn(def) => {
                 let def = self.own_def(def);
@@ -2665,8 +2671,18 @@ impl Checker {
             },
         );
         self.fit(&mut value, &t, &pt)?;
-        stmt.kind = StmtKind::Assign { target, value };
+        let grows = self.grows(&pt, &target, &value);
+        stmt.kind = StmtKind::Assign {
+            target,
+            value,
+            grows,
+        };
         Ok(true)
+    }
+
+    /// Can `target = value` grow an array in place? (`t`: its type)
+    fn grows(&self, t: &Ty, target: &Expr, value: &Expr) -> bool {
+        matches!(self.tt.resolve(t), Ty::Array(_)) && crate::place::growth(target, value).is_some()
     }
 
     fn unused_error(&self, e: &Expr, t: &Ty, fn_name: Option<&str>) -> FlockError {

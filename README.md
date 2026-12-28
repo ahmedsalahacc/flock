@@ -182,7 +182,7 @@ See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-
 
 Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
 On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×).
-Against CPython 3.13 (Dec 2026, 2-core VM), Flock is still 1.3–5.7× slower on single-threaded code: function calls are the slowest part. Small fixes to `push`, array built-ins and string indexing come first in Phase 7; a bytecode VM, typed arrays and a pod thread pool are Phase 8, and native compilation is Phase 11 (see ROADMAP).
+Against CPython 3.13 (Dec 2026, 2-core VM), Flock is still 1.3–5.7× slower on single-threaded code: function calls are the slowest part. Arrays of numbers are stored compactly, and built-ins such as `sort` and `sum` work on them directly. A bytecode VM and a pod thread pool are next, in Phase 8, and native compilation is Phase 11 (see ROADMAP).
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 
 ## Layout
@@ -218,3 +218,7 @@ vscode-flock/     VS Code syntax highlighting
 Create `tests/programs/my_test.flk` and `tests/programs/my_test.out` with the exact
 expected output. For a program that should fail, also add `my_test.err` with the exact
 error text. Then `cargo test`.
+
+The golden tests also run with every array stored as general values instead of plain
+numbers. If only that run fails, reproduce it with `FLOCK_ARRAYS=boxed cargo test --test golden`,
+or `FLOCK_ARRAYS=boxed flock run my_test.flk` for one program.

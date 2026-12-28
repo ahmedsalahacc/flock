@@ -977,7 +977,7 @@ show(await f, await g)           // wait for them and get the ints
 | `f(x)` | here | none | the program stops |
 | `pod[thread] f(x)` | on a new thread, same process | ~0.1 ms | the program stops (`exit()` ends the whole process) |
 | `pod[isolated] f(x)` | in a new process | a few ms, plus copying the arguments | only the pod stops; `await` gets an error |
-| `pod[gpu] f(x)` | on the GPU | kernels are compiled once per program; data is copied to and from the GPU | `await` gets an error |
+| `pod[gpu] f(x)` | on the GPU | kernels are compiled once per program; data is copied to and from the GPU (an `[f32]` as plain numbers, without converting each element) | `await` gets an error |
 
 - `pod[thread] callee(args)` / `pod[isolated] callee(args)` start the call and immediately return a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
 - `await future` waits until the pod has finished and gives its result. Awaiting the same future again gives the same value without waiting.
@@ -1051,7 +1051,7 @@ for r in [4, -1, 7] {
 }
 ```
 
-- **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
+- **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. An array of numbers is sent as one block, so even a large one is quick. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
 - **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This is checked in two ways:
   - **By type, before the program runs**, for the arguments and the result of a call to a function: if the type can hold a future anywhere inside (in an array, tuple, struct field, enum variant or type argument), it's a check error, even when the value holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`, and a `[Future[int]]` can't be sent even when it's empty.
   - **By value, while it runs**, for everything else: the arguments of a built-in like `len`, the values a lambda captured, and top-level constants. These fail only if a future is really there, with a runtime error that says so. So `await pod[isolated] len(fs)` with an empty `fs: [Future[int]]` runs.
@@ -1388,10 +1388,20 @@ grid[1][0] = 5           // nested assignment works; so does `people[0].age = 37
 
 Strings and ranges can't be modified in place. Functions like `push` and `map` return **new** arrays and never change the original. To change an array (or a string) held in a `var`, assign the result, or call a method on its own line: `xs.push(4)` is `xs = push(xs, 4)` (see [Changing a value with a method](#changing-a-value-with-a-method)).
 
+### How arrays are stored
+
+You don't have to know this to use arrays, but it helps when they get large:
+
+- `[int]` and `[float]` take 8 bytes per element, and `[f32]` takes 4. Every other array (`[bool]`, `[str]`, structs, nested arrays) takes 32 bytes per element, plus what the elements hold.
+- On arrays of numbers, `sort`, `reverse`, `concat` (and `+`), `flatten`, `slice`, `unique`, `sum` and `==` work on the numbers directly, so they're much faster than a loop that does the same.
+- Code that runs once per element (a lambda in `map` or `fold`, a `for` loop) doesn't gain much from this: there, running the code is what takes the time.
+- `xs = push(xs, v)`, `xs = xs + ys` and `xs = list.concat(xs, ys)` grow the array in place when nothing else holds it, so building an array in a loop is linear. See `push` under [Built-in functions](#built-in-functions) for which places count.
+
 ### Ranges
 
 - `start..end` with `int`s; `end` is excluded. `5..2` is empty.
 - Ranges work with `for`, `len`, indexing, and every array built-in (`map(0..5, f)`).
+- `for`, `len` and indexing take a range of any length. The other built-ins go through at most 100,000,000 numbers; a longer range is a runtime error, so a mistake like `map(0..1_000_000_000_000, f)` stops at once instead of running for hours or filling the memory.
 
 ---
 
@@ -1486,7 +1496,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| A faster engine (bytecode VM), compact typed arrays, a pod thread pool, warm isolated workers | Phase 8 |
+| A faster engine (bytecode VM), a pod thread pool, warm isolated workers | Phase 8 |
 | Messages between running pods (mailboxes), and an opt-in shared value (`Shared[T]`) for thread pods | Phase 9 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |

@@ -281,10 +281,23 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
    | `[bool]` arrays still take 32 bytes per element. | Not planned yet: they're rare, so the gain is small |
 
-2. **Bytecode VM** (was Phase 10 step A): compile the checked program to bytecode with one value stack and a base pointer per call (no `Vec` per call), built-ins called by registry index. ~2–3× on general code; `fib(30)` is 5.7× slower than CPython today. The tree-walking interpreter stays as the reference: every golden test runs on both.
-3. **Warm isolated workers**: keep a pool of `flock __worker` processes, cache the checked program by hash, and send only the globals the function uses. Today every `pod[isolated]` call re-lexes, re-parses and re-checks the whole program (now including the library) and resends every global: 1.6 ms per call, 49 ms with one 1M-element global.
-4. **Pod pool with helping**: a work-stealing pool instead of one OS thread per pod; `await` runs queued pods while it waits, so pods that await pods still can't deadlock. Starting a pod drops from ~76 µs to a few µs, fine-grained pods (`std.pod.pmap`, chained GPU steps) pay off, and the pool's queue replaces Phase 6's 256-live-pods cap as back-pressure.
-5. **GPU buffer pool**: reuse storage and staging buffers by size, lock per submission instead of per call, and check error scopes per batch instead of per call. Lowers the ~218 µs floor per `pod[gpu]` call that Phase 9's per-frame particles would pay.
+2. **Bytecode VM** (was Phase 10 step A): compile each function to register bytecode when it's first called. The checker's numbered local slots are the first registers, one stack of values per pod replaces a `Vec` per call, and built-ins are called by number. Target: `fib(30)` from 394 ms to about 150 ms, a 3M-step loop from 205 ms to about 70 ms (2-core VM). In a prototype with Flock's own `Value`, registers and a value stack ran `fib` about equally fast, and registers ran the loop twice as fast. The tree-walking interpreter stays as the reference (`FLOCK_ENGINE=tree`): every golden test runs on both. PRs:
+   - One base for two engines: built-ins, `spawn` and `await` move out of the tree-walker.
+   - VM core: numbers, control flow, calls, arrays. A function that uses anything else runs on the tree-walker. Off by default (`FLOCK_ENGINE=vm`).
+   - The rest of the language; nothing falls back any more.
+   - Fast paths (compare-and-jump, constants, lambdas in `map` and `fold`), and on by default.
+3. **Warm isolated workers**: reuse `flock __worker` processes. Today every `pod[isolated]` call starts a process, checks the whole program again and resends every global: 1.6 ms per call, 3.0 ms with three `std` imports, 15 ms with an unused 1M-int global. PRs:
+   - Send only the globals the call can reach, and a clear error for values of 4 GB or more (#73).
+   - Reuse the process: it keeps the checked program and the globals it was sent, and runs one call at a time. One that crashed or exited is replaced. Two isolated pods that run one after the other can then have the same `pod_id()`.
+4. **Pod pool**: a queue and a few threads instead of one OS thread per pod (~76 µs each today; target: under 5 µs when starting many, under 25 µs one at a time). PRs:
+   - The pool. `await` runs the pod it's waiting for if that one hasn't started, and never another one: a pod run on top of a paused one could be waiting for it, and neither would finish. When a thread has to block (a running pod, `time.sleep`, input, files, an isolated pod, the GPU), the pool can start a spare one.
+   - Completion signals: `await_any` stops polling every 1 ms, and a pod with future arguments is queued when they're ready instead of holding a thread.
+   - A queue limit replaces the main program's cap of 256 live pods.
+
+   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it.
+5. **GPU buffer pool**: reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now). A tiny call takes ~200 µs on a software GPU: ~63 µs is the submit, ~60 µs starting the pod's thread (step 4), ~50 µs buffers and shader text. Error scopes are ~3 µs, so they stay per call. Submitting several chained steps together comes after, only if a real GPU shows that submitting is the main cost.
+
+After step 1, steps 3–5 can be built alongside step 2.
 
 Every step comes with a `flock bench` case in the CI speed gate (Phase 7 step 0) that would clearly fail without it.
 
@@ -293,7 +306,7 @@ Every step comes with a `flock bench` case in the CI speed gate (Phase 7 step 0)
 flock bench examples/phase8/calls.flk        # interpreter vs VM: fib, loops, array built-ins
 flock bench examples/phase8/pods.flk         # many small thread and isolated pods: pool + warm workers
 flock run   examples/phase6/train.flk        # chained GPU steps: most of today's per-step cost gone
-FLOCK_ENGINE=tree cargo test                 # golden tests on the reference interpreter too
+FLOCK_ENGINE=tree cargo test                 # the tests on the reference interpreter too
 ```
 
 ### Phase 9 — Pods that talk, then graphical games  *(~4–6 weekends, after Phase 8)*

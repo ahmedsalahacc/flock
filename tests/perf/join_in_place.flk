@@ -1,0 +1,23 @@
+// limit: 20s
+// #72: growing an array with `+` or `list.concat` copied the whole array on
+// every step, so these loops took quadratic time.
+import std.list
+
+struct Log { lines: [int] }
+
+fn main() {
+  let n = 200_000
+  var a = [0]
+  for i in 0..n { a = a + [i] }
+  var b = [0]
+  for i in 0..n { b = list.concat(b, [i]) }
+  var c = [0]
+  for i in 0..n { c = c + [i] + [i, i] }
+  var d = Log { lines: [0] }
+  for i in 0..n { d.lines = d.lines + [i] }
+  var e = {"k": [0]}
+  for i in 0..n { e["k"] = e["k"] + [i] }
+  var f = [0]
+  for i in 0..n { f.concat([i]) }
+  show(len(a), len(b), len(c), len(d.lines), len(e["k"]), len(f))
+}
