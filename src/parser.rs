@@ -425,6 +425,7 @@ impl Parser {
                     bounds,
                     intrinsic: true,
                     native: None,
+                    code: Default::default(),
                     params,
                     ret,
                     body: Block {
@@ -571,6 +572,7 @@ impl Parser {
             bounds: Vec::new(),
             intrinsic: false,
             native: None,
+            code: Default::default(),
             params,
             ret,
             body,
@@ -1486,6 +1488,7 @@ impl Parser {
             bounds: Vec::new(),
             intrinsic: false,
             native: None,
+            code: Default::default(),
             params,
             ret: None,
             body,

@@ -255,3 +255,43 @@ pub(super) fn float_op(op: BinOp, x: f64, y: f64) -> Result<Value, String> {
         _ => unreachable!(),
     }))
 }
+
+/// `len(v)`
+pub(super) fn length(v: &Value, span: Span) -> R<Value> {
+    match v {
+        Value::Array(a) => Ok(Value::Int(a.len() as i64)),
+        Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
+        Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
+        Value::Map(m) => Ok(Value::Int(m.len() as i64)),
+        Value::Set(s) => Ok(Value::Int(s.len() as i64)),
+        other => Err(rt(
+            format!("`len` doesn't work on a {}", other.type_name()),
+            span,
+        )),
+    }
+}
+
+/// `-v`
+pub(super) fn negate(v: &Value, span: Span) -> R<Value> {
+    match v {
+        Value::Int(n) => n
+            .checked_neg()
+            .map(Value::Int)
+            .ok_or_else(|| rt("integer overflow", span)),
+        Value::Float(x) => Ok(Value::Float(-x)),
+        Value::F32(x) => Ok(Value::F32(-x)),
+        v => Err(rt(format!("cannot negate a {}", v.type_name()), span)),
+    }
+}
+
+/// A top-level constant that has no value to read.
+pub(super) fn global_error(v: &Value, name: &str, span: Span) -> Ctrl {
+    rt(
+        match v {
+            Value::Unsent => format!("`{name}` holds a future, which can't be used inside an isolated pod (pass the awaited value as an argument)"),
+            Value::NotUsed => format!("internal error: `{name}` wasn't sent to this isolated pod (this is a bug in Flock)"),
+            _ => format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
+        },
+        span,
+    )
+}

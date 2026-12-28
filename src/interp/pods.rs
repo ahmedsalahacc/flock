@@ -71,6 +71,9 @@ impl Interpreter {
             variants: self.variants.clone(),
             option: self.option.clone(),
             thread_id: id,
+            depth: 1,
+            vm_on: self.vm_on,
+            vm: vm::Vm::default(),
         };
         let parent = self.thread_id;
         self.rt.trace(|| {

@@ -235,10 +235,9 @@ impl Interpreter {
             Growth::Arrays(es) => {
                 let mut arrays = Vec::with_capacity(es.len());
                 for e in es {
-                    let v = self.eval(e)?;
-                    arrays.push(items(&v, e.span)?);
+                    arrays.push(self.eval(e)?);
                 }
-                Added::Arrays(arrays)
+                Added::arrays(arrays, xs.span)?
             }
         };
         // A plain variable: its slot directly (assignment's hot path).
@@ -260,26 +259,8 @@ impl Interpreter {
             return Ok(Value::Unit);
         }
         let (slot, steps) = self.place_path(target)?;
-        // If the place can't be reached any more (the item replaced the map
-        // or shortened the array), it has changed: the general path below
-        // assigns like a normal `=`, adding a map key if needed.
-        if let Ok(Place::Value(Value::Array(items))) =
-            self.place_mut(slot, &steps, false, target.span)
-        {
-            if matches!(&before, Value::Array(b) if b.same(items)) {
-                // The place still holds the array that was read: drop our
-                // extra reference so it can grow in place.
-                drop(before);
-                added.add_to(items);
-                return Ok(Value::Unit);
-            }
-        }
-        // The item changed the place (or it isn't an array): add to the
-        // value `xs` had, as normal, and assign the result.
-        let mut items = items(&before, xs.span)?;
-        added.add_to(&mut items);
-        self.place_mut(slot, &steps, true, target.span)?
-            .set(Value::Array(items));
+        let root = &mut self.frame()[slot];
+        grow_at(root, &steps, before, added, xs.span, target.span)?;
         Ok(Value::Unit)
     }
 
@@ -342,9 +323,7 @@ impl Interpreter {
         Ok((slot, steps))
     }
 
-    /// The value at `steps` from local `slot`, ready to change: each array,
-    /// struct or tuple on the way is made this place's own first
-    /// (copy-on-write). With `add_key`, `m[k]` as the last step adds `k`.
+    /// The value at `steps` from local `slot`: see [`place_in`].
     pub(super) fn place_mut(
         &mut self,
         slot: usize,
@@ -352,43 +331,8 @@ impl Interpreter {
         add_key: bool,
         span: Span,
     ) -> R<Place<'_>> {
-        let mut place = &mut self.frames.last_mut().expect("frame")[slot];
-        let last = steps.len().saturating_sub(1);
-        for (n, step) in steps.iter().enumerate() {
-            place = match (step, place) {
-                (Step::Index(k, span), Value::Map(m)) => {
-                    let key = Key(k.clone());
-                    if !m.contains_key(&key) {
-                        if n != last || !add_key {
-                            return Err(rt(missing_key(k), *span));
-                        }
-                        // `m[k] = v` adds a new key.
-                        m.insert(key.clone(), Value::Unit);
-                    }
-                    m.get_mut(&key).expect("just checked")
-                }
-                (Step::Index(i, span), Value::Array(a)) => {
-                    let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
-                    if n == last && a.value_mut(k).is_none() {
-                        return Ok(Place::Number(a, k));
-                    }
-                    match a.value_mut(k) {
-                        Some(v) => v, // copy-on-write
-                        None => return Err(rt("cannot assign inside a number", *span)),
-                    }
-                }
-                (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
-                (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
-                (Step::Index(_, span), other) => {
-                    return Err(rt(
-                        format!("cannot assign into a {}", other.type_name()),
-                        *span,
-                    ))
-                }
-                (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
-            };
-        }
-        Ok(Place::Value(place))
+        let frame = self.frames.last_mut().expect("frame");
+        place_in(&mut frame[slot], steps, add_key, span)
     }
 
     // ---------- expressions ----------
@@ -403,18 +347,9 @@ impl Interpreter {
             ExprKind::Var { res, name } => match res {
                 Res::Local(s) => Ok(self.frame()[*s as usize].clone()),
                 Res::Global(g) => match &self.globals[*g as usize] {
-                    Value::Unsent => Err(rt(
-                        format!("`{name}` holds a future, which can't be used inside an isolated pod (pass the awaited value as an argument)"),
-                        span,
-                    )),
-                    Value::Uninit => Err(rt(
-                        format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
-                        span,
-                    )),
-                    Value::NotUsed => Err(rt(
-                        format!("internal error: `{name}` wasn't sent to this isolated pod (this is a bug in Flock)"),
-                        span,
-                    )),
+                    v @ (Value::Unsent | Value::Uninit | Value::NotUsed) => {
+                        Err(global_error(v, name, span))
+                    }
                     v => Ok(v.clone()),
                 },
                 Res::Builtin(b) => Ok(Value::Builtin(*b)),
@@ -474,15 +409,7 @@ impl Interpreter {
                 }
                 Ok(Value::Array(out.finish()))
             }
-            ExprKind::Unary(UnOp::Neg, inner) => match self.eval(inner)? {
-                Value::Int(n) => n
-                    .checked_neg()
-                    .map(Value::Int)
-                    .ok_or_else(|| rt("integer overflow", span)),
-                Value::Float(x) => Ok(Value::Float(-x)),
-                Value::F32(x) => Ok(Value::F32(-x)),
-                v => Err(rt(format!("cannot negate a {}", v.type_name()), span)),
-            },
+            ExprKind::Unary(UnOp::Neg, inner) => negate(&self.eval(inner)?, span),
             ExprKind::Unary(UnOp::Not, inner) => Ok(Value::Bool(!self.eval(inner)?.as_bool())),
             ExprKind::Binary(op, a, b) => {
                 let a = self.eval(a)?;
@@ -644,6 +571,83 @@ pub(super) enum Step {
     Field(usize),
 }
 
+/// The value at `steps` from `place`, ready to change: each array, struct
+/// or tuple on the way is made this place's own first (copy-on-write). With
+/// `add_key`, `m[k]` as the last step adds `k`.
+pub(super) fn place_in<'a>(
+    mut place: &'a mut Value,
+    steps: &[Step],
+    add_key: bool,
+    span: Span,
+) -> R<Place<'a>> {
+    let last = steps.len().saturating_sub(1);
+    for (n, step) in steps.iter().enumerate() {
+        place = match (step, place) {
+            (Step::Index(k, span), Value::Map(m)) => {
+                let key = Key(k.clone());
+                if !m.contains_key(&key) {
+                    if n != last || !add_key {
+                        return Err(rt(missing_key(k), *span));
+                    }
+                    // `m[k] = v` adds a new key.
+                    m.insert(key.clone(), Value::Unit);
+                }
+                m.get_mut(&key).expect("just checked")
+            }
+            (Step::Index(i, span), Value::Array(a)) => {
+                let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
+                if n == last && a.value_mut(k).is_none() {
+                    return Ok(Place::Number(a, k));
+                }
+                match a.value_mut(k) {
+                    Some(v) => v, // copy-on-write
+                    None => return Err(rt("cannot assign inside a number", *span)),
+                }
+            }
+            (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
+            (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
+            (Step::Index(_, span), other) => {
+                return Err(rt(
+                    format!("cannot assign into a {}", other.type_name()),
+                    *span,
+                ))
+            }
+            (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
+        };
+    }
+    Ok(Place::Value(place))
+}
+
+/// Adds to the array at `steps` from `root`, in place if this is its only
+/// reference. `before` is the array that was read there. Evaluating what's
+/// added may have changed the place since: then it's added to `before`, as
+/// normal, and the result assigned.
+pub(super) fn grow_at(
+    root: &mut Value,
+    steps: &[Step],
+    before: Value,
+    added: Added,
+    xs_span: Span,
+    span: Span,
+) -> R<()> {
+    // If the place can't be reached any more (the item replaced the map or
+    // shortened the array), it has changed: the general path below assigns
+    // like a normal `=`, adding a map key if needed.
+    if let Ok(Place::Value(Value::Array(items))) = place_in(root, steps, false, span) {
+        if matches!(&before, Value::Array(b) if b.same(items)) {
+            // The place still holds the array that was read: drop our
+            // extra reference so it can grow in place.
+            drop(before);
+            added.add_to(items);
+            return Ok(());
+        }
+    }
+    let mut items = items(&before, xs_span)?;
+    added.add_to(&mut items);
+    place_in(root, steps, true, span)?.set(Value::Array(items));
+    Ok(())
+}
+
 /// What `Interpreter::grow` adds to an array.
 pub(super) enum Added {
     Item(Value),
@@ -651,6 +655,11 @@ pub(super) enum Added {
 }
 
 impl Added {
+    pub(super) fn arrays(values: Vec<Value>, span: Span) -> R<Added> {
+        let arrays: R<Vec<Array>> = values.iter().map(|v| items(v, span)).collect();
+        Ok(Added::Arrays(arrays?))
+    }
+
     pub(super) fn add_to(self, xs: &mut Array) {
         match self {
             Added::Item(v) => xs.push(v),

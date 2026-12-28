@@ -31,11 +31,12 @@ struct Run {
 
 /// Runs `flock run path`, killing it once it runs longer than `max`, so a
 /// program that hangs fails the test instead of hanging `cargo test`.
-fn run(path: &Path, max: Duration) -> Run {
+fn run(path: &Path, max: Duration, engine: &str) -> Run {
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
         .arg("run")
         .arg(path)
+        .env("FLOCK_ENGINE", engine)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -72,6 +73,17 @@ fn run(path: &Path, max: Duration) -> Run {
 
 #[test]
 fn speed_gate() {
+    speed_gate_on("tree");
+}
+
+// The VM keeps values in temporaries. One left there would make in-place
+// changes copy, so the same limits must hold.
+#[test]
+fn speed_gate_on_the_vm() {
+    speed_gate_on("vm");
+}
+
+fn speed_gate_on(engine: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/perf");
     let mut paths: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -86,7 +98,7 @@ fn speed_gate() {
         let max = limit(&source);
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let r = run(&path, max);
+        let r = run(&path, max, engine);
         match r.status {
             None => failures.push(format!(
                 "{name}: still running after the {max:?} limit, so it was stopped\n{}{}",
@@ -110,7 +122,7 @@ fn speed_gate() {
 fn a_hanging_program_is_stopped_at_the_limit() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hangs.flk");
     fs::write(&path, "var i = 0\nwhile true { i = i + 1 }\n").unwrap();
-    let r = run(&path, Duration::from_millis(500));
+    let r = run(&path, Duration::from_millis(500), "tree");
     assert!(r.status.is_none(), "the program should have been stopped");
     assert!(r.took < Duration::from_secs(10), "took {:?}", r.took);
 }
