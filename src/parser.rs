@@ -436,6 +436,7 @@ impl Parser {
                     captures: Vec::new(),
                     global: 0,
                     lambda_id: 0,
+                    globals_used: Default::default(),
                 }))
             }
             TokenKind::Kw(Keyword::Struct) => {
@@ -578,6 +579,7 @@ impl Parser {
             captures: Vec::new(),
             global: 0,
             lambda_id: 0,
+            globals_used: Default::default(),
         })
     }
 
@@ -1492,6 +1494,7 @@ impl Parser {
             captures: Vec::new(),
             global: 0,
             lambda_id: 0,
+            globals_used: Default::default(),
         };
         Ok(Expr {
             kind: ExprKind::Lambda(Arc::new(def)),

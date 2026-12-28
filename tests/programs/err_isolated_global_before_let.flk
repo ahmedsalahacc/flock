@@ -1,0 +1,7 @@
+// Used in the pod before its `let` has run: the same error as elsewhere,
+// not one about what was sent.
+let f = pod[isolated] middle()
+show(await f)
+let LATE = 1
+fn middle() -> int { return late() }
+fn late() -> int { return LATE }

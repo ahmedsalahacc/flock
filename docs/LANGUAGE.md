@@ -1051,10 +1051,11 @@ for r in [4, -1, 7] {
 }
 ```
 
-- **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. An array of numbers is sent as one block, so even a large one is quick. A lambda travels with the values it captured; top-level `let` constants are copied too. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
+- **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. An array of numbers is sent as one block, so even a large one is quick. A lambda travels with the values it captured. Top-level `let` constants are copied too, but only those the call can use: the ones named in the function, in the functions it calls, and in any function inside its arguments or inside those constants. So a big constant slows down only the pods that use it. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
 - **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This is checked in two ways:
   - **By type, before the program runs**, for the arguments and the result of a call to a function: if the type can hold a future anywhere inside (in an array, tuple, struct field, enum variant or type argument), it's a check error, even when the value holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`, and a `[Future[int]]` can't be sent even when it's empty.
   - **By value, while it runs**, for everything else: the arguments of a built-in like `len`, the values a lambda captured, and top-level constants. These fail only if a future is really there, with a runtime error that says so. So `await pod[isolated] len(fs)` with an empty `fs: [Future[int]]` runs.
+- **Size:** the arguments of one call can take up to 4 GB, and so can the constants it uses, what the function captured, and the result. More is an error that says which one is too big.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
@@ -1099,13 +1100,13 @@ This lets you queue a whole chain of work and wait once, at the end. Rules:
 - `thread_id()` returns `0` in the main program and the pod's number inside a pod.
 - `pod_id()` returns the operating-system process id.
 - `clock()` returns the seconds since the program started, for timing.
-- `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr. (`--trace` only works with `flock run`.)
+- `flock run --trace file.flk` logs every pod as it starts, finishes and is awaited, with timestamps, to stderr. For an isolated pod it also says how many bytes of values it was sent. (`--trace` only works with `flock run`.)
 
 ### Under the hood
 
 **Thread pods:** each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient (the main program runs at most 256 pods at once), and a thread pool is planned for Phase 8. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
-**Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call and its arguments as bytes on its stdin, and reads output lines and the result back from its stdout. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
+**Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
 ---
 

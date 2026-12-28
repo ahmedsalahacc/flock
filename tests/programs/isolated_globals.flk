@@ -1,0 +1,104 @@
+// An isolated pod is sent only the top-level constants it can use. Every
+// way to reach one must count: a missed one would be an error here.
+import std.math
+import "modules/geometry"
+
+enum Task { Idle, Run(fn(int) -> int) }
+struct Job { name: str, work: fn(int) -> int }
+
+let UNUSED = map(0..1000, (i) => i)
+let A = 1
+let B = 20
+let C = 300
+let (D, E) = (4000, [50000])
+let NAMES = {"a": "one", "b": "two"}
+
+fn one() -> int { return A }
+fn through_one(x: int) -> int { return x + one() + B }
+fn through_two(x: int) -> int { return through_one(x) + C }
+// Two functions that call each other.
+fn even(n: int) -> bool { if n == 0 { return D > 0 } else { return odd(n - 1) } }
+fn odd(n: int) -> bool { if n == 0 { return E[0] < 0 } else { return even(n - 1) } }
+
+// Constants that hold functions.
+let ADD_C = (x: int) => x + C
+let ADD_D = (x: int) => ADD_C(x) + D
+let SAME = through_two
+let IN_ARRAY = [ADD_C, (x: int) => x + E[0]]
+let IN_STRUCT = Job { name: "s", work: (x) => x + D }
+let IN_MAP = {"f": (x: int) => x + B}
+let IN_ENUM = Run((x) => x + A)
+let IN_TUPLE = ((x: int) => x + C, 0)
+
+fn use_lambda() -> int { return ADD_D(0) }
+fn use_same() -> int { return SAME(0) }
+fn use_array() -> int { return IN_ARRAY[1](IN_ARRAY[0](0)) }
+fn use_struct() -> int { return IN_STRUCT.work(0) }
+fn use_map() -> int { return (IN_MAP["f"])(0) }
+fn run_task(t: Task) -> int { return match t { Run(f) => f(0), Idle => 0 - 1 } }
+fn use_enum() -> int { return run_task(IN_ENUM) }
+fn use_tuple() -> int { return IN_TUPLE.0(0) }
+
+fn apply(f: fn(int) -> int) -> int { return f(0) }
+fn run_job(j: Job) -> int { return (j.work)(0) }
+fn run_all(fs: [fn(int) -> int]) -> int { return fold(fs, 0, (n, f) => f(n)) }
+fn run_named(fs: {str: fn(int) -> int}) -> int { return (fs["f"])(0) }
+fn lookup(k: str) -> str { return NAMES[k] }
+
+// Pods started inside the pod: its own constants, and those of a function
+// that only the inner pod runs.
+fn inner(x: int) -> int { return x + C + E[0] }
+fn outer(x: int) -> int {
+  let a = pod[isolated] inner(x)
+  let b = pod[thread] through_one(x)
+  let c = pod[isolated] apply((y) => y + D)
+  return await a + await b + await c
+}
+fn make() -> fn(int) -> int { return (x) => x + D }
+fn call_later(f: fn(int) -> int, x: int) -> int { return f(x) }
+
+show(await pod[isolated] one())
+show(await pod[isolated] through_two(0))
+show(await pod[isolated] even(7), await pod[isolated] even(8))
+show(await pod[isolated] lookup("b"))
+show(await pod[isolated] ((x) => x + B + E[0])(0))
+
+show(await pod[isolated] use_lambda())
+show(await pod[isolated] use_same())
+show(await pod[isolated] use_array())
+show(await pod[isolated] use_struct())
+show(await pod[isolated] use_map())
+show(await pod[isolated] use_enum())
+show(await pod[isolated] use_tuple())
+
+// Functions in the arguments, and in what a lambda captured.
+show(await pod[isolated] apply((x) => x + C))
+show(await pod[isolated] apply(through_one))
+show(await pod[isolated] apply(ADD_D))
+show(await pod[isolated] run_job(Job { name: "j", work: (x) => x + B }))
+show(await pod[isolated] run_all([through_one, (x) => x + D]))
+show(await pod[isolated] run_named({"f": (x) => x + E[0]}))
+show(await pod[isolated] run_task(Run(through_two)))
+show(await pod[isolated] map([1, 2], through_one))
+fn captured() -> int {
+  let f = (x: int) => x + D
+  let g = (x: int) => f(x) + A
+  return await pod[isolated] apply(g)
+}
+show(captured())
+
+show(await pod[isolated] outer(0))
+
+// Arguments that are ready later: a function that comes from another pod.
+let f1 = pod[thread] make()
+show(await pod[isolated] call_later(f1, 1))
+let f2 = pod[isolated] make()
+let x2 = pod[thread] one()
+show(await pod[isolated] call_later(f2, x2))
+let x3 = pod[thread] one()
+show(await pod[isolated] through_two(x3))
+
+// Constants of modules: of std, and one that only its own module reads.
+fn circle() -> float { return math.tau * 2.0 }
+show(await pod[isolated] circle() == circle())
+show(await pod[isolated] geometry.far(geometry.Point { x: 20.0, y: 0.0 }))

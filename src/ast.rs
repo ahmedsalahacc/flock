@@ -147,6 +147,24 @@ pub struct FnDef {
     /// process that checks the same source. Used to send lambdas to
     /// isolated pods.
     pub lambda_id: u32,
+    /// See [`FnDef::globals_used`].
+    pub globals_used: std::sync::OnceLock<Vec<u32>>,
+}
+
+impl FnDef {
+    /// The global slots (functions and top-level `let`s) named in the body,
+    /// also inside the lambdas written in it. Found the first time it's
+    /// asked for, which must be after the checker has filled in the slots.
+    pub fn globals_used(&self) -> &[u32] {
+        self.globals_used.get_or_init(|| {
+            let mut d = Defs {
+                globals: Some(Default::default()),
+                ..Defs::default()
+            };
+            d.add_body(&self.body);
+            d.globals.into_iter().flatten().collect()
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -389,6 +407,8 @@ pub struct Defs {
     /// search); otherwise it would keep growing with every REPL entry.
     pub calls: Vec<(Res, String, Span)>,
     pub collect_calls: bool,
+    /// Every global slot named, if set (see [`FnDef::globals_used`]).
+    pub globals: Option<std::collections::BTreeSet<u32>>,
 }
 
 impl Defs {
@@ -406,9 +426,15 @@ impl Defs {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Let { value, .. } | StmtKind::LetTuple { value, .. } => {
-                self.visit_expr(value)
+            StmtKind::Let {
+                value, write_back, ..
+            } => {
+                self.visit_expr(value);
+                if let Some(place) = write_back {
+                    self.visit_expr(place);
+                }
             }
+            StmtKind::LetTuple { value, .. } => self.visit_expr(value),
             StmtKind::Assign { target, value, .. } => {
                 self.visit_expr(target);
                 self.visit_expr(value);
@@ -448,11 +474,12 @@ impl Defs {
 
     fn visit_expr(&mut self, e: &Expr) {
         match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::Var { .. } => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {}
+            ExprKind::Var { res, .. } => {
+                if let (Some(globals), Res::Global(slot)) = (&mut self.globals, res) {
+                    globals.insert(*slot);
+                }
+            }
             ExprKind::Array(items) | ExprKind::Tuple(items) | ExprKind::Interp(items) => {
                 items.iter().for_each(|x| self.visit_expr(x))
             }

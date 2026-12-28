@@ -1,0 +1,8 @@
+// A constant that holds a future can't be sent to an isolated pod. That
+// only matters if the pod uses it.
+fn one() -> int { return 1 }
+let F = pod[thread] one()
+let G = [(x: int) => x + 1]
+let H = (G, F)
+fn other(x: int) -> int { return G[0](x) }
+show(await pod[isolated] other(1), await F, await H.1)

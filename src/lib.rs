@@ -16,6 +16,7 @@ pub mod lexer;
 pub mod modules;
 pub mod parser;
 pub mod place;
+pub mod reach;
 pub mod types;
 pub mod value;
 pub mod wire;
@@ -307,7 +308,7 @@ pub fn run_worker() -> std::process::ExitCode {
         checker.top_slots(),
         checker.type_names(),
     );
-    let decoded = wire::decode_values(&req.globals, &defs).and_then(|g| {
+    let decoded = wire::decode_globals(&req.globals, &defs).and_then(|g| {
         let callee = wire::decode_value(&mut wire::Dec::new(&req.callee), &defs)?;
         let args = wire::decode_values(&req.args, &defs)?;
         Ok((g, callee, args))
