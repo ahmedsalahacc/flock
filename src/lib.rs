@@ -234,21 +234,14 @@ pub fn run_worker() -> std::process::ExitCode {
     // as the parent is alive.
     let mut stdin = std::io::stdin().lock();
     let mut len = [0u8; 8];
-    let mut input = Vec::new();
-    let read = stdin.read_exact(&mut len).and_then(|_| {
-        let n = u64::from_le_bytes(len);
-        (&mut stdin).take(n).read_to_end(&mut input)?;
-        if input.len() as u64 == n {
-            Ok(())
-        } else {
-            Err(std::io::ErrorKind::UnexpectedEof.into())
-        }
-    });
+    let read = stdin
+        .read_exact(&mut len)
+        .and_then(|_| wire::read_message(&mut stdin, u64::from_le_bytes(len)));
     drop(stdin);
-    if read.is_err() {
+    let Ok(input) = read else {
         send_result(&fail("the isolated pod couldn't read its request".into()));
         return std::process::ExitCode::FAILURE;
-    }
+    };
     // If the parent goes away (killed or crashed), the OS closes our stdin:
     // stop instead of running on with nobody to read the result.
     std::thread::spawn(|| {
@@ -318,10 +311,12 @@ pub fn run_worker() -> std::process::ExitCode {
         let args = wire::decode_values(&req.args, &defs)?;
         Ok((g, callee, args))
     });
+    // Don't keep the message in memory while the pod runs.
+    let (pod_id, span) = (req.pod_id, req.span);
+    drop(req);
+    drop(input);
     let result = match decoded {
-        Ok((globals, callee, args)) => {
-            interp.call_as_pod(req.pod_id, globals, callee, args, req.span)
-        }
+        Ok((globals, callee, args)) => interp.call_as_pod(pod_id, globals, callee, args, span),
         Err(m) => fail(format!("bad isolated pod request: {m}")),
     };
     rt.flush();
