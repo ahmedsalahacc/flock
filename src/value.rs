@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::ast::{FnDef, PodKind, StructLayout};
 use crate::error::{FlockError, Span};
+use crate::interp::pool::Task;
 
 /// A string value: shared text, plus whether it's all ASCII, so `len(s)`
 /// and `s[i]` are O(1) for ASCII text instead of walking the characters.
@@ -139,6 +140,8 @@ pub struct FutureCell {
     on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
     awaited: AtomicBool,
+    /// The pod, while it may still be waiting for a thread to run it.
+    task: Mutex<Option<Arc<Task>>>,
 }
 
 /// What a future holds once its pod is done.
@@ -160,6 +163,21 @@ impl FutureCell {
             on_gpu: Mutex::new(None),
             ready: Condvar::new(),
             awaited: AtomicBool::new(false),
+            task: Mutex::new(None),
+        }
+    }
+
+    /// The pod is about to be queued.
+    pub fn set_task(&self, task: Arc<Task>) {
+        *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+    }
+
+    /// Before waiting for the pod: runs it on this thread, if it hasn't
+    /// started and can run here.
+    pub fn run_here(&self) {
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
+            crate::interp::pool::run_here(&task);
         }
     }
 
@@ -188,15 +206,26 @@ impl FutureCell {
 
     /// Has the pod finished (its result, or its GPU work, is in)?
     pub fn is_done(&self) -> bool {
-        self.result
+        // In this order: while the result is read back from the GPU,
+        // `result` stays locked.
+        self.on_gpu
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
             || self
-                .on_gpu
+                .result
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some()
+    }
+
+    /// For an `await` that doesn't have to wait: the result, if it's there.
+    pub fn value_now(&self) -> Option<Result<Value, FlockError>> {
+        let r = self.result.try_lock().ok()?.clone();
+        if r.is_some() {
+            self.awaited.store(true, Ordering::Relaxed);
+        }
+        r
     }
 
     /// Waits up to `limit` for the pod to finish; true if it has.

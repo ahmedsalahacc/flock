@@ -11,6 +11,7 @@ use super::pool::{Kind, Pool, PoolBuffer};
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
 use super::{ArraySource, GResult, GpuFn, Step};
 use crate::array::{Array, View, WeakArray};
+use crate::interp::pool::blocking;
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -475,10 +476,7 @@ impl Gpu {
     /// too large, out of memory...) into an `Err` instead of a panic. Each
     /// thread has its own error scopes, so a pod only sees its own errors.
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let _turn = self
-            .turns
-            .as_ref()
-            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()));
+        let _turn = self.turns.as_ref().map(lock);
         let filters = [
             wgpu::ErrorFilter::Validation,
             wgpu::ErrorFilter::OutOfMemory,
@@ -559,6 +557,15 @@ impl Gpu {
     #[cfg(test)]
     pub(super) fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+}
+
+/// Locks something another pod may hold while it waits for the GPU or copies
+/// a large array: meanwhile the pool lets another pod run.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => blocking(|| m.lock().unwrap_or_else(|e| e.into_inner())),
     }
 }
 
@@ -711,7 +718,7 @@ impl Gpu {
         };
         let mut cached = self.cached(items);
         if cached.is_none() && call.uploading.is_none() {
-            call.uploading = Some(self.uploading.lock().unwrap_or_else(|e| e.into_inner()));
+            call.uploading = Some(lock(&self.uploading));
             // The call this one waited for may have uploaded it.
             cached = self.cached(items);
         }
@@ -1015,14 +1022,14 @@ fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Ca
     // oldest submission to finish first. The lock on `queued` is held until
     // this one is submitted and counted, so threads can't pass the limit
     // together.
-    let mut queued = gpu.queued.lock().unwrap_or_else(|e| e.into_inner());
+    let mut queued = lock(&gpu.queued);
     while queued.len() >= MAX_IN_FLIGHT {
         let oldest = queued.pop_front().expect("not empty");
-        gpu.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(oldest),
-                timeout: None,
-            })
+        let done = wgpu::PollType::Wait {
+            submission_index: Some(oldest),
+            timeout: None,
+        };
+        blocking(|| gpu.device.poll(done))
             .map_err(|e| format!("the GPU stopped responding: {e}"))?;
     }
     // `None` only on the WebGPU backend, which can't wait for one

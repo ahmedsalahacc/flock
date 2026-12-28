@@ -31,9 +31,18 @@ use interp::{Interpreter, Runtime, SentProgram};
 use value::Value;
 pub use worker::run_worker;
 
-/// Stack size for the interpreter thread. A tree-walking interpreter uses
-/// the native stack for recursion, so give it plenty (reserved, not used).
-pub const STACK_SIZE: usize = 1024 * 1024 * 1024;
+/// The most native stack a program or a pod can count on. A tree-walking
+/// interpreter uses the native stack for recursion, so give it plenty
+/// (reserved, not used).
+const CALL_STACK: usize = 1024 * 1024 * 1024;
+
+/// How much of a stack can be used when `await` still runs a pod on it.
+const INLINE_STACK: usize = CALL_STACK / 4;
+
+/// Stack size for the threads that run Flock code, the main one and those
+/// for pods: a pod that runs on the stack of another one still has
+/// `CALL_STACK` left.
+pub const STACK_SIZE: usize = CALL_STACK + INLINE_STACK;
 
 /// Checker + interpreter that keep their state between runs (for the REPL).
 pub struct Session {
@@ -83,6 +92,11 @@ impl Session {
             }
             None => Vec::new(),
         }
+    }
+
+    /// How many threads were started so far to run pods.
+    pub fn pod_threads_started(&self) -> usize {
+        self.interp.runtime().pool.threads_started()
     }
 
     /// Check and run `source`. Nothing runs if the checker finds an error.
@@ -146,7 +160,7 @@ impl Session {
         // their output and warnings must not be lost. The REPL keeps pods
         // running between entries, but frees finished ones.
         if self.repl {
-            self.interp.runtime().reap();
+            self.interp.runtime().report_lost_failures();
             // An entry that failed while running defines nothing: forget its
             // names so they can't be used half-set.
             if result.is_err() {

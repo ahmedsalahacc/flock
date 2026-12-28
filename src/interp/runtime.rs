@@ -3,25 +3,16 @@
 
 use super::*;
 
-/// Native stack reserved for each pod thread: the same as the main
-/// interpreter thread, so the same recursion depth works inline and in a pod.
-pub const POD_STACK_SIZE: usize = crate::STACK_SIZE;
-
-/// A started pod, as tracked by the runtime.
-pub(super) struct PodEntry {
-    pub(super) cell: Arc<FutureCell>,
-    /// `None` once the thread has been joined.
-    pub(super) handle: Option<JoinHandle<()>>,
-}
-
 /// State shared by the main interpreter and every pod it starts.
 pub struct Runtime {
     /// Where `show` writes. Locked per line, so lines from pods never mix.
     pub(super) out: Mutex<Box<dyn Write + Send>>,
     pub(super) next_pod: AtomicU64,
-    /// Pods whose thread hasn't been joined yet, plus failed pods that
-    /// nobody has awaited (yet). Awaited pods are removed right away.
-    pub(super) pods: Mutex<Vec<PodEntry>>,
+    /// Runs the pods. Shared with other runtimes in an isolated pod's
+    /// process, which has a new runtime for each call.
+    pub(crate) pool: Arc<Pool>,
+    /// Failed pods that nobody has awaited (yet).
+    pub(super) failed: Mutex<Vec<Arc<FutureCell>>>,
     /// `flock run --trace`: log when pods start, finish and are awaited.
     pub(super) trace: bool,
     pub(super) start: Instant,
@@ -34,8 +25,7 @@ pub struct Runtime {
     pub(super) defs: Mutex<Arc<Defs>>,
     /// `flock bench`: run every pod call one way, and time it.
     pub(super) bench: OnceLock<Bench>,
-    /// Pods whose thread is running (or waiting for its arguments), and
-    /// the most there have been at once.
+    /// Pods that haven't finished, and the most there have been at once.
     pub(super) live: Mutex<usize>,
     pub(super) live_changed: std::sync::Condvar,
     pub(super) peak_live: AtomicU64,
@@ -45,19 +35,25 @@ pub struct Runtime {
 
 /// The most pods the main program keeps running at once: starting another
 /// waits for one to finish. A loop like `w = pod[gpu] step(w)` can queue
-/// work much faster than it runs; this keeps it from using up threads and
-/// memory. Pods started by pods don't wait (a pod waiting for a slot that
+/// work much faster than it runs; this keeps it from using up memory (and
+/// threads, if the pods wait). Pods started by pods don't wait (a pod waiting for a slot that
 /// its own children hold would never finish).
 pub const MAX_LIVE_PODS: usize = 256;
 
-/// Counts a pod as live until its thread ends.
-pub(super) struct LivePod(Arc<Runtime>);
+/// See [`Runtime::start_pod`].
+const FREE_ENOUGH: usize = MAX_LIVE_PODS / 2;
+
+/// Counts a pod as live until it has finished.
+pub(super) struct LivePod(pub(super) Arc<Runtime>);
 
 impl Drop for LivePod {
     fn drop(&mut self) {
-        let mut live = self.0.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = self.0.live();
         *live -= 1;
-        self.0.live_changed.notify_all();
+        // The main program waits for one of these, or looks for itself.
+        if matches!(*live, 0 | FREE_ENOUGH) || *live == MAX_LIVE_PODS - 1 {
+            self.0.live_changed.notify_all();
+        }
     }
 }
 
@@ -109,10 +105,15 @@ impl Bench {
 
 impl Runtime {
     pub fn new(out: Box<dyn Write + Send>, trace: bool) -> Arc<Runtime> {
+        Runtime::with_pool(out, trace, Arc::default())
+    }
+
+    pub fn with_pool(out: Box<dyn Write + Send>, trace: bool, pool: Arc<Pool>) -> Arc<Runtime> {
         Arc::new(Runtime {
             out: Mutex::new(out),
             next_pod: AtomicU64::new(1),
-            pods: Mutex::new(Vec::new()),
+            pool,
+            failed: Mutex::default(),
             trace,
             start: Instant::now(),
             program: Mutex::default(),
@@ -131,15 +132,29 @@ impl Runtime {
         self.testing.store(true, Ordering::Relaxed);
     }
 
-    /// A slot for a new pod; the main program waits while
-    /// [`MAX_LIVE_PODS`] are running.
+    fn live(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts a new pod; the main program first waits while
+    /// [`MAX_LIVE_PODS`] haven't finished.
     pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        while from_main && *live >= MAX_LIVE_PODS {
-            live = self
-                .live_changed
-                .wait(live)
-                .unwrap_or_else(|e| e.into_inner());
+        let mut live = self.live();
+        if from_main && *live >= MAX_LIVE_PODS {
+            // Any free slot will do, but tiny pods finish faster than the
+            // main program wakes up: give them a moment to free several.
+            const MOMENT: std::time::Duration = std::time::Duration::from_micros(200);
+            while *live >= MAX_LIVE_PODS {
+                live = self
+                    .live_changed
+                    .wait_while(live, |n| *n >= MAX_LIVE_PODS)
+                    .unwrap_or_else(|e| e.into_inner());
+                live = self
+                    .live_changed
+                    .wait_timeout_while(live, MOMENT, |n| *n > FREE_ENOUGH)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
         }
         *live += 1;
         self.peak_live.fetch_max(*live as u64, Ordering::Relaxed);
@@ -219,10 +234,6 @@ impl Runtime {
         let _ = self.out.lock().unwrap_or_else(|e| e.into_inner()).flush();
     }
 
-    pub(super) fn pods(&self) -> std::sync::MutexGuard<'_, Vec<PodEntry>> {
-        self.pods.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Never panics, even if stderr can't be written.
     pub(super) fn trace(&self, msg: impl FnOnce() -> String) {
         if self.trace {
@@ -247,73 +258,40 @@ impl Runtime {
         }
     }
 
-    /// A pod was awaited: join its thread and stop tracking it.
-    pub(super) fn forget(&self, id: u64) {
-        let entry = {
-            let mut pods = self.pods();
-            pods.iter()
-                .position(|p| p.cell.id == id)
-                .map(|i| pods.swap_remove(i))
-        };
-        if let Some(PodEntry {
-            handle: Some(h), ..
-        }) = entry
-        {
-            let _ = h.join(); // the thread is already finishing
-        }
+    pub(super) fn failed(&self) -> std::sync::MutexGuard<'_, Vec<Arc<FutureCell>>> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Join the threads of pods that have finished, so their resources are
-    /// freed. A failed pod that nobody can await any more (no future left)
-    /// is reported right away; other failed pods are kept for later.
-    pub fn reap(&self) {
-        let mut pods = self.pods();
-        let mut i = 0;
-        while i < pods.len() {
-            let finished = pods[i].handle.as_ref().is_none_or(|h| h.is_finished());
-            if !finished {
-                i += 1;
-                continue;
-            }
-            if let Some(h) = pods[i].handle.take() {
-                let _ = h.join();
-            }
-            let cell = &pods[i].cell;
-            let keep = !cell.was_awaited() && cell.error().is_some();
-            if keep && Arc::strong_count(cell) == 1 {
+    /// Reports the failed pods that nobody can await any more (no future
+    /// left). Others are kept for later, until they're awaited.
+    pub fn report_lost_failures(&self) {
+        self.failed().retain(|cell| {
+            let lost = !cell.was_awaited() && Arc::strong_count(cell) == 1;
+            if lost {
                 Self::warn_unawaited(cell);
-                pods.swap_remove(i);
-            } else if keep {
-                i += 1;
-            } else {
-                pods.swap_remove(i);
             }
-        }
+            !lost && !cell.was_awaited()
+        });
     }
 
-    /// Wait for every pod that is still running (including pods started by
+    /// Wait for every pod that hasn't finished (including pods started by
     /// pods). Only after all of them have finished are errors from pods that
     /// nobody awaited reported as warnings, so a pod that is awaited late by
     /// another pod isn't reported by mistake.
     pub fn wait_for_pods(&self) {
-        loop {
-            let handles: Vec<JoinHandle<()>> = self
-                .pods()
-                .iter_mut()
-                .filter_map(|p| p.handle.take())
-                .collect();
-            if handles.is_empty() {
-                break;
-            }
-            for h in handles {
-                let _ = h.join();
-            }
+        let mut live = self.live();
+        while *live > 0 {
+            live = self
+                .live_changed
+                .wait(live)
+                .unwrap_or_else(|e| e.into_inner());
         }
-        let mut pods = std::mem::take(&mut *self.pods());
-        pods.sort_by_key(|p| p.cell.id);
-        for p in pods {
-            if !p.cell.was_awaited() {
-                Self::warn_unawaited(&p.cell);
+        drop(live);
+        let mut failed = std::mem::take(&mut *self.failed());
+        failed.sort_by_key(|cell| cell.id);
+        for cell in failed {
+            if !cell.was_awaited() {
+                Self::warn_unawaited(&cell);
             }
         }
     }
