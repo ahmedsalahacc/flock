@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
 use super::{ArraySource, GResult, GpuFn, Step};
 use crate::array::{Array, View, WeakArray};
+use crate::interp::pool::blocking;
 use crate::value::Value;
 
 /// The device every `pod[gpu]` in this process uses.
@@ -402,7 +403,10 @@ impl Gpu {
     /// Run `f`, turning any GPU error it causes (invalid shader, buffer
     /// too large, out of memory...) into an `Err` instead of a panic.
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let _turn = self.submit.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = match self.submit.try_lock() {
+            Ok(turn) => turn,
+            Err(_) => blocking(|| self.submit.lock().unwrap_or_else(|e| e.into_inner())),
+        };
         let filters = [
             wgpu::ErrorFilter::Validation,
             wgpu::ErrorFilter::OutOfMemory,
@@ -876,11 +880,11 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     let mut queued = gpu.queued.lock().unwrap_or_else(|e| e.into_inner());
     while queued.len() >= MAX_IN_FLIGHT {
         let oldest = queued.pop_front().expect("not empty");
-        gpu.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(oldest),
-                timeout: None,
-            })
+        let done = wgpu::PollType::Wait {
+            submission_index: Some(oldest),
+            timeout: None,
+        };
+        blocking(|| gpu.device.poll(done))
             .map_err(|e| format!("the GPU stopped responding: {e}"))?;
     }
     // `None` only on the WebGPU backend, which can't wait for one

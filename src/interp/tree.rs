@@ -24,7 +24,7 @@ impl Interpreter {
                 }
                 match target {
                     Res::Local(s) => self.frame()[*s as usize] = v,
-                    Res::Global(g) => self.globals[*g as usize] = v,
+                    Res::Global(g) => self.set_global(*g, v),
                     _ => {} // `let _ = ...`
                 }
                 Ok(Value::Unit)
@@ -162,7 +162,7 @@ impl Interpreter {
             LetPattern::Skip => {}
             LetPattern::Name { target, .. } => match target {
                 Res::Local(s) => self.frame()[*s as usize] = v,
-                Res::Global(g) => self.globals[*g as usize] = v,
+                Res::Global(g) => self.set_global(*g, v),
                 _ => {}
             },
             LetPattern::Tuple(parts, _) => {
