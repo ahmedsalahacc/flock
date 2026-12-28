@@ -139,11 +139,8 @@ impl<'a> Dec<'a> {
     fn block<T, const N: usize>(&mut self, number: impl Fn([u8; N]) -> T) -> DResult<Vec<T>> {
         let n = self.u32()? as usize;
         let size = n.checked_mul(N).ok_or("message ended early")?;
-        Ok(self
-            .take(size)?
-            .chunks_exact(N)
-            .map(|x| number(x.try_into().expect("N bytes")))
-            .collect())
+        let (numbers, _) = self.take(size)?.as_chunks::<N>();
+        Ok(numbers.iter().map(|x| number(*x)).collect())
     }
 }
 
