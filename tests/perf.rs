@@ -31,11 +31,12 @@ struct Run {
 
 /// Runs `flock run path`, killing it once it runs longer than `max`, so a
 /// program that hangs fails the test instead of hanging `cargo test`.
-fn run(path: &Path, max: Duration) -> Run {
+fn run(path: &Path, max: Duration, engine: &str) -> Run {
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
         .arg("run")
         .arg(path)
+        .env("FLOCK_ENGINE", engine)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -70,8 +71,45 @@ fn run(path: &Path, max: Duration) -> Run {
     }
 }
 
+// The VM keeps values in temporaries. One left there would make in-place
+// changes copy the whole array.
 #[test]
 fn speed_gate() {
+    speed_gate_on("vm");
+}
+
+#[test]
+fn speed_gate_on_the_tree_walker() {
+    speed_gate_on("tree");
+}
+
+// The reason the VM exists. Both engines run on the same machine, one after
+// the other, so this holds on a slow one too.
+#[test]
+fn the_vm_is_faster_than_the_tree_walker() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase8/calls.flk");
+    let mut best = [[f64::MAX; 2]; 2];
+    for _ in 0..3 {
+        for (engine, best) in ["tree", "vm"].into_iter().zip(&mut best) {
+            let r = run(&path, Duration::from_secs(60), engine);
+            for (name, best) in ["fib", "loop"].into_iter().zip(best) {
+                let line = r.stdout.lines().find(|l| l.starts_with(name)).unwrap();
+                let ms: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                *best = best.min(ms);
+            }
+        }
+    }
+    let [tree, vm] = best;
+    eprintln!("fib and loop: {tree:?} ms on the tree-walker, {vm:?} ms on the VM");
+    for (tree, vm) in tree.iter().zip(vm) {
+        assert!(
+            vm < tree * 0.75,
+            "{vm} ms on the VM, {tree} ms on the tree-walker"
+        );
+    }
+}
+
+fn speed_gate_on(engine: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/perf");
     let mut paths: Vec<_> = fs::read_dir(&dir)
         .unwrap()
@@ -86,7 +124,7 @@ fn speed_gate() {
         let max = limit(&source);
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let r = run(&path, max);
+        let r = run(&path, max, engine);
         match r.status {
             None => failures.push(format!(
                 "{name}: still running after the {max:?} limit, so it was stopped\n{}{}",
@@ -110,7 +148,7 @@ fn speed_gate() {
 fn a_hanging_program_is_stopped_at_the_limit() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hangs.flk");
     fs::write(&path, "var i = 0\nwhile true { i = i + 1 }\n").unwrap();
-    let r = run(&path, Duration::from_millis(500));
+    let r = run(&path, Duration::from_millis(500), "tree");
     assert!(r.status.is_none(), "the program should have been stopped");
     assert!(r.took < Duration::from_secs(10), "took {:?}", r.took);
 }

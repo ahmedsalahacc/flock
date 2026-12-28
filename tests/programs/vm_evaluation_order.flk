@@ -1,0 +1,125 @@
+// Things a register machine could get wrong: a variable read before
+// something later in the same expression changes it, and temporaries that
+// outlive their use.
+fn order() {
+  var x = 1
+  show(x + { x = 10
+    x } + x)
+  show([x, { x = 20
+    x }, x])
+  show(x < { x = 5
+    6 }, x)
+  var xs = [1, 2, 3]
+  show(xs[{ xs = [7, 8, 9]
+    1 }], xs)
+  xs[{ xs = [0, 0]
+    1 }] = 5
+  show(xs)
+  // The target of an assignment is also read by its value.
+  var b = true
+  b = b and { b = false
+    not b }
+  show(b)
+  x = if x > 3 { x + 1 } else { x - 1 }
+  show(x)
+  x = { let y = x
+    x = 100
+    y * 2 }
+  show(x)
+  var r = 0..3
+  r = x..x + 2
+  show(r)
+}
+
+fn growing() {
+  var xs = [1]
+  xs = push(xs, len(xs))
+  xs = push(xs, { xs = [9, 9]
+    len(xs) })
+  show(xs)
+  xs = xs + { xs = [5]
+    xs } + xs
+  show(xs)
+  var g = [[1], [2]]
+  g[0] = push(g[0], { g = [[7], [8], [9]]
+    3 })
+  show(g)
+  let old = g[1]
+  g[1] = push(g[1], 1)
+  g[1] = g[1] + [2] + old
+  show(g, old)
+  var m = {"a": [1]}
+  m["a"] = push(m["a"], 2)
+  var taken = m["a"]
+  taken = push(taken, 3)
+  m["a"] = taken
+  show(m, taken)
+}
+
+fn loops() {
+  // A loop goes through the array as it was when the loop started.
+  var xs = [1, 2, 3]
+  for x in xs { xs = push(xs, x * 10) }
+  show(xs)
+  for x in xs { xs[0] = xs[0] + x }
+  show(xs[0])
+  var n = 0
+  for i in 0..10 {
+    if i % 2 == 0 { continue }
+    if i > 7 { break }
+    var j = 0
+    while true {
+      j = j + 1
+      if j == 2 { continue }
+      if j > i { break }
+      n = n + 1
+    }
+  }
+  show(n)
+  for c in "héy" { show(c) }
+  for p in {"b": 1, "a": 2} { show(p) }
+  for v in set([3, 1, 2]) { show(v) }
+  for i in 5..2 { show("never", i) }
+  for i in [] { show("never") }
+  let i = 7
+  for i in 0..2 { show(i) }
+  show(i)
+  show([for_value(3), for_value(0)])
+}
+
+fn for_value(n: int) -> int {
+  for i in 0..n { if i == 2 { return i * 100 } }
+  return -1
+}
+
+fn calls() {
+  let k = 3
+  let add = (a) => (b) => a + b * k
+  show(add(1)(2), map([1, 2], add(10)))
+  let fs = map(0..3, (i) => () => i * k)
+  show(fold(fs, 0, (t, f) => t + f()))
+  let pick = max
+  show(pick(3, 9), reduce([4, 2, 8], min))
+  show(even(10), even(7))
+}
+
+fn even(n: int) -> bool { if n == 0 { return true }
+  return odd(n - 1) }
+fn odd(n: int) -> bool { if n == 0 { return false }
+  return even(n - 1) }
+
+fn numbers() {
+  let f: f32 = 1.5
+  show(-7 % 3, 7 % -3, -7.5 % 2.0, 7 / 2, 1.0 / 0.0, -(0.0), f * 2.0 - 1.0, -f)
+  show(1 < 2.5, 2 == 2.0, 1.5 >= 1, "a" < "b", [1, 2] == [1, 2], "x" + "y", not (1 > 2))
+  show(9007199254740993 + 0, -9223372036854775807 - 1, 4294967296 * 2)
+  show(1.0 / 0.0 == 1.0 / 0.0, (0.0 / 0.0) < 1.0)
+}
+
+fn main() {
+  order()
+  growing()
+  loops()
+  calls()
+  numbers()
+}

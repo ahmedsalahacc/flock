@@ -40,6 +40,7 @@ pub mod pool;
 mod runtime;
 pub mod stdlib;
 mod tree;
+pub mod vm;
 mod workers;
 
 use ops::*;
@@ -87,6 +88,11 @@ pub struct Interpreter {
     option: Option<[Arc<VariantLayout>; 2]>,
     /// 0 for the main program, the pod number inside a pod.
     thread_id: u64,
+    /// Nested calls, on either engine (1: the top level).
+    depth: usize,
+    /// The bytecode engine, if it's on.
+    vm_on: bool,
+    vm: vm::Vm,
 }
 
 impl Interpreter {
@@ -100,6 +106,9 @@ impl Interpreter {
             variants: Arc::new(HashMap::new()),
             option: None,
             thread_id: 0,
+            depth: 1,
+            vm_on: vm::enabled(),
+            vm: vm::Vm::default(),
         }
     }
 
@@ -193,10 +202,22 @@ impl Interpreter {
         );
 
         let mut last = None;
-        for stmt in &program.stmts {
-            match self.exec(stmt) {
+        let code = if self.vm_on {
+            vm::top_level(program, top_slots, &self.globals, &self.variants)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            match self.run_top_level(code) {
                 Ok(v) => last = Some(v),
                 Err(c) => return Err(self.top_level(c)),
+            }
+        } else {
+            for stmt in &program.stmts {
+                match self.exec(stmt) {
+                    Ok(v) => last = Some(v),
+                    Err(c) => return Err(self.top_level(c)),
+                }
             }
         }
         if let Some(slot) = main {
@@ -292,6 +313,7 @@ impl Interpreter {
 
     fn top_level(&mut self, c: Ctrl) -> FlockError {
         self.frames.truncate(1);
+        self.depth = 1;
         match c {
             Ctrl::Err(e) => *e,
             // The checker rejects these; keep a sensible message anyway.
@@ -307,8 +329,41 @@ impl Interpreter {
         }
     }
 
+    /// Like `call_value`, for built-ins that call `f` once per element: it
+    /// isn't copied, and on the VM the arguments go straight to registers.
+    fn call_each<const N: usize>(&mut self, f: &Value, args: [Value; N], span: Span) -> R<Value> {
+        if let (true, Value::Func(c)) = (self.vm_on, f) {
+            if let Some(code) = vm::code_of(&c.def, &self.globals, &self.variants) {
+                return self.run_code(c, code, args, span);
+            }
+        }
+        self.call_value(f.clone(), args.into(), span)
+    }
+
     fn call_closure(&mut self, closure: &Closure, args: Vec<Value>, span: Span) -> R<Value> {
         self.call_with_frame(closure, args, span)
+    }
+
+    /// One more nested call, or an error if there are too many.
+    #[inline]
+    fn enter(&mut self, span: Span) -> R<()> {
+        if self.depth >= MAX_DEPTH {
+            return Err(rt(
+                format!("stack overflow: more than {MAX_DEPTH} nested calls (infinite recursion?)"),
+                span,
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// For calls that use the native stack: a pool thread that used a lot of
+    /// it doesn't keep that memory.
+    #[inline]
+    fn note_deep_stack(&self) {
+        if self.depth > 256 {
+            pool::note_deep_stack();
+        }
     }
 
     /// `frame` starts with the arguments; it's extended to the full frame size.
@@ -323,12 +378,13 @@ impl Interpreter {
             let f = def.native.expect("set by the checker");
             return self.call_extern(f, frame, span);
         }
-        if self.frames.len() >= MAX_DEPTH {
-            return Err(rt(
-                format!("stack overflow: more than {MAX_DEPTH} nested calls (infinite recursion?)"),
-                span,
-            ));
+        if self.vm_on {
+            if let Some(code) = vm::code_of(def, &self.globals, &self.variants) {
+                return self.run_code(closure, code, frame, span);
+            }
         }
+        self.enter(span)?;
+        self.note_deep_stack();
         frame.resize(def.frame_size as usize, Value::Unit);
         for (dest, v) in &closure.captured {
             frame[*dest as usize] = v.clone();
@@ -336,6 +392,7 @@ impl Interpreter {
         self.frames.push(frame);
         let r = self.block(&def.body);
         self.frames.pop();
+        self.depth -= 1;
         match r {
             Err(Ctrl::Return(v)) => Ok(v),
             // Lambdas return their last expression; named functions only via `return`.

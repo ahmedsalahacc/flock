@@ -52,22 +52,12 @@ impl Interpreter {
             }
             Builtin::ThreadId => Ok(Value::Int(self.thread_id as i64)),
             Builtin::Clock => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
-            Builtin::Len => match &args[0] {
-                Value::Array(a) => Ok(Value::Int(a.len() as i64)),
-                Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
-                Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
-                Value::Map(m) => Ok(Value::Int(m.len() as i64)),
-                Value::Set(s) => Ok(Value::Int(s.len() as i64)),
-                other => Err(rt(
-                    format!("`len` doesn't work on a {}", other.type_name()),
-                    span,
-                )),
-            },
+            Builtin::Len => length(&args[0], span),
             Builtin::Map => {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(items.len());
                 for v in items.iter() {
-                    out.push(self.call_value(args[1].clone(), vec![v], span)?);
+                    out.push(self.call_each(&args[1], [v], span)?);
                 }
                 Ok(Value::Array(out.finish()))
             }
@@ -75,10 +65,7 @@ impl Interpreter {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(0);
                 for v in items.iter() {
-                    if self
-                        .call_value(args[1].clone(), vec![v.clone()], span)?
-                        .as_bool()
-                    {
+                    if self.call_each(&args[1], [v.clone()], span)?.as_bool() {
                         out.push(v);
                     }
                 }
@@ -109,14 +96,14 @@ impl Interpreter {
                 }
                 let mut acc = first;
                 for v in items.iter().skip(1) {
-                    acc = self.call_value(args[1].clone(), vec![acc, v], span)?;
+                    acc = self.call_each(&args[1], [acc, v], span)?;
                 }
                 Ok(acc)
             }
             Builtin::Fold => {
                 let mut acc = args[1].clone();
                 for v in elements(&args[0], span)?.iter() {
-                    acc = self.call_value(args[2].clone(), vec![acc, v], span)?;
+                    acc = self.call_each(&args[2], [acc, v], span)?;
                 }
                 Ok(acc)
             }
@@ -272,7 +259,7 @@ impl Interpreter {
                 }
                 let mut out = Builder::new(xs.len());
                 for (x, y) in xs.iter().zip(ys.iter()) {
-                    out.push(self.call_value(args[2].clone(), vec![x, y], span)?);
+                    out.push(self.call_each(&args[2], [x, y], span)?);
                 }
                 Ok(Value::Array(out.finish()))
             }

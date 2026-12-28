@@ -1,0 +1,15 @@
+// `var s = m[k]` moves the array out of the map until it is written back.
+// Working out the place can fail; only the write-back reports that.
+fn w(n: int) -> int {
+  var xs = [1, 2]
+  var gg = [[1]]
+  var m = {"a": [1]}
+  let ks = ["a"]
+  var s = m["a"]
+  s = push(s, 1)
+  show("before")
+  m[ks[3]] = s
+  show("after")
+  return n
+}
+fn main() { show(w(0)) }

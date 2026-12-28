@@ -133,6 +133,8 @@ pub struct FnDef {
     pub intrinsic: bool,
     /// That function's number. Set by the checker.
     pub native: Option<Extern>,
+    /// The body as bytecode, once it has been called.
+    pub code: crate::interp::vm::CodeSlot,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,

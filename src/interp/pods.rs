@@ -111,6 +111,10 @@ impl Interpreter {
                 variants: self.variants.clone(),
                 option: self.option.clone(),
                 thread_id: id,
+                // Its own, also when it runs on the stack of another pod.
+                depth: 1,
+                vm_on: self.vm_on,
+                vm: vm::Vm::default(),
             },
             f,
             args,
@@ -162,6 +166,16 @@ impl Interpreter {
         }
         cell.complete_if_empty(r);
         Ok(Value::Future(cell))
+    }
+
+    /// `await f else v`, where the pod failed or crashed with `e`: `v` is
+    /// used instead.
+    pub(super) fn using_fallback(&self, cell: &FutureCell, e: Ctrl) -> R<()> {
+        let Ctrl::Err(e) = e else { return Err(e) };
+        let id = cell.id;
+        self.rt
+            .trace(|| format!("pod #{id} failed ({}); using the `else` value", e.message));
+        Ok(())
     }
 
     pub(super) fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
@@ -223,9 +237,8 @@ enum How {
 }
 
 impl Pod {
-    /// Its task may still be in the pool's queue.
-    pub(super) fn took_from_queue(&self, task: &pool::Task) {
-        self.interp.rt.pool.forget(task);
+    pub(super) fn pool(&self) -> &Pool {
+        &self.interp.rt.pool
     }
 
     /// It can't run: whoever awaits it gets this error.
@@ -239,9 +252,6 @@ impl Pod {
         // `flock bench` times the pod from when its arguments are ready.
         let mut running_since = Instant::now();
         let r = catch_unwind(AssertUnwindSafe(|| self.call(&mut running_since)));
-        if self.interp.frames.capacity() > DEEP_CALLS {
-            pool::used_much_stack();
-        }
         let r = r.unwrap_or_else(|_| {
             Err(FlockError::runtime(
                 "internal error: the pod crashed",
@@ -334,9 +344,6 @@ impl Pod {
     }
 }
 
-/// A pod whose calls went deeper than this used a lot of native stack.
-const DEEP_CALLS: usize = 1024;
-
 /// Waits for a pod, running it here if nobody has started it. A pod[gpu]'s
 /// result stays on the GPU.
 fn wait_ready(cell: &FutureCell) -> crate::value::Ready {
@@ -402,5 +409,16 @@ impl Drop for CompleteOnDrop {
             "internal error: the pod crashed",
             self.span,
         )));
+    }
+}
+
+/// What `await` waits for.
+pub(super) fn future(v: Value, span: Span) -> R<Arc<FutureCell>> {
+    match v {
+        Value::Future(cell) => Ok(cell),
+        other => Err(rt(
+            format!("`await` needs a future, found a {}", other.type_name()),
+            span,
+        )),
     }
 }

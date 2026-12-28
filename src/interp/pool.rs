@@ -4,7 +4,7 @@
 //! - Starting a pod puts it in the queue. Pool threads take pods from the
 //!   front and run them, about as many at once as there are cores.
 //! - `await` of a pod nobody has started yet runs it right there, on the
-//!   waiting thread's stack ([`run_here`]).
+//!   waiting thread's stack (`run_here`).
 //! - A thread that has to wait for anything else says so ([`blocking`]), and
 //!   the pool lets another thread run in its place.
 //!
@@ -12,8 +12,8 @@
 //!
 //! 1. *A pod in the queue gets a thread.* While the queue isn't empty,
 //!    either `max` threads are running (not [`blocking`]), or one is being
-//!    woken or started: `State::staff` is called at the only two places
-//!    where that could stop being true, adding a pod and starting to wait.
+//!    woken or started: `staff` is called wherever that could stop being
+//!    true, when a pod is added and when a thread stops running pods.
 //!    Every wait in a pod is inside `blocking`: for a pod, a slot, the GPU,
 //!    a file, input, a process, the clock. Running threads take pods until
 //!    the queue is empty. If a thread can't be started and none is running,
@@ -55,6 +55,12 @@ impl Task {
     fn take(&self) -> Option<Pod> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
+
+    /// The pool it's queued in, if it still has its pod.
+    fn pool(&self) -> Option<Arc<Shared>> {
+        let pod = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pod.as_ref().map(|p| p.pool().0.clone())
+    }
 }
 
 /// The pool, shared by everything that starts pods. When it's dropped, its
@@ -75,13 +81,16 @@ struct State {
     queue: VecDeque<Arc<Task>>,
     /// About how many tasks in `queue` are empty.
     taken: usize,
-    /// Threads that run or look for a pod, and aren't in `blocking`.
+    /// Threads that run or look for a pod, and aren't in `blocking`. Also
+    /// the main program's while it runs a pod (see `run_here`).
     running: usize,
     /// Threads with nothing to do.
     idle: usize,
     /// Idle threads that were told to run (counted in `running` already),
     /// and haven't woken up yet.
     called: usize,
+    /// The same for new threads.
+    starting: usize,
     /// How many threads were started so far.
     started: usize,
     closed: bool,
@@ -126,21 +135,20 @@ pub fn has_big_stack() {
 
 /// Is there enough stack left to run a pod on this one?
 fn room_on_stack() -> bool {
-    THREAD.with(|t| match t.stack.get() {
-        Some(start) => {
-            let used = start.abs_diff(stack_address());
-            if used > KEEP_STACK {
-                t.deep.set(true);
-            }
-            used < crate::INLINE_STACK
-        }
-        None => false,
-    })
+    note_deep_stack().is_some_and(|used| used < crate::INLINE_STACK)
 }
 
-/// This thread ran a deep recursion (which used a lot of its stack).
-pub(super) fn used_much_stack() {
-    THREAD.with(|t| t.deep.set(true));
+/// How much of its stack this thread uses now, if known. Remembers if it's
+/// a lot.
+#[cold]
+pub(super) fn note_deep_stack() -> Option<usize> {
+    THREAD.with(|t| {
+        let used = t.stack.get()?.abs_diff(stack_address());
+        if used > KEEP_STACK {
+            t.deep.set(true);
+        }
+        Some(used)
+    })
 }
 
 /// Runs `wait`, which waits for something (another pod, a file, input, a
@@ -176,12 +184,35 @@ pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
 /// Otherwise, or without enough stack left, it does nothing: a pool thread
 /// runs the pod, and the caller waits for it.
 pub(crate) fn run_here(task: &Task) {
-    if room_on_stack() {
+    if !room_on_stack() {
+        return;
+    }
+    if THREAD.with(|t| t.pool.borrow().is_some()) {
         if let Some(pod) = task.take() {
-            pod.took_from_queue(task);
+            pod.pool().0.state().forget(task);
             pod.run();
         }
+        return;
     }
+    // The main program's thread. While it runs a pod it's one of the `max`
+    // threads that do; if as many are at work already, it leaves the pod to
+    // them. (With one more than there are cores, they'd slow each other
+    // down.)
+    let Some(pool) = task.pool() else { return };
+    let mut state = pool.state();
+    if state.running - state.called - state.starting >= pool.max {
+        return;
+    }
+    let Some(pod) = task.take() else { return };
+    state.forget(task);
+    state.running += 1;
+    drop(state);
+    THREAD.with(|t| *t.pool.borrow_mut() = Some(pool.clone()));
+    pod.run();
+    THREAD.with(|t| *t.pool.borrow_mut() = None);
+    let mut state = pool.state();
+    state.running -= 1;
+    pool.staff(state);
 }
 
 /// `FLOCK_POD_THREADS`, or the number of cores.
@@ -221,23 +252,6 @@ impl Pool {
         self.0.staff(state);
     }
 
-    /// An `await` took the pod out of `task`.
-    pub(super) fn forget(&self, task: &Task) {
-        let mut state = self.0.state();
-        let is_last = state.queue.back().is_some_and(|t| std::ptr::eq(&**t, task));
-        if is_last {
-            state.queue.pop_back();
-            return;
-        }
-        state.taken += 1;
-        if state.taken > 64 && state.taken * 2 > state.queue.len() {
-            state
-                .queue
-                .retain(|t| t.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
-            state.taken = 0;
-        }
-    }
-
     /// How many threads it has started so far.
     pub fn threads_started(&self) -> usize {
         self.0.state().started
@@ -257,6 +271,22 @@ impl Drop for Pool {
     }
 }
 
+impl State {
+    /// An `await` took the pod out of `task`.
+    fn forget(&mut self, task: &Task) {
+        if self.queue.back().is_some_and(|t| std::ptr::eq(&**t, task)) {
+            self.queue.pop_back();
+            return;
+        }
+        self.taken += 1;
+        if self.taken > 64 && self.taken * 2 > self.queue.len() {
+            self.queue
+                .retain(|t| t.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+            self.taken = 0;
+        }
+    }
+}
+
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -264,7 +294,7 @@ impl Shared {
 
     /// Makes sure that the queue is being worked on: calls or starts a
     /// thread if fewer than `max` are running. One is enough, because it's
-    /// called for each pod added and each thread that starts to wait.
+    /// called for each pod added and each thread that stops running.
     fn staff(self: &Arc<Self>, mut state: MutexGuard<'_, State>) {
         if state.queue.is_empty() || state.running >= self.max {
             return;
@@ -284,6 +314,7 @@ impl Shared {
         let error = match thread {
             Ok(_) => {
                 state.started += 1;
+                state.starting += 1;
                 return;
             }
             Err(e) => e,
@@ -306,6 +337,7 @@ impl Shared {
         has_big_stack();
         THREAD.with(|t| *t.pool.borrow_mut() = Some(self.clone()));
         let mut state = self.state();
+        state.starting -= 1;
         loop {
             // After a wait there can be more than `max`: some stop here.
             if state.running <= self.max {

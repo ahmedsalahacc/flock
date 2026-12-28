@@ -1,5 +1,7 @@
 //! The tree-walking interpreter: runs statements and expressions straight
-//! from the syntax tree.
+//! from the syntax tree. The bytecode VM (`vm.rs`) normally does that; this
+//! is the reference it's tested against (`FLOCK_ENGINE=tree`), and runs the
+//! few functions that are too large for the VM.
 
 use super::*;
 
@@ -31,7 +33,12 @@ impl Interpreter {
             }
             StmtKind::LetTuple { pattern, value, .. } => {
                 let v = self.eval(value)?;
-                self.unpack(pattern, v);
+                unpack(
+                    pattern,
+                    v,
+                    self.frames.last_mut().expect("frame"),
+                    &mut self.globals,
+                );
                 Ok(Value::Unit)
             }
             StmtKind::Assign {
@@ -156,69 +163,6 @@ impl Interpreter {
         Ok(last)
     }
 
-    /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
-    pub(super) fn unpack(&mut self, pattern: &LetPattern, v: Value) {
-        match pattern {
-            LetPattern::Skip => {}
-            LetPattern::Name { target, .. } => match target {
-                Res::Local(s) => self.frame()[*s as usize] = v,
-                Res::Global(g) => self.set_global(*g, v),
-                _ => {}
-            },
-            LetPattern::Tuple(parts, _) => {
-                let Value::Tuple(items) = v else {
-                    unreachable!("the checker only allows tuples here")
-                };
-                for (p, item) in parts.iter().zip(items.iter()) {
-                    self.unpack(p, item.clone());
-                }
-            }
-        }
-    }
-
-    /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
-    pub(super) fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
-        match (&p.kind, v) {
-            (PatternKind::Wildcard, _) => true,
-            (PatternKind::Bind { slot, .. }, v) => {
-                self.frame()[*slot as usize] = v.clone();
-                true
-            }
-            (PatternKind::Int(a), Value::Int(b)) => a == b,
-            (PatternKind::Range(a, b), Value::Int(n)) => a <= n && n < b,
-            (PatternKind::Str(a), Value::Str(b)) => **a == **b,
-            (PatternKind::Bool(a), Value::Bool(b)) => a == b,
-            (PatternKind::Or(alts), v) => alts.iter().any(|a| self.bind_pattern(a, v)),
-            (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
-                .iter()
-                .zip(items.iter())
-                .all(|(p, item)| self.bind_pattern(p, item)),
-            (
-                PatternKind::Variant {
-                    resolved: (_, idx),
-                    args,
-                    ..
-                },
-                Value::Enum(e),
-            ) => {
-                if e.layout.index != *idx {
-                    return false;
-                }
-                match args {
-                    VariantPats::Unit => true,
-                    VariantPats::Positional(ps) => ps
-                        .iter()
-                        .zip(e.fields.iter())
-                        .all(|(p, f)| self.bind_pattern(p, f)),
-                    VariantPats::Named { fields, .. } => fields
-                        .iter()
-                        .all(|(_, p, i)| self.bind_pattern(p, &e.fields[*i as usize])),
-                }
-            }
-            _ => false,
-        }
-    }
-
     /// `xs = push(xs, item)` or `xs = xs + ys`, where `xs` is a local
     /// variable or a field, index or map value of one (`p.items`,
     /// `grid[i]`, `m["k"]`): add to that array without copying it when this
@@ -235,10 +179,9 @@ impl Interpreter {
             Growth::Arrays(es) => {
                 let mut arrays = Vec::with_capacity(es.len());
                 for e in es {
-                    let v = self.eval(e)?;
-                    arrays.push(items(&v, e.span)?);
+                    arrays.push(self.eval(e)?);
                 }
-                Added::Arrays(arrays)
+                Added::arrays(arrays, xs.span)?
             }
         };
         // A plain variable: its slot directly (assignment's hot path).
@@ -260,26 +203,8 @@ impl Interpreter {
             return Ok(Value::Unit);
         }
         let (slot, steps) = self.place_path(target)?;
-        // If the place can't be reached any more (the item replaced the map
-        // or shortened the array), it has changed: the general path below
-        // assigns like a normal `=`, adding a map key if needed.
-        if let Ok(Place::Value(Value::Array(items))) =
-            self.place_mut(slot, &steps, false, target.span)
-        {
-            if matches!(&before, Value::Array(b) if b.same(items)) {
-                // The place still holds the array that was read: drop our
-                // extra reference so it can grow in place.
-                drop(before);
-                added.add_to(items);
-                return Ok(Value::Unit);
-            }
-        }
-        // The item changed the place (or it isn't an array): add to the
-        // value `xs` had, as normal, and assign the result.
-        let mut items = items(&before, xs.span)?;
-        added.add_to(&mut items);
-        self.place_mut(slot, &steps, true, target.span)?
-            .set(Value::Array(items));
+        let root = &mut self.frame()[slot];
+        grow_at(root, &steps, before, added, xs.span, target.span)?;
         Ok(Value::Unit)
     }
 
@@ -342,9 +267,7 @@ impl Interpreter {
         Ok((slot, steps))
     }
 
-    /// The value at `steps` from local `slot`, ready to change: each array,
-    /// struct or tuple on the way is made this place's own first
-    /// (copy-on-write). With `add_key`, `m[k]` as the last step adds `k`.
+    /// The value at `steps` from local `slot`: see [`place_in`].
     pub(super) fn place_mut(
         &mut self,
         slot: usize,
@@ -352,43 +275,8 @@ impl Interpreter {
         add_key: bool,
         span: Span,
     ) -> R<Place<'_>> {
-        let mut place = &mut self.frames.last_mut().expect("frame")[slot];
-        let last = steps.len().saturating_sub(1);
-        for (n, step) in steps.iter().enumerate() {
-            place = match (step, place) {
-                (Step::Index(k, span), Value::Map(m)) => {
-                    let key = Key(k.clone());
-                    if !m.contains_key(&key) {
-                        if n != last || !add_key {
-                            return Err(rt(missing_key(k), *span));
-                        }
-                        // `m[k] = v` adds a new key.
-                        m.insert(key.clone(), Value::Unit);
-                    }
-                    m.get_mut(&key).expect("just checked")
-                }
-                (Step::Index(i, span), Value::Array(a)) => {
-                    let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
-                    if n == last && a.value_mut(k).is_none() {
-                        return Ok(Place::Number(a, k));
-                    }
-                    match a.value_mut(k) {
-                        Some(v) => v, // copy-on-write
-                        None => return Err(rt("cannot assign inside a number", *span)),
-                    }
-                }
-                (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
-                (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
-                (Step::Index(_, span), other) => {
-                    return Err(rt(
-                        format!("cannot assign into a {}", other.type_name()),
-                        *span,
-                    ))
-                }
-                (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
-            };
-        }
-        Ok(Place::Value(place))
+        let frame = self.frames.last_mut().expect("frame");
+        place_in(&mut frame[slot], steps, add_key, span)
     }
 
     // ---------- expressions ----------
@@ -403,18 +291,9 @@ impl Interpreter {
             ExprKind::Var { res, name } => match res {
                 Res::Local(s) => Ok(self.frame()[*s as usize].clone()),
                 Res::Global(g) => match &self.globals[*g as usize] {
-                    Value::Unsent => Err(rt(
-                        format!("`{name}` holds a future, which can't be used inside an isolated pod (pass the awaited value as an argument)"),
-                        span,
-                    )),
-                    Value::Uninit => Err(rt(
-                        format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
-                        span,
-                    )),
-                    Value::NotUsed => Err(rt(
-                        format!("internal error: `{name}` wasn't sent to this isolated pod (this is a bug in Flock)"),
-                        span,
-                    )),
+                    v @ (Value::Unsent | Value::Uninit | Value::NotUsed) => {
+                        Err(global_error(v, name, span))
+                    }
                     v => Ok(v.clone()),
                 },
                 Res::Builtin(b) => Ok(Value::Builtin(*b)),
@@ -435,23 +314,16 @@ impl Interpreter {
                 }
                 self.spawn(*kind, f, values, waits, span)
             }
-            ExprKind::Await { future, fallback } => match self.eval(future)? {
-                Value::Future(cell) => match (self.await_future(&cell, span), fallback) {
-                    // The pod failed or crashed: use the fallback instead.
-                    (Err(Ctrl::Err(e)), Some(f)) => {
-                        let id = cell.id;
-                        self.rt.trace(|| {
-                            format!("pod #{id} failed ({}); using the `else` value", e.message)
-                        });
+            ExprKind::Await { future, fallback } => {
+                let cell = super::pods::future(self.eval(future)?, span)?;
+                match (self.await_future(&cell, span), fallback) {
+                    (Err(e), Some(f)) => {
+                        self.using_fallback(&cell, e)?;
                         self.eval(f)
                     }
                     (r, _) => r,
-                },
-                other => Err(rt(
-                    format!("`await` needs a future, found a {}", other.type_name()),
-                    span,
-                )),
-            },
+                }
+            }
             ExprKind::TypeOf { arg, id } => {
                 self.eval(arg)?; // still runs any side effects in the argument
                 Ok(Value::Str(FStr::new(self.type_names[*id as usize].clone())))
@@ -474,15 +346,7 @@ impl Interpreter {
                 }
                 Ok(Value::Array(out.finish()))
             }
-            ExprKind::Unary(UnOp::Neg, inner) => match self.eval(inner)? {
-                Value::Int(n) => n
-                    .checked_neg()
-                    .map(Value::Int)
-                    .ok_or_else(|| rt("integer overflow", span)),
-                Value::Float(x) => Ok(Value::Float(-x)),
-                Value::F32(x) => Ok(Value::F32(-x)),
-                v => Err(rt(format!("cannot negate a {}", v.type_name()), span)),
-            },
+            ExprKind::Unary(UnOp::Neg, inner) => negate(&self.eval(inner)?, span),
             ExprKind::Unary(UnOp::Not, inner) => Ok(Value::Bool(!self.eval(inner)?.as_bool())),
             ExprKind::Binary(op, a, b) => {
                 let a = self.eval(a)?;
@@ -589,7 +453,7 @@ impl Interpreter {
             ExprKind::Match { value, arms } => {
                 let v = self.eval(value)?;
                 for arm in arms {
-                    if !self.bind_pattern(&arm.pattern, &v) {
+                    if !bind_pattern(&arm.pattern, &v, self.frame()) {
                         continue;
                     }
                     if let Some(g) = &arm.guard {
@@ -638,10 +502,155 @@ impl Interpreter {
     }
 }
 
+/// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
+pub(super) fn unpack(
+    pattern: &LetPattern,
+    v: Value,
+    frame: &mut [Value],
+    globals: &mut Arc<Vec<Value>>,
+) {
+    match pattern {
+        LetPattern::Skip => {}
+        LetPattern::Name { target, .. } => match target {
+            Res::Local(s) => frame[*s as usize] = v,
+            Res::Global(g) => Arc::make_mut(globals)[*g as usize] = v,
+            _ => {}
+        },
+        LetPattern::Tuple(parts, _) => {
+            let Value::Tuple(items) = v else {
+                unreachable!("the checker only allows tuples here")
+            };
+            for (p, item) in parts.iter().zip(items.iter()) {
+                unpack(p, item.clone(), frame, globals);
+            }
+        }
+    }
+}
+
+/// Does `v` fit pattern `p`? Stores the names it binds in their slots.
+pub(super) fn bind_pattern(p: &Pattern, v: &Value, frame: &mut [Value]) -> bool {
+    match (&p.kind, v) {
+        (PatternKind::Wildcard, _) => true,
+        (PatternKind::Bind { slot, .. }, v) => {
+            frame[*slot as usize] = v.clone();
+            true
+        }
+        (PatternKind::Int(a), Value::Int(b)) => a == b,
+        (PatternKind::Range(a, b), Value::Int(n)) => a <= n && n < b,
+        (PatternKind::Str(a), Value::Str(b)) => **a == **b,
+        (PatternKind::Bool(a), Value::Bool(b)) => a == b,
+        (PatternKind::Or(alts), v) => alts.iter().any(|a| bind_pattern(a, v, frame)),
+        (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
+            .iter()
+            .zip(items.iter())
+            .all(|(p, item)| bind_pattern(p, item, frame)),
+        (
+            PatternKind::Variant {
+                resolved: (_, idx),
+                args,
+                ..
+            },
+            Value::Enum(e),
+        ) => {
+            if e.layout.index != *idx {
+                return false;
+            }
+            match args {
+                VariantPats::Unit => true,
+                VariantPats::Positional(ps) => ps
+                    .iter()
+                    .zip(e.fields.iter())
+                    .all(|(p, f)| bind_pattern(p, f, frame)),
+                VariantPats::Named { fields, .. } => fields
+                    .iter()
+                    .all(|(_, p, i)| bind_pattern(p, &e.fields[*i as usize], frame)),
+            }
+        }
+        _ => false,
+    }
+}
+
 /// One step of an assignment target's path (see `Interpreter::place_path`).
 pub(super) enum Step {
     Index(Value, Span),
     Field(usize),
+}
+
+/// The value at `steps` from `place`, ready to change: each array, struct
+/// or tuple on the way is made this place's own first (copy-on-write). With
+/// `add_key`, `m[k]` as the last step adds `k`.
+pub(super) fn place_in<'a>(
+    mut place: &'a mut Value,
+    steps: &[Step],
+    add_key: bool,
+    span: Span,
+) -> R<Place<'a>> {
+    let last = steps.len().saturating_sub(1);
+    for (n, step) in steps.iter().enumerate() {
+        place = match (step, place) {
+            (Step::Index(k, span), Value::Map(m)) => {
+                let key = Key(k.clone());
+                if !m.contains_key(&key) {
+                    if n != last || !add_key {
+                        return Err(rt(missing_key(k), *span));
+                    }
+                    // `m[k] = v` adds a new key.
+                    m.insert(key.clone(), Value::Unit);
+                }
+                m.get_mut(&key).expect("just checked")
+            }
+            (Step::Index(i, span), Value::Array(a)) => {
+                let k = check_index(i, a.len()).map_err(|m| rt(m, *span))?;
+                if n == last && a.value_mut(k).is_none() {
+                    return Ok(Place::Number(a, k));
+                }
+                match a.value_mut(k) {
+                    Some(v) => v, // copy-on-write
+                    None => return Err(rt("cannot assign inside a number", *span)),
+                }
+            }
+            (Step::Field(k), Value::Struct(rc)) => &mut Arc::make_mut(rc).fields[*k],
+            (Step::Field(k), Value::Tuple(rc)) => &mut Arc::make_mut(rc)[*k],
+            (Step::Index(_, span), other) => {
+                return Err(rt(
+                    format!("cannot assign into a {}", other.type_name()),
+                    *span,
+                ))
+            }
+            (Step::Field(_), _) => return Err(rt("cannot assign a field here", span)),
+        };
+    }
+    Ok(Place::Value(place))
+}
+
+/// Adds to the array at `steps` from `root`, in place if this is its only
+/// reference. `before` is the array that was read there. Evaluating what's
+/// added may have changed the place since: then it's added to `before`, as
+/// normal, and the result assigned.
+pub(super) fn grow_at(
+    root: &mut Value,
+    steps: &[Step],
+    before: Value,
+    added: Added,
+    xs_span: Span,
+    span: Span,
+) -> R<()> {
+    // If the place can't be reached any more (the item replaced the map or
+    // shortened the array), it has changed: the general path below assigns
+    // like a normal `=`, adding a map key if needed.
+    if let Ok(Place::Value(Value::Array(items))) = place_in(root, steps, false, span) {
+        if matches!(&before, Value::Array(b) if b.same(items)) {
+            // The place still holds the array that was read: drop our
+            // extra reference so it can grow in place.
+            drop(before);
+            added.add_to(items);
+            return Ok(());
+        }
+    }
+    let mut items = items(&before, xs_span)?;
+    added.add_to(&mut items);
+    place_in(root, steps, true, span)?.set(Value::Array(items));
+    Ok(())
 }
 
 /// What `Interpreter::grow` adds to an array.
@@ -651,6 +660,11 @@ pub(super) enum Added {
 }
 
 impl Added {
+    pub(super) fn arrays(values: Vec<Value>, span: Span) -> R<Added> {
+        let arrays: R<Vec<Array>> = values.iter().map(|v| items(v, span)).collect();
+        Ok(Added::Arrays(arrays?))
+    }
+
     pub(super) fn add_to(self, xs: &mut Array) {
         match self {
             Added::Item(v) => xs.push(v),

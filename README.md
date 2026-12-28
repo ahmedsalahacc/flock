@@ -148,7 +148,7 @@ let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))   // 4 t
 let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wait for each
 ```
 
-`pod[thread] f(x)` starts the call on a new thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod.
+`pod[thread] f(x)` starts the call on another thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod.
 
 `pod[isolated] f(x)` does the same in a **separate process**: if it crashes (or calls `exit`), only the pod stops, and the caller can carry on:
 
@@ -180,9 +180,17 @@ See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-
 
 ## Speed
 
-Variables are resolved to numbered slots before running, so the interpreter never looks names up by string.
-On the same machine as the Phase 1 numbers: `fib(30)` went from 0.98 s to 0.37 s (2.7× faster) and a 3-million-iteration loop from 0.64 s to 0.20 s (3.2×).
-Against CPython 3.13 (Dec 2026, 2-core VM), Flock is still 1.3–5.7× slower on single-threaded code: function calls are the slowest part. Arrays of numbers are stored compactly, and built-ins such as `sort` and `sum` work on them directly. A bytecode VM and a pod thread pool are next, in Phase 8, and native compilation is Phase 11 (see ROADMAP).
+Each function is compiled to bytecode the first time it's called, with its variables in numbered registers. Arrays of numbers are stored compactly, and built-ins such as `sort` and `sum` work on them directly.
+
+Release build, Dec 2026, 2-core VM (CPython 3.13 for comparison):
+
+| | Flock | CPython |
+|---|---|---|
+| `fib(30)` | 62 ms | 84 ms |
+| `s = s + i % 7`, 3 million steps | 77 ms | 94 ms |
+
+`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. Native compilation is Phase 11 (see ROADMAP).
+
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 
 ## Layout
@@ -199,7 +207,7 @@ src/
   value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
   builtins.rs  every function written in Rust, by number: its name and effect
   interp.rs    runs a checked program; one interpreter per thread
-  interp/      the tree-walker (tree.rs), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
+  interp/      the tree-walker (tree.rs), the bytecode VM (vm.rs, vm/), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
   bench.rs     flock bench: one run per placement, and the report
@@ -224,3 +232,7 @@ error text. Then `cargo test`.
 The golden tests also run with every array stored as general values instead of plain
 numbers. If only that run fails, reproduce it with `FLOCK_ARRAYS=boxed cargo test --test golden`,
 or `FLOCK_ARRAYS=boxed flock run my_test.flk` for one program.
+
+They run on both engines too. The bytecode VM runs programs normally, and
+`FLOCK_ENGINE=tree` picks the tree-walking interpreter, the simpler reference
+implementation. Both must print exactly the same. If they don't, one of them has a bug.

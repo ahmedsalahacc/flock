@@ -7,9 +7,16 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The values of `FLOCK_POD_THREADS` each program runs with (`None`: as
-/// many threads as cores).
-const THREADS: [Option<&str>; 3] = [Some("1"), Some("3"), None];
+/// How each program runs: `FLOCK_POD_THREADS` (empty: as many threads as
+/// cores) and `FLOCK_ENGINE` (`vm` is the default).
+const RUNS: [(&str, &str); 6] = [
+    ("1", "vm"),
+    ("3", "vm"),
+    ("", "vm"),
+    ("1", "tree"),
+    ("3", "tree"),
+    ("", "tree"),
+];
 
 struct Program {
     child: Child,
@@ -21,20 +28,18 @@ struct Program {
 }
 
 impl Program {
-    fn start(name: &str, src: &str, threads: Option<&str>, args: &[&str], secs: u64) -> Program {
+    fn start(name: &str, src: &str, run: (&str, &str), secs: u64) -> Program {
+        let (threads, engine) = run;
         let file = std::env::temp_dir().join(format!(
-            "flock-pods-{name}-{}-{}.flk",
-            threads.unwrap_or("all"),
+            "flock-pods-{name}-{threads}-{engine}-{}.flk",
             std::process::id()
         ));
         std::fs::write(&file, src).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_flock"));
-        cmd.arg("run").arg(&file).args(args);
-        match threads {
-            Some(n) => cmd.env("FLOCK_POD_THREADS", n),
-            None => cmd.env_remove("FLOCK_POD_THREADS"),
-        };
-        let mut child = cmd
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+            .arg("run")
+            .arg(&file)
+            .env("FLOCK_POD_THREADS", threads)
+            .env("FLOCK_ENGINE", engine)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -91,11 +96,11 @@ impl Program {
     }
 }
 
-/// Runs `src` with each number of threads: it must print `expected`.
+/// Runs `src` in each way: it must print `expected`.
 fn check(name: &str, src: &str, expected: &str) {
-    for threads in THREADS {
-        let (out, errors) = Program::start(name, src, threads, &[], 60).end();
-        assert_eq!(out, expected, "{name} with {threads:?} threads: {errors}");
+    for run in RUNS {
+        let (out, errors) = Program::start(name, src, run, 60).end();
+        assert_eq!(out, expected, "{name} with {run:?}: {errors}");
     }
 }
 
@@ -220,7 +225,7 @@ show(clock() - start < 2.5, await slow)
 
 #[test]
 fn a_pod_that_reads_input_doesnt_hold_up_others() {
-    for threads in THREADS {
+    for run in RUNS {
         let src = "import std.io
 fn ask() -> str { return match io.read_line() { Some(s) => s, None => \"nothing\" } }
 fn inc(x: int) -> int { return x + 1 }
@@ -230,7 +235,7 @@ fn sum() -> int { return fold(map(0..100, (i) => pod[thread] inc(i)), 0, (n, p) 
 show(await pod[thread] sum())
 show(await line != await other)
 ";
-        let mut p = Program::start("input", src, threads, &[], 60);
+        let mut p = Program::start("input", src, run, 60);
         assert_eq!(p.line().as_deref(), Some("5050"));
         p.stdin.as_mut().unwrap().write_all(b"a\nb\n").unwrap();
         assert_eq!(p.line().as_deref(), Some("true"));
@@ -271,8 +276,8 @@ show(await pod[thread] pass(pod[thread] bad(1)) else 0 - 3)
 show(fold(fs, 0, (n, p) => n + await p))
 let _ = pod[thread] bad(7)
 ";
-    for threads in THREADS {
-        let (out, errors) = Program::start("failed", src, threads, &[], 60).end();
+    for run in RUNS {
+        let (out, errors) = Program::start("failed", src, run, 60).end();
         assert_eq!(out, "-1 -2\n-3\n1225");
         assert_eq!(errors.matches("never awaited").count(), 1, "{errors}");
     }
