@@ -2,12 +2,12 @@
 //! OpenGL, whichever the machine has).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use wgpu::util::DeviceExt;
-
+pub use super::pool::BufferStats;
+use super::pool::{Kind, Pool, PoolBuffer};
 use super::wgsl::{fused_reduce_kernel, map_kernel, reduce_kernel, WORKGROUP};
 use super::{ArraySource, GResult, GpuFn, Step};
 use crate::array::{Array, View, WeakArray};
@@ -22,18 +22,36 @@ pub struct Gpu {
     queue: wgpu::Queue,
     /// Compiled pipelines, by shader source.
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
-    /// wgpu's error scopes are shared by every thread using the device, so
-    /// GPU pods take turns while they set up and submit work.
-    submit: Mutex<()>,
+    /// Only for OpenGL: pods take turns while they set up and submit work.
+    /// wgpu's OpenGL context has a lock of its own, which panics when a
+    /// thread waits for it for more than a second (Windows) or six.
+    turns: Option<Mutex<()>>,
     uploads: Mutex<UploadCache>,
+    /// Held by a call that uploads arrays until they're in the cache, so
+    /// pods that start together with the same array upload it once.
+    uploading: Mutex<()>,
+    buffers: Arc<Pool>,
+    /// The kernels' constant inputs (see `Gpu::meta`), oldest first. They
+    /// never change, so calls share them.
+    metas: Mutex<VecDeque<(Meta, Arc<PoolBuffer>)>>,
+    /// For tests (`FLOCK_GPU_BUFFERS=nan`): fill used buffers with NaN before
+    /// using them again, so a kernel that doesn't write its whole output shows.
+    fill_reused: bool,
     /// pod[gpu] submissions that may not have finished (oldest first), and
     /// the most there have been at once.
-    queued: Mutex<std::collections::VecDeque<wgpu::SubmissionIndex>>,
+    queued: Mutex<VecDeque<wgpu::SubmissionIndex>>,
     peak_in_flight: AtomicUsize,
 }
 
 /// The most pod[gpu] submissions queued on the GPU at once.
 pub const MAX_IN_FLIGHT: usize = 16;
+
+/// A kernel's constant input: the number of elements, the scalar a
+/// reduction writes, and whether this is the reduction's last pass.
+type Meta = [u32; 3];
+
+/// The most constant inputs kept for later calls.
+const MAX_METAS: usize = 64;
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
 
@@ -286,8 +304,12 @@ fn init() -> Result<Gpu, String> {
                     device,
                     queue,
                     pipelines: Mutex::new(HashMap::new()),
-                    submit: Mutex::new(()),
+                    turns: (infos[i].backend == wgpu::Backend::Gl).then(Mutex::default),
                     uploads: Mutex::new(UploadCache::default()),
+                    uploading: Mutex::default(),
+                    buffers: Pool::new(),
+                    metas: Mutex::default(),
+                    fill_reused: std::env::var_os("FLOCK_GPU_BUFFERS").is_some_and(|v| v == "nan"),
                     queued: Mutex::new(Default::default()),
                     peak_in_flight: AtomicUsize::new(0),
                 });
@@ -327,82 +349,136 @@ impl Gpu {
         p
     }
 
-    /// A buffer holding `data` (or one 0 if it's empty: a buffer can't be),
-    /// written straight into the buffer's memory.
-    fn storage(&self, data: &[f32]) -> Result<wgpu::Buffer, String> {
-        let data = if data.is_empty() { &[0.0][..] } else { data };
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: data.len() as u64 * 4,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: true,
-        });
-        let mut view = buffer
-            .get_mapped_range_mut(..)
+    /// A buffer for `bytes` bytes that the caller writes in full.
+    fn buffer(&self, kind: Kind, bytes: u64) -> Arc<PoolBuffer> {
+        self.used(kind, bytes)
+            .unwrap_or_else(|| self.buffers.create(&self.device, kind, bytes, false))
+    }
+
+    /// A used buffer from the pool, with old data in it.
+    fn used(&self, kind: Kind, bytes: u64) -> Option<Arc<PoolBuffer>> {
+        let b = self.buffers.take(kind, bytes)?;
+        if self.fill_reused {
+            let nans = f32::NAN.to_le_bytes().repeat(b.size() as usize / 4);
+            self.queue.write_buffer(b.raw(), 0, &nans);
+        }
+        Some(b)
+    }
+
+    /// A buffer holding `words`, written straight into memory the GPU can
+    /// copy from.
+    fn filled(
+        &self,
+        kind: Kind,
+        words: impl ExactSizeIterator<Item = [u8; 4]>,
+    ) -> Result<Arc<PoolBuffer>, String> {
+        let bytes = words.len() as u64 * 4;
+        if let Some(b) = self.used(kind, bytes) {
+            // Written just before the next submission, so after everything
+            // submitted so far, which may still be using the buffer.
+            let size = wgpu::BufferSize::new(bytes).expect("not empty");
+            let mut view = self
+                .queue
+                .write_buffer_with(b.raw(), 0, size)
+                .ok_or("copying an array to the GPU failed")?;
+            view.slice(..).into_chunks::<4>().0.write_iter(words);
+            return Ok(b);
+        }
+        let b = self.buffers.create(&self.device, kind, bytes, true);
+        let mut view = b
+            .raw()
+            .get_mapped_range_mut(..bytes)
             .map_err(|e| format!("copying an array to the GPU failed: {e}"))?;
-        let (words, _) = view.slice(..).into_chunks::<4>();
-        words.write_iter(data.iter().map(|x| x.to_le_bytes()));
+        view.slice(..).into_chunks::<4>().0.write_iter(words);
         drop(view); // before `unmap`
-        buffer.unmap();
-        Ok(buffer)
+        b.raw().unmap();
+        Ok(b)
     }
 
-    fn empty(&self, n: u32) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: (n.max(1) as u64) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        })
+    /// A buffer holding `data` (or one 0 if it's empty: a buffer can't be).
+    fn storage(&self, data: &[f32]) -> Result<Arc<PoolBuffer>, String> {
+        let data = if data.is_empty() { &[0.0][..] } else { data };
+        self.filled(Kind::Storage, data.iter().map(|x| x.to_le_bytes()))
     }
 
-    fn meta(&self, n: u32, out_slot: u32, is_final: bool) -> wgpu::Buffer {
-        let words = [n, out_slot, is_final as u32, 0];
-        let bytes: Vec<u8> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: &bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
+    /// A buffer for `n` values that a kernel writes.
+    fn empty(&self, n: u32) -> Arc<PoolBuffer> {
+        self.buffer(Kind::Storage, n.max(1) as u64 * 4)
+    }
+
+    fn meta(&self, call: &mut Call<'_>, meta: Meta) -> Result<Arc<PoolBuffer>, String> {
+        let metas = self.metas.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, b)) = metas.iter().find(|(m, _)| *m == meta) {
+            return Ok(call.holds(b.clone()));
+        }
+        drop(metas);
+        let [n, out_slot, is_final] = meta;
+        let words = [n, out_slot, is_final, 0].map(u32::to_le_bytes);
+        let b = self.filled(Kind::Uniform, words.into_iter())?;
+        call.metas.push((meta, b.clone()));
+        Ok(call.holds(b))
+    }
+
+    /// The pipeline of one of `gf`'s kernels, built the first time.
+    fn kernel(
+        &self,
+        gf: &GpuFn,
+        call: &mut Call<'_>,
+        slot: usize,
+        code: impl FnOnce() -> (String, Vec<usize>, bool),
+    ) -> Arc<Kernel> {
+        if let Some(k) = gf.kernels.get(slot) {
+            return k;
+        }
+        let (src, used, uses_scalars) = code();
+        let pipeline = self.pipeline(&src);
+        let k = Arc::new(Kernel {
+            layout: pipeline.get_bind_group_layout(0),
+            pipeline,
+            used,
+            uses_scalars,
+        });
+        call.kernels.push((slot, k.clone()));
+        k
     }
 
     fn dispatch(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::ComputePipeline,
-        buffers: &[&wgpu::Buffer],
+        kernel: &Kernel,
+        buffers: &[Arc<PoolBuffer>],
         n: u32,
     ) {
-        let layout = pipeline.get_bind_group_layout(0);
         let entries: Vec<wgpu::BindGroupEntry> = buffers
             .iter()
             .enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry {
                 binding: i as u32,
-                resource: b.as_entire_binding(),
+                resource: b.binding(),
             })
             .collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &layout,
+            layout: &kernel.layout,
             entries: &entries,
         });
         let groups = n.div_ceil(WORKGROUP);
         let x = groups.min(65_535);
         let y = groups.div_ceil(65_535);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&kernel.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(x, y, 1);
     }
 
     /// Run `f`, turning any GPU error it causes (invalid shader, buffer
-    /// too large, out of memory...) into an `Err` instead of a panic.
+    /// too large, out of memory...) into an `Err` instead of a panic. Each
+    /// thread has its own error scopes, so a pod only sees its own errors.
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let _turn = self.submit.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = self
+            .turns
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()));
         let filters = [
             wgpu::ErrorFilter::Validation,
             wgpu::ErrorFilter::OutOfMemory,
@@ -417,6 +493,10 @@ impl Gpu {
         // Scopes are a stack: pop the last one pushed first.
         for scope in scopes.into_iter().rev() {
             if let Some(e) = pollster::block_on(scope.pop()) {
+                if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                    // Leave as much room as possible for the next call.
+                    self.buffers.clear();
+                }
                 error = Some(e);
             }
         }
@@ -430,25 +510,20 @@ impl Gpu {
     /// everything recorded in `enc`.
     fn submit_read(
         &self,
-        buf: &wgpu::Buffer,
+        buf: &PoolBuffer,
         n: u32,
         mut enc: wgpu::CommandEncoder,
-    ) -> wgpu::Buffer {
+    ) -> Arc<PoolBuffer> {
         let size = (n.max(1) as u64) * 4;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        enc.copy_buffer_to_buffer(buf, 0, &staging, 0, size);
+        let staging = self.buffer(Kind::Readback, size);
+        enc.copy_buffer_to_buffer(buf.raw(), 0, staging.raw(), 0, size);
         self.queue.submit([enc.finish()]);
         staging
     }
 
     /// Wait for the GPU, then read `n` values from a buffer made by `submit_read`.
-    fn wait_read(&self, staging: &wgpu::Buffer, n: u32) -> Result<Vec<f32>, String> {
-        let slice = staging.slice(..);
+    fn wait_read(&self, staging: &PoolBuffer, n: u32) -> Result<Vec<f32>, String> {
+        let slice = staging.raw().slice(..staging.bytes());
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -465,11 +540,25 @@ impl Gpu {
             .get_mapped_range()
             .map_err(|e| format!("reading the result back from the GPU failed: {e}"))?;
         let (words, _) = data.as_chunks::<4>();
-        Ok(words
+        let values = words
             .iter()
             .take(n as usize)
             .map(|c| f32::from_le_bytes(*c))
-            .collect())
+            .collect();
+        drop(data); // before `unmap`
+        staging.raw().unmap();
+        staging.allow_reuse();
+        Ok(values)
+    }
+
+    /// How many buffers were made and used again so far.
+    pub fn buffer_stats(&self) -> BufferStats {
+        self.buffers.stats()
+    }
+
+    #[cfg(test)]
+    pub(super) fn device(&self) -> &wgpu::Device {
+        &self.device
     }
 }
 
@@ -501,7 +590,7 @@ pub enum GpuArg {
 /// A pod[gpu] result that stays on the GPU until someone needs it on the
 /// CPU: `await` reads it back; another `pod[gpu]` uses it directly.
 pub struct Resident {
-    buffer: wgpu::Buffer,
+    buffer: Arc<PoolBuffer>,
     len: u32,
     /// An `f32` result (one element) rather than an `[f32]`.
     scalar: bool,
@@ -542,16 +631,16 @@ pub(crate) struct UploadCache {
 
 struct CacheEntry {
     array: WeakArray,
-    buffer: wgpu::Buffer,
+    buffer: Arc<PoolBuffer>,
     len: u32,
 }
 
 const CACHE_BYTES: u64 = 512 << 20;
 
 impl UploadCache {
-    fn find(&mut self, items: &Array) -> Option<(wgpu::Buffer, u32)> {
+    fn find(&mut self, items: &Array) -> Option<(Arc<PoolBuffer>, u32)> {
         self.entries.retain(|e| e.array.is_alive());
-        self.bytes = self.entries.iter().map(|e| e.len as u64 * 4).sum();
+        self.bytes = self.entries.iter().map(|e| e.buffer.size()).sum();
         let hit = self
             .entries
             .iter()
@@ -560,14 +649,14 @@ impl UploadCache {
         hit
     }
 
-    fn insert(&mut self, items: &Array, buffer: &wgpu::Buffer, len: u32) {
-        let size = len as u64 * 4;
+    fn insert(&mut self, items: &Array, buffer: &Arc<PoolBuffer>, len: u32) {
+        let size = buffer.size();
         if size > CACHE_BYTES {
             return;
         }
         while self.bytes + size > CACHE_BYTES && !self.entries.is_empty() {
             let old = self.entries.remove(0);
-            self.bytes -= old.len as u64 * 4;
+            self.bytes -= old.buffer.size();
         }
         self.entries.push(CacheEntry {
             array: items.downgrade(),
@@ -579,65 +668,144 @@ impl UploadCache {
 }
 
 impl Gpu {
-    fn remember(&self, items: &Array, buffer: &wgpu::Buffer, len: u32) {
+    fn remember(&self, items: &Array, buffer: &Arc<PoolBuffer>, len: u32) {
         let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
         if cache.find(items).is_none() {
             cache.insert(items, buffer, len);
         }
     }
 
+    fn cached(&self, items: &Array) -> Option<(Arc<PoolBuffer>, u32)> {
+        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
+        cache.find(items)
+    }
+
     /// The GPU copy of an array argument: from the cache, or uploaded now.
     /// A new upload is cached by [`Gpu::keep`] only once the whole
     /// submission has succeeded (a failed one may leave a broken buffer).
-    fn upload(&self, v: &Value) -> Result<Upload, String> {
+    fn upload<'a>(
+        &'a self,
+        call: &mut Call<'a>,
+        v: &Value,
+    ) -> Result<(Arc<PoolBuffer>, u32), String> {
         let Value::Array(items) = v else {
             return Err(format!(
                 "pod[gpu] expected an [f32], got a {}",
                 v.type_name()
             ));
         };
-        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((buffer, len)) = cache.find(items) {
-            return Ok(Upload {
-                buffer,
-                len,
-                new: None,
-            });
+        let mut cached = self.cached(items);
+        if cached.is_none() && call.uploading.is_none() {
+            call.uploading = Some(self.uploading.lock().unwrap_or_else(|e| e.into_inner()));
+            // The call this one waited for may have uploaded it.
+            cached = self.cached(items);
         }
-        drop(cache);
+        if let Some((buffer, len)) = cached {
+            call.moved.reused += 1;
+            return Ok((call.holds(buffer), len));
+        }
         let data = to_f32s(items)?;
         let len = u32::try_from(data.len())
             .map_err(|_| "this array is too large for the GPU".to_string())?;
-        let buffer = self.storage(&data)?;
-        Ok(Upload {
-            buffer,
-            len,
-            new: Some(items.clone()),
-        })
+        let buffer = call.holds(self.storage(&data)?);
+        call.uploads.push((items.clone(), buffer.clone(), len));
+        call.moved.uploaded += 1;
+        Ok((buffer, len))
     }
 
-    /// Cache arrays uploaded by a submission that succeeded.
-    fn keep(&self, uploads: Vec<Upload>) {
-        for u in uploads {
-            if let Some(items) = &u.new {
-                self.remember(items, &u.buffer, u.len);
-            }
+    /// Keep what a call that succeeded made for later calls: the arrays it
+    /// uploaded, its kernels and their constant inputs. Its other buffers go
+    /// back to the pool once nothing uses them.
+    fn keep(&self, gf: Option<&GpuFn>, call: Call) {
+        call.buffers.iter().for_each(|b| b.allow_reuse());
+        for (items, buffer, len) in &call.uploads {
+            self.remember(items, buffer, *len);
+        }
+        if let Some(gf) = gf {
+            gf.kernels.keep(call.kernels);
+        }
+        if !call.metas.is_empty() {
+            let mut metas = self.metas.lock().unwrap_or_else(|e| e.into_inner());
+            metas.extend(call.metas);
+            let extra = metas.len().saturating_sub(MAX_METAS);
+            metas.drain(..extra);
         }
     }
 
     #[cfg(test)]
     fn is_cached(&self, v: &Value) -> bool {
-        let Value::Array(items) = v else { return false };
-        let mut cache = self.uploads.lock().unwrap_or_else(|e| e.into_inner());
-        cache.find(items).is_some()
+        matches!(v, Value::Array(items) if self.cached(items).is_some())
     }
 }
 
-/// An array argument on the GPU; `new`: uploaded just now (not cached yet).
-struct Upload {
-    buffer: wgpu::Buffer,
-    len: u32,
-    new: Option<Array>,
+/// What a pod[gpu] call uses while it's being set up.
+#[derive(Default)]
+struct Call<'a> {
+    /// Every buffer it uses, except results of earlier calls (its arguments
+    /// hold those): none goes back to the pool before the work is submitted.
+    buffers: Vec<Arc<PoolBuffer>>,
+    uploads: Vec<(Array, Arc<PoolBuffer>, u32)>,
+    kernels: Vec<(usize, Arc<Kernel>)>,
+    metas: Vec<(Meta, Arc<PoolBuffer>)>,
+    moved: Moved,
+    /// From the first upload until the call is kept or fails.
+    uploading: Option<MutexGuard<'a, ()>>,
+}
+
+impl Call<'_> {
+    fn holds(&mut self, b: Arc<PoolBuffer>) -> Arc<PoolBuffer> {
+        self.buffers.push(b.clone());
+        b
+    }
+}
+
+/// A kernel ready to run.
+struct Kernel {
+    pipeline: Arc<wgpu::ComputePipeline>,
+    layout: wgpu::BindGroupLayout,
+    /// The step's inputs that it reads.
+    used: Vec<usize>,
+    uses_scalars: bool,
+}
+
+/// A [`GpuFn`]'s kernels, by position: two for each step (a reduction's
+/// first pass and its other passes), then the one that computes a scalar
+/// result. Built the first time they run, so later calls don't generate the
+/// shader code again.
+#[derive(Default)]
+pub struct Kernels(Mutex<Vec<Option<Arc<Kernel>>>>);
+
+impl Kernels {
+    fn get(&self, slot: usize) -> Option<Arc<Kernel>> {
+        let list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        list.get(slot)?.clone()
+    }
+
+    fn keep(&self, new: Vec<(usize, Arc<Kernel>)>) {
+        if new.is_empty() {
+            return;
+        }
+        let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (slot, k) in new {
+            if list.len() <= slot {
+                list.resize(slot + 1, None);
+            }
+            list[slot] = Some(k);
+        }
+    }
+}
+
+/// A copy of a function may be changed, so it builds its own.
+impl Clone for Kernels {
+    fn clone(&self) -> Kernels {
+        Kernels::default()
+    }
+}
+
+impl std::fmt::Debug for Kernels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kernels")
+    }
 }
 
 /// Run a compiled function on the GPU. Returns once the work is submitted:
@@ -647,8 +815,9 @@ struct Upload {
 pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
     let gpu = gpu()?;
     // Any GPU error while setting up becomes an error at `await`.
-    let (resident, moved, uploads) = gpu.guarded(|| submit(gpu, gf, args))?;
-    gpu.keep(uploads);
+    let (resident, call) = gpu.guarded(|| submit(gpu, gf, args))?;
+    let moved = call.moved;
+    gpu.keep(Some(gf), call);
     Ok((resident, moved))
 }
 
@@ -663,17 +832,14 @@ pub struct Moved {
     pub chained: u32,
 }
 
-type Submitted = (Resident, Moved, Vec<Upload>);
-
-fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
-    let mut moved = Moved::default();
-    let mut uploads = Vec::new();
+fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Call<'a>), String> {
+    let mut call = Call::default();
     let n_arrays = gf.arrays.len();
     let mut scalars = vec![0f32; gf.n_scalars().max(1) as usize];
     let mut lens = vec![0u32; n_arrays];
-    let mut buffers: Vec<Option<wgpu::Buffer>> = (0..n_arrays).map(|_| None).collect();
+    let mut buffers: Vec<Option<Arc<PoolBuffer>>> = vec![None; n_arrays];
     // Scalar parameters that are still on the GPU: copied in on the GPU.
-    let mut gpu_scalars: Vec<(wgpu::Buffer, usize)> = Vec::new();
+    let mut gpu_scalars: Vec<(&PoolBuffer, usize)> = Vec::new();
 
     // Parameters.
     let (mut si, mut ai) = (0usize, 0usize);
@@ -682,23 +848,16 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
             (GpuArg::Gpu(r), true) => {
                 buffers[ai] = Some(r.buffer.clone());
                 lens[ai] = r.len;
-                moved.chained += 1;
+                call.moved.chained += 1;
             }
             (GpuArg::Value(v), true) => {
-                let up = gpu.upload(v)?;
-                buffers[ai] = Some(up.buffer.clone());
-                lens[ai] = up.len;
-                let reused = up.new.is_none();
-                uploads.push(up);
-                if reused {
-                    moved.reused += 1;
-                } else {
-                    moved.uploaded += 1;
-                }
+                let (buffer, len) = gpu.upload(&mut call, v)?;
+                buffers[ai] = Some(buffer);
+                lens[ai] = len;
             }
             (GpuArg::Gpu(r), false) => {
-                gpu_scalars.push((r.buffer.clone(), si));
-                moved.chained += 1;
+                gpu_scalars.push((&r.buffer, si));
+                call.moved.chained += 1;
             }
             (GpuArg::Value(v), false) => scalars[si] = to_f32(v)?,
         }
@@ -730,36 +889,34 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     for (a, n) in lens.iter().enumerate() {
         scalars[base + a] = *n as f32;
     }
-    let scalar_buf = gpu.storage(&scalars)?;
+    let scalar_buf = call.holds(gpu.storage(&scalars)?);
 
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     for (src, index) in &gpu_scalars {
-        enc.copy_buffer_to_buffer(src, 0, &scalar_buf, *index as u64 * 4, 4);
+        enc.copy_buffer_to_buffer(src.raw(), 0, scalar_buf.raw(), *index as u64 * 4, 4);
     }
-    let mut temps = Vec::new(); // keep intermediate buffers alive until submit
-    for step in &gf.steps {
+    let computed = |b: &Option<Arc<PoolBuffer>>| b.clone().expect("computed");
+    for (i, step) in gf.steps.iter().enumerate() {
         match step {
             Step::Map {
                 out, inputs, body, ..
             } => {
                 let n = lens[*out as usize];
-                let out_buf = gpu.empty(n);
+                let out_buf = call.holds(gpu.empty(n));
                 if n > 0 {
-                    let (src, used, uses_scalars) = map_kernel(gf, inputs.len(), body);
-                    let pipeline = gpu.pipeline(&src);
-                    let meta = gpu.meta(n, 0, false);
-                    let mut bound: Vec<&wgpu::Buffer> = vec![&meta];
-                    for k in &used {
-                        bound.push(buffers[inputs[*k] as usize].as_ref().expect("computed"));
+                    let kernel =
+                        gpu.kernel(gf, &mut call, 2 * i, || map_kernel(gf, inputs.len(), body));
+                    let mut bound = vec![gpu.meta(&mut call, [n, 0, 0])?];
+                    for k in &kernel.used {
+                        bound.push(computed(&buffers[inputs[*k] as usize]));
                     }
-                    bound.push(&out_buf);
-                    if uses_scalars {
-                        bound.push(&scalar_buf);
+                    bound.push(out_buf.clone());
+                    if kernel.uses_scalars {
+                        bound.push(scalar_buf.clone());
                     }
-                    gpu.dispatch(&mut enc, &pipeline, &bound, n);
-                    temps.push(meta);
+                    gpu.dispatch(&mut enc, &kernel, &bound, n);
                 }
                 buffers[*out as usize] = Some(out_buf);
             }
@@ -777,54 +934,40 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
                             .into(),
                     );
                 }
-                let pipeline = gpu.pipeline(&reduce_kernel(*op));
+                let plain = gpu.kernel(gf, &mut call, 2 * i + 1, || {
+                    (reduce_kernel(*op), vec![0], true)
+                });
                 // The first pass computes the fused map's body, if any.
-                let fused = (!step.is_plain_reduce())
-                    .then(|| fused_reduce_kernel(gf, *op, inputs.len(), body));
+                let mut kernel = if step.is_plain_reduce() {
+                    plain.clone()
+                } else {
+                    gpu.kernel(gf, &mut call, 2 * i, || {
+                        let (src, used) = fused_reduce_kernel(gf, *op, inputs.len(), body);
+                        (src, used, true)
+                    })
+                };
                 let out_slot = gf.n_scalar_params + slot;
-                let mut current: Option<wgpu::Buffer> = None;
+                let mut sources: Vec<Arc<PoolBuffer>> = kernel
+                    .used
+                    .iter()
+                    .map(|k| computed(&buffers[inputs[*k] as usize]))
+                    .collect();
                 loop {
                     let groups = n.div_ceil(WORKGROUP);
                     let is_final = groups == 1;
-                    let partial = gpu.empty(if is_final { 1 } else { groups });
-                    let meta = gpu.meta(n, out_slot, is_final);
-                    match (&current, &fused) {
-                        (None, Some((src, used))) => {
-                            let first = gpu.pipeline(src);
-                            let mut bound: Vec<&wgpu::Buffer> = vec![&meta];
-                            for k in used {
-                                bound
-                                    .push(buffers[inputs[*k] as usize].as_ref().expect("computed"));
-                            }
-                            bound.push(&partial);
-                            bound.push(&scalar_buf);
-                            gpu.dispatch(&mut enc, &first, &bound, n);
-                        }
-                        _ => {
-                            let input_buf = match &current {
-                                Some(b) => b,
-                                None => buffers[inputs[0] as usize].as_ref().expect("computed"),
-                            };
-                            gpu.dispatch(
-                                &mut enc,
-                                &pipeline,
-                                &[&meta, input_buf, &partial, &scalar_buf],
-                                n,
-                            );
-                        }
-                    }
-                    temps.push(meta);
+                    let partial = call.holds(gpu.empty(groups));
+                    let mut bound = vec![gpu.meta(&mut call, [n, out_slot, is_final as u32])?];
+                    bound.append(&mut sources);
+                    bound.push(partial.clone());
+                    bound.push(scalar_buf.clone());
+                    gpu.dispatch(&mut enc, &kernel, &bound, n);
                     if is_final {
-                        temps.push(partial);
                         break;
                     }
-                    if let Some(old) = current.replace(partial) {
-                        temps.push(old);
-                    }
+                    // The next pass combines this one's results.
+                    sources.push(partial);
+                    kernel = plain.clone();
                     n = groups;
-                }
-                if let Some(b) = current {
-                    temps.push(b);
                 }
             }
         }
@@ -832,22 +975,19 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
 
     let result = match &gf.result {
         GResult::Array(a) => Resident {
-            buffer: buffers[*a as usize].clone().expect("computed"),
+            buffer: computed(&buffers[*a as usize]),
             len: lens[*a as usize],
             scalar: false,
         },
         GResult::Scalar(e) => {
             // One GPU thread computes the result from the reductions.
-            let out = gpu.empty(1);
-            let (src, _, uses_scalars) = map_kernel(gf, 0, e);
-            let pipeline = gpu.pipeline(&src);
-            let meta = gpu.meta(1, 0, false);
-            let mut bound: Vec<&wgpu::Buffer> = vec![&meta, &out];
-            if uses_scalars {
-                bound.push(&scalar_buf);
+            let out = call.holds(gpu.empty(1));
+            let kernel = gpu.kernel(gf, &mut call, 2 * gf.steps.len(), || map_kernel(gf, 0, e));
+            let mut bound = vec![gpu.meta(&mut call, [1, 0, 0])?, out.clone()];
+            if kernel.uses_scalars {
+                bound.push(scalar_buf.clone());
             }
-            gpu.dispatch(&mut enc, &pipeline, &bound, 1);
-            temps.push(meta);
+            gpu.dispatch(&mut enc, &kernel, &bound, 1);
             Resident {
                 buffer: out,
                 len: 1,
@@ -857,7 +997,9 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     };
     // Results stay on the GPU and the future completes now, so a loop can
     // queue work faster than the GPU runs it: past a limit, wait for the
-    // oldest submission to finish first. (Called under the submit lock.)
+    // oldest submission to finish first. The lock on `queued` is held until
+    // this one is submitted and counted, so threads can't pass the limit
+    // together.
     let mut queued = gpu.queued.lock().unwrap_or_else(|e| e.into_inner());
     while queued.len() >= MAX_IN_FLIGHT {
         let oldest = queued.pop_front().expect("not empty");
@@ -875,8 +1017,7 @@ fn submit(gpu: &Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<Submitted, String> {
     }
     gpu.peak_in_flight
         .fetch_max(queued.len(), Ordering::Relaxed);
-    drop(temps);
-    Ok((result, moved, uploads))
+    Ok((result, call))
 }
 
 #[cfg(test)]
@@ -948,15 +1089,20 @@ mod tests {
         };
         let arr = Value::array(vec![Value::F32(1.0), Value::F32(2.0)]);
         let r = gpu.guarded(|| {
-            let up = gpu.upload(&arr)?;
+            let mut call = Call::default();
+            gpu.upload(&mut call, &arr)?;
             let _ = gpu.pipeline("this is not WGSL either");
-            Ok(up)
+            Ok(call)
         });
         assert!(r.is_err());
         assert!(!gpu.is_cached(&arr));
         // After a submission that succeeds, it is.
-        let up = gpu.guarded(|| gpu.upload(&arr).map(|u| vec![u])).unwrap();
-        gpu.keep(up);
+        let call = gpu.guarded(|| {
+            let mut call = Call::default();
+            gpu.upload(&mut call, &arr)?;
+            Ok(call)
+        });
+        gpu.keep(None, call.unwrap());
         assert!(gpu.is_cached(&arr));
     }
 
@@ -993,6 +1139,166 @@ mod tests {
         assert!(err.starts_with("the GPU reported an error"), "{err}");
         // Later work on the same device still runs.
         assert_eq!(gpu.guarded(|| Ok(1)), Ok(1));
+    }
+
+    /// The only pod[gpu] function in a program.
+    fn compiled(src: &str) -> Arc<GpuFn> {
+        let (mut program, _) = crate::modules::load(src).unwrap();
+        let mut checker = crate::check::Checker::new(false);
+        checker.check_program(&mut program).unwrap();
+        checker.gpu_fns().into_values().next().unwrap()
+    }
+
+    /// None of a call's buffers goes back to the pool before its work is
+    /// submitted: another thread could write to it too early.
+    #[test]
+    fn a_call_keeps_its_buffers_until_its_work_is_submitted() {
+        // A GPU of its own, so other tests don't change the counts.
+        let Ok(gpu) = init() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        let gf = compiled("fn f(xs: [f32]) -> [f32] {\n  let a = reduce(map(xs, (x) => x * x), max)\n  let b = reduce(xs, min)\n  return map(xs, (x) => (x + a) * b)\n}\nlet xs: [f32] = [1, 2]\nshow(await pod[gpu] f(xs))\n");
+        // Enough elements for three passes of each reduction.
+        let xs = Array::from((0..70_000).map(|i| i as f32).collect::<Vec<f32>>());
+        let call = || {
+            let args = [GpuArg::Value(Value::Array(xs.clone()))];
+            gpu.guarded(|| submit(&gpu, &gf, &args)).unwrap()
+        };
+        let (_, first) = call();
+        gpu.keep(Some(&gf), first);
+        let before = gpu.buffer_stats();
+        let (result, second) = call();
+        let during = gpu.buffer_stats();
+        let taken = during.reused - before.reused;
+        assert!(taken > 5, "only {taken} buffers were used again");
+        assert_eq!(before.unused - during.unused, taken);
+        drop(result);
+        gpu.keep(Some(&gf), second);
+        assert!(gpu.buffer_stats().unused > during.unused);
+    }
+
+    /// The shader code is generated for a function's first call only.
+    #[test]
+    fn later_calls_dont_generate_the_shader_code_again() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        let gf = compiled("fn f(xs: [f32]) -> f32 { return reduce(map(xs, (x) => x * x), max) + reduce(xs, min) }\nlet xs: [f32] = [1, 2]\nshow(await pod[gpu] f(xs))\n");
+        let arg = || {
+            let xs = vec![Value::F32(-3.0), Value::F32(2.0)];
+            [GpuArg::Value(Value::array(xs))]
+        };
+        let (r, _) = run(&gf, &arg()).unwrap();
+        assert!(matches!(r.download(), Ok(Value::F32(6.0))));
+        // A fused reduction (two kernels), a plain one, and the result.
+        for slot in [0, 1, 3, 4] {
+            gpu.kernel(&gf, &mut Call::default(), slot, || {
+                panic!("kernel {slot} was generated again")
+            });
+        }
+    }
+
+    /// GPU errors that happen on two threads at the same time each reach
+    /// the thread that caused them, and not one that did nothing wrong.
+    /// (With OpenGL pods take turns, so there they aren't at the same time.)
+    #[test]
+    fn each_thread_gets_its_own_gpu_errors() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        let (inside, all_inside) = std::sync::mpsc::channel();
+        let (failed, both_failed) = std::sync::mpsc::channel();
+        let together = gpu.turns.is_none();
+        let bad = |cause: fn(&Gpu)| {
+            let (inside, failed) = (inside.clone(), failed.clone());
+            move || {
+                gpu.guarded(|| {
+                    inside.send(()).unwrap();
+                    cause(gpu);
+                    failed.send(()).unwrap();
+                    Ok(())
+                })
+            }
+        };
+        let bad_shader = bad(|gpu| drop(gpu.pipeline("neither is this WGSL")));
+        let bad_buffer = bad(|gpu| {
+            let too_large = gpu.device.limits().max_buffer_size + 4;
+            gpu.buffer(Kind::Storage, too_large);
+        });
+        std::thread::scope(|s| {
+            // This thread is inside `guarded` before, while and after both
+            // others fail.
+            let good = if together {
+                gpu.guarded(|| {
+                    let threads = [s.spawn(bad_shader), s.spawn(bad_buffer)];
+                    for wait in [&all_inside, &both_failed] {
+                        for _ in 0..2 {
+                            wait.recv_timeout(std::time::Duration::from_secs(20))
+                                .map_err(|_| "threads can't use the GPU at the same time")?;
+                        }
+                    }
+                    Ok(threads)
+                })
+            } else {
+                Ok([s.spawn(bad_shader), s.spawn(bad_buffer)])
+            };
+            let [a, b] = good.expect("this thread did nothing wrong");
+            let a = a.join().unwrap().unwrap_err();
+            let b = b.join().unwrap().unwrap_err();
+            assert!(a.contains("In Device::create_shader_module"), "{a}");
+            assert!(b.contains("In Device::create_buffer"), "{b}");
+        });
+    }
+
+    /// Pods that start at the same time with the same array upload it once.
+    #[test]
+    fn threads_that_start_together_upload_an_array_once() {
+        if gpu().is_err() {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        }
+        let gf = compiled("fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }\nlet xs: [f32] = [1, 2]\nshow(await pod[gpu] double(xs))\n");
+        let xs = Array::from(vec![1.5f32; 200_000]);
+        let start = std::sync::Barrier::new(8);
+        let uploaded: u32 = std::thread::scope(|s| {
+            let pods: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let args = [GpuArg::Value(Value::Array(xs.clone()))];
+                        start.wait();
+                        run(&gf, &args).unwrap().1.uploaded
+                    })
+                })
+                .collect();
+            pods.into_iter().map(|p| p.join().unwrap()).sum()
+        });
+        assert_eq!(uploaded, 1);
+    }
+
+    /// Pods on several threads at once give the same results as alone, and
+    /// together stay within MAX_IN_FLIGHT.
+    #[test]
+    fn many_threads_share_the_gpu() {
+        let Ok(gpu) = gpu() else {
+            assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
+            return;
+        };
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                s.spawn(move || {
+                    let src = format!("fn add(w: [f32], k: f32) -> [f32] {{ return map(w, (x) => x + k) }}\nfn total(w: [f32]) -> f32 {{ return reduce(w, (a, b) => a + b) }}\nfor round in 0..10 {{\n  var w = pod[gpu] add(map(0..600, (i) => f32({t})), f32(round))\n  for i in 0..20 {{ w = pod[gpu] add(w, f32(1)) }}\n  assert(await pod[gpu] total(w) == f32(600 * ({t} + round + 20)))\n}}\n");
+                    crate::run_source(&src, Box::new(std::io::sink()), false).unwrap();
+                });
+            }
+        });
+        let peak = gpu.peak_in_flight.load(Ordering::Relaxed);
+        assert!(
+            peak <= MAX_IN_FLIGHT,
+            "{peak} submissions were queued at once"
+        );
     }
 
     #[test]

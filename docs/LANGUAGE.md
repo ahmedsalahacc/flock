@@ -1262,7 +1262,8 @@ pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
 - Each `map`/`zip_with` becomes a compute kernel with one GPU thread per element (256 per workgroup). Each `reduce` becomes a tree reduction in workgroup shared memory, repeated until one value is left.
 - Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels. An `f32` result is computed on the GPU too (by one GPU thread), so it can be chained like an array.
 - A `pod[gpu]` future is complete as soon as its work is submitted; `await` then waits for the GPU and copies the result back (once, however many times it's awaited).
-- Shaders are generated once per program and their GPU pipelines are cached, so calling the same function again only uploads data and runs the kernels.
+- A function's shaders are generated the first time it runs and their GPU pipelines are cached, so calling it again only uploads data and runs the kernels.
+- GPU buffers are used again by later calls instead of being made for each one. At most 128 MB of them are kept while nothing uses them.
 
 ---
 
