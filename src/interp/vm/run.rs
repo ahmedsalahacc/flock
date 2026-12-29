@@ -1,5 +1,7 @@
 //! Runs bytecode.
 
+use std::ops::Bound;
+
 use super::*;
 use crate::interp::tree::{grow_at, heap_id, place_in, Added, Place, Step};
 
@@ -255,6 +257,13 @@ impl Interpreter {
                     }
                     reg!(d) = Value::Array(out.finish());
                 }
+                Op::Extend(a, first, n) => {
+                    let more = drain(st, base + first as usize, n as usize);
+                    let Value::Array(xs) = &mut reg!(a) else {
+                        unreachable!("made by `Array`")
+                    };
+                    more.into_iter().for_each(|v| xs.push(v));
+                }
                 Op::Lambda(d, k) => {
                     let def = &code.lambdas[k as usize];
                     let captured = def
@@ -279,54 +288,43 @@ impl Interpreter {
                     }
                 }
                 Op::Iter(t) => {
-                    let v = match take!(t) {
-                        v @ (Value::Range(..) | Value::Array(_)) => v,
-                        v @ (Value::Str(_) | Value::Map(_) | Value::Set(_)) => {
-                            Value::Array(check!(items(&v, span!())))
-                        }
+                    let v = take!(t);
+                    reg!(t + 1) = match &v {
+                        Value::Range(..) | Value::Array(_) | Value::Str(_) => Value::Int(0),
+                        Value::Map(_) | Value::Set(_) => Value::Unit, // no key yet
                         other => fail!(rt(
                             format!("cannot loop over a {}", other.type_name()),
                             span!()
                         )),
                     };
                     reg!(t) = v;
-                    reg!(t + 1) = Value::Int(0);
                 }
                 Op::Next(t, var, back) => {
-                    let v = match &mut reg!(t) {
-                        Value::Range(a, b) if *a < *b => {
-                            let i = *a;
-                            *a += 1;
-                            Value::Int(i)
-                        }
-                        Value::Array(_) => {
-                            let Value::Int(i) = reg!(t + 1) else {
-                                unreachable!("set by `Iter`")
-                            };
-                            let Value::Array(xs) = &reg!(t) else {
-                                unreachable!("just checked")
-                            };
-                            if i as usize >= xs.len() {
-                                continue;
-                            }
-                            let v = xs.get(i as usize);
-                            reg!(t + 1) = Value::Int(i + 1);
-                            v
-                        }
-                        _ => continue,
+                    let (over, at) = st[base + t as usize..].split_at_mut(1);
+                    let Some(v) = next(&mut over[0], &mut at[0]) else {
+                        continue;
                     };
                     reg!(var) = v;
                     pc -= back as usize;
                 }
-                Op::CallGlobal(g, args, d) => {
-                    let Value::Func(f) = &self.globals[g as usize] else {
-                        unreachable!("checked when compiled")
+                Op::CallGlobal(g, n, args, d) => {
+                    let f = match &self.globals[g as usize] {
+                        Value::Func(f) => f,
+                        // In the REPL, a lambda kept from an entry that
+                        // failed: another entry has its slot now.
+                        other => {
+                            let other = other.clone();
+                            let args = drain(st, base + args as usize, n as usize);
+                            let v = check!(outside!(self.call_value(other, args, span!())));
+                            reg!(d) = v;
+                            continue;
+                        }
                     };
                     match code_of(&f.def, &self.globals) {
                         Some(callee) => call!(callee, args, d),
                         None => {
                             let f = f.clone();
-                            let args = drain(st, base + args as usize, f.def.params.len());
+                            let args = drain(st, base + args as usize, n as usize);
                             let v = check!(outside!(self.call_with_frame(&f, args, span!())));
                             reg!(d) = v;
                         }
@@ -449,6 +447,56 @@ impl Interpreter {
                 }
             }
         }
+    }
+}
+
+/// The next element of what a `for` loop goes through, if there's one. `at`
+/// is where the loop is (see `Op::Iter`).
+#[inline]
+fn next(over: &mut Value, at: &mut Value) -> Option<Value> {
+    match (over, at) {
+        (Value::Range(a, b), _) if *a < *b => {
+            let i = *a;
+            *a += 1;
+            Some(Value::Int(i))
+        }
+        (Value::Array(xs), Value::Int(i)) if (*i as usize) < xs.len() => {
+            let v = xs.get(*i as usize);
+            *i += 1;
+            Some(v)
+        }
+        (Value::Range(..) | Value::Array(_), _) => None,
+        (over, at) => next_slowly(over, at),
+    }
+}
+
+/// `next` for strings, maps and sets.
+fn next_slowly(over: &Value, at: &mut Value) -> Option<Value> {
+    let after = |k: &Value| (Bound::Excluded(Key(k.clone())), Bound::Unbounded);
+    match over {
+        Value::Str(s) => {
+            let Value::Int(byte) = at else { return None };
+            let c = s[*byte as usize..].chars().next()?;
+            *byte += c.len_utf8() as i64;
+            Some(Value::str(c.encode_utf8(&mut [0; 4])))
+        }
+        Value::Map(m) => {
+            let (k, v) = match &*at {
+                Value::Unit => m.iter().next()?,
+                k => m.range(after(k)).next()?,
+            };
+            *at = k.0.clone();
+            Some(Value::Tuple(Arc::new(vec![k.0.clone(), v.clone()])))
+        }
+        Value::Set(s) => {
+            let k = match &*at {
+                Value::Unit => s.iter().next()?,
+                k => s.range(after(k)).next()?,
+            };
+            *at = k.0.clone();
+            Some(k.0.clone())
+        }
+        _ => None,
     }
 }
 

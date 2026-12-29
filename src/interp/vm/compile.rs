@@ -11,6 +11,9 @@ pub(super) struct Unsupported;
 
 type C<T> = Result<T, Unsupported>;
 
+/// How many elements of an array literal are put together at once.
+const ARRAY_PART: usize = 32;
+
 struct Compiler<'a> {
     code: Code,
     globals: &'a [Value],
@@ -20,8 +23,10 @@ struct Compiler<'a> {
 }
 
 /// Jumps to patch when the loop's end is known.
-#[derive(Default)]
 struct Loop {
+    /// The first temporary free in its body. Those from here on belong to
+    /// expressions that `break` and `continue` leave unfinished.
+    temporaries: usize,
     breaks: Vec<usize>,
     continues: Vec<usize>,
 }
@@ -160,7 +165,7 @@ impl Compiler<'_> {
                 let c = self.operand(cond)?;
                 let done = self.emit(Op::JumpIfNot(c, 0), cond.span);
                 self.next = mark;
-                self.loops.push(Loop::default());
+                self.start_loop();
                 self.block(body, None)?;
                 self.emit(Op::Jump(start as u32), s.span);
                 self.land(done);
@@ -181,7 +186,7 @@ impl Compiler<'_> {
                 self.emit(Op::Iter(t), iter.span);
                 let enter = self.emit(Op::Jump(0), s.span);
                 let start = self.here();
-                self.loops.push(Loop::default());
+                self.start_loop();
                 self.block(body, None)?;
                 let l = self.loops.pop().expect("this loop");
                 self.land(enter);
@@ -190,8 +195,16 @@ impl Compiler<'_> {
                 self.emit(Op::Next(t, reg(*slot as usize)?, back), s.span);
                 l.breaks.iter().for_each(|&j| self.land(j));
                 self.emit(Op::Clear(t), s.span);
+                self.emit(Op::Clear(t + 1), s.span);
             }
             StmtKind::Break | StmtKind::Continue => {
+                // `f(xs, if done { break } else { 1 })`: `xs` is already in
+                // a temporary. Left there, the next change to it would copy
+                // the whole array.
+                let first = self.loops.last().ok_or(Unsupported)?.temporaries;
+                for t in first..self.next {
+                    self.emit(Op::Clear(reg(t)?), s.span);
+                }
                 let j = self.emit(Op::Jump(0), s.span);
                 let l = self.loops.last_mut().ok_or(Unsupported)?;
                 match s.kind {
@@ -208,6 +221,14 @@ impl Compiler<'_> {
         }
         self.next = mark;
         Ok(())
+    }
+
+    fn start_loop(&mut self) {
+        self.loops.push(Loop {
+            temporaries: self.next,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
     }
 
     fn assign(&mut self, target: &Expr, value: &Expr) -> C<()> {
@@ -432,8 +453,25 @@ impl Compiler<'_> {
                 Res::Variant(..) | Res::Unresolved => return Err(Unsupported),
             },
             ExprKind::Array(items) => {
-                let first = self.temps(items)?;
-                self.emit(Op::Array(d, first, index16(items.len())?), span);
+                // A few at a time, so that a long one doesn't need as many
+                // registers: a call clears all of its registers.
+                let mut parts = items.chunks(ARRAY_PART);
+                let t = if items.len() > ARRAY_PART {
+                    self.temp()?
+                } else {
+                    d
+                };
+                let first = self.temps(parts.next().unwrap_or_default())?;
+                let n = items.len().min(ARRAY_PART) as u16;
+                self.emit(Op::Array(t, first, n), span);
+                for part in parts {
+                    self.next = first as usize;
+                    self.temps(part)?;
+                    self.emit(Op::Extend(t, first, part.len() as u16), span);
+                }
+                if t != d {
+                    self.emit(Op::Move(d, t), span);
+                }
             }
             ExprKind::Unary(op, a) => {
                 let a = self.operand(a)?;
@@ -546,12 +584,13 @@ impl Compiler<'_> {
             ExprKind::Var {
                 res: Res::Global(g),
                 ..
-            } if matches!(&self.globals[*g as usize], Value::Func(c) if c.def.name.is_some()
-                && c.def.global == *g) =>
+            } if args.len() <= u8::MAX as usize
+                && matches!(&self.globals[*g as usize], Value::Func(c) if c.def.name.is_some()
+                    && c.def.global == *g) =>
             {
                 let g = index16(*g as usize)?;
                 let first = self.temps(args)?;
-                self.emit(Op::CallGlobal(g, first, d), span);
+                self.emit(Op::CallGlobal(g, args.len() as u8, first, d), span);
                 Ok(())
             }
             _ => {

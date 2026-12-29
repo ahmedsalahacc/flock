@@ -1,0 +1,42 @@
+// limit: 20s
+// #80 review: `break` and `continue` inside an expression left the values
+// evaluated so far in the VM's temporaries. The next change to such an array
+// copied all of it.
+fn note(k: int, i: int, xs: [int], j: int) -> int { return len(xs) + i + k + j }
+
+fn continues(n: int) -> int {
+  var xs = [0]
+  var t = 0
+  for i in 0..n {
+    xs = push(xs, i)
+    t = t + note(1, 2, xs, if i > 0 { continue } else { i })
+  }
+  return len(xs) + t
+}
+
+fn breaks(n: int) -> int {
+  var xs = [0]
+  var t = 0
+  for i in 0..n {
+    while true {
+      t = t + note(1, 2, xs, if i > 0 { break } else { i })
+      break
+    }
+    xs[i] = i
+    xs = xs + [0]
+  }
+  return len(xs) + t
+}
+
+fn in_array(n: int) -> int {
+  var xs = [0]
+  var i = 0
+  while i < n {
+    i = i + 1
+    xs = push(xs, i)
+    let ys = [xs, if i > 0 { continue } else { xs }]
+  }
+  return len(xs)
+}
+
+fn main() { show(continues(200_000), breaks(200_000), in_array(200_000)) }

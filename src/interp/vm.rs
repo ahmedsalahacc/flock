@@ -57,6 +57,9 @@ pub(super) enum Op {
     Len(Reg, Reg),
     /// `d` = an array of the `n` registers from `first`: `(d, first, n)`
     Array(Reg, Reg, u16),
+    /// Adds the `n` registers from `first` to the array in `a`:
+    /// `(a, first, n)`
+    Extend(Reg, Reg, u16),
     /// `d` = lambda `k` with the values it captures now.
     Lambda(Reg, u16),
     Jump(u32),
@@ -64,15 +67,16 @@ pub(super) enum Op {
     JumpIfNot(Reg, u32),
     JumpIf(Reg, u32),
     /// Gets register `t` ready for `Next`: a `for` loop goes through its
-    /// value. `t + 1` counts elements.
+    /// value. `t + 1` is where it is: the next element's index, the next
+    /// character's byte, or the last key.
     Iter(Reg),
     /// The next element of `t` goes to `var` and the loop's body, `back`
     /// instructions before the next one, runs again: `(t, var, back)`.
     /// After the last element it does nothing.
     Next(Reg, Reg, u16),
-    /// Calls the function in a global slot; its arguments are in the
-    /// registers from `args`: `(global, args, d)`
-    CallGlobal(u16, Reg, Reg),
+    /// Calls the function in a global slot with the `n` arguments in the
+    /// registers from `args`: `(global, n, args, d)`
+    CallGlobal(u16, u8, Reg, Reg),
     /// Calls the function in register `f` with the `n` arguments after it:
     /// `(f, n, d)`
     CallValue(Reg, u16, Reg),
@@ -199,7 +203,7 @@ pub(super) fn code_of(def: &FnDef, globals: &[Value]) -> Option<&'static Code> {
 
 #[cfg(test)]
 mod tests {
-    use crate::value::Value;
+    use super::*;
     use crate::Session;
 
     /// A program that ran on the VM, and which engine each function used.
@@ -274,5 +278,27 @@ mod tests {
         assert!(err.message.contains("out of bounds"), "{}", err.message);
         assert!(empty(&s) && s.interp.vm.top == 0 && s.interp.depth == 1);
         assert!(s.interp.vm.callers.is_empty());
+    }
+
+    /// A call clears all of its registers, so a long array literal must not
+    /// need one for each element.
+    #[test]
+    fn a_long_array_literal_needs_few_registers() {
+        let items: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        let (s, engines) = run(&format!(
+            "fn long() -> [int] {{ return [{}] }}
+             fn main() {{ let xs = long()
+               assert_eq(len(xs), 1000)
+               for i in 0..1000 {{ assert_eq(xs[i], i) }} }}",
+            items.join(", ")
+        ));
+        assert_eq!(engine(&engines, "long"), "bytecode");
+        let registers = s.interp.globals.iter().find_map(|v| match v {
+            Value::Func(c) if c.def.name.as_deref() == Some("long") => {
+                Some(code_of(&c.def, &[])?.registers)
+            }
+            _ => None,
+        });
+        assert!(registers.unwrap() < 50, "{registers:?}");
     }
 }
