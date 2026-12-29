@@ -284,7 +284,7 @@ impl Runtime {
     /// left). Others are kept for later, until they're awaited.
     pub fn report_lost_failures(&self) {
         self.failed().retain(|cell| {
-            let lost = !cell.was_awaited() && Arc::strong_count(cell) == 1;
+            let lost = is_lost(cell);
             if lost {
                 Self::warn_unawaited(cell);
             }
@@ -312,5 +312,44 @@ impl Runtime {
                 Self::warn_unawaited(&cell);
             }
         }
+    }
+}
+
+/// Can nobody await this pod any more, and nobody has? (`cell` is in
+/// `Runtime::failed`.)
+fn is_lost(cell: &Arc<FutureCell>) -> bool {
+    // In this order: another pod may be awaiting it right now, and then drop
+    // its future. Once nobody else has it, `was_awaited` can't change.
+    let nobody_has_it = Arc::strong_count(cell) == 1;
+    std::sync::atomic::fence(Ordering::Acquire);
+    nobody_has_it && !cell.was_awaited()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A pod that failed got a "never awaited" warning when another pod
+    // awaited it, and dropped its future, just while this looked.
+    #[test]
+    fn a_pod_that_is_being_awaited_isnt_lost() {
+        let (tx, rx) = std::sync::mpsc::channel::<Arc<FutureCell>>();
+        let awaits = std::thread::spawn(move || {
+            for cell in rx {
+                assert!(cell.value_now().is_some());
+            }
+        });
+        for i in 0..200_000 {
+            let span = Span::new(1, 1, 1);
+            let cell = Arc::new(FutureCell::new(i, PodKind::Thread, span, "f".into()));
+            cell.complete_if_empty(Err(FlockError::runtime("failed", span)));
+            tx.send(cell.clone()).unwrap();
+            while !cell.was_awaited() {
+                assert!(!is_lost(&cell), "after {i} pods");
+            }
+            assert!(!is_lost(&cell));
+        }
+        drop(tx);
+        awaits.join().unwrap();
     }
 }
