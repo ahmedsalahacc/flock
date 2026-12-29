@@ -191,7 +191,7 @@ Release build, Dec 2026, 2-core VM (CPython 3.13 for comparison):
 
 `examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. Native compilation is Phase 11 (see ROADMAP).
 
-Pods are cheap to start: about 3–7 µs for a `pod[thread]` and 50 µs for a `pod[isolated]` once its process runs (the first takes 1–2 ms). `flock bench examples/phase8/pods.flk` compares the ways to run many small ones.
+Pods are cheap to start: about 3–7 µs for a `pod[thread]` and well under 1 ms for a `pod[isolated]` once its process runs (the first takes a few ms). `flock bench examples/phase8/pods.flk` compares the ways to run many small ones.
 
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 

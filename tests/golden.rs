@@ -554,7 +554,20 @@ show(await pod[isolated] small(ready_later))
     let sent = bytes_sent(&trace);
     assert_eq!(sent.len(), 6, "{trace}");
     assert!(sent[4] < 200, "{sent:?}");
-    assert!((8_000_000..8_001_000).contains(&sent[5]), "{sent:?}");
+    // 8 bytes an int, or 9 with `FLOCK_ARRAYS=boxed`.
+    assert!((8_000_000..9_001_000).contains(&sent[5]), "{sent:?}");
+}
+
+// A typo in FLOCK_ENGINE must not quietly run the other engine.
+#[test]
+fn an_unknown_engine_is_an_error() {
+    for (value, runs) in [("vm", true), ("tree", true), ("", true), ("TREE", false)] {
+        let env = [("FLOCK_ENGINE", value)];
+        let args = ["run", "tests/programs/vm_evaluation_order.flk"];
+        let (ok, _, err) = flock_with_input_env(&args, "", &env);
+        assert_eq!(ok, runs, "{value}: {err}");
+        assert_eq!(err.contains("FLOCK_ENGINE is `TREE`"), !runs, "{err}");
+    }
 }
 
 // The REPL on both engines: functions used in later entries (after they've
@@ -594,6 +607,26 @@ exit
         outputs.push((out, err));
     }
     assert_eq!(outputs[0], outputs[1]);
+}
+
+// A variable can still hold a lambda from an entry that failed. Its constant
+// is gone, and sending the lambda to an isolated pod must not end the REPL.
+#[test]
+fn repl_isolated_pod_with_a_lambda_of_a_failed_entry() {
+    let (ok, out, err) = flock_with_input(
+        &["repl"],
+        "var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+await pod[isolated] f(1)
+1 + 1
+",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(!err.contains("out of bounds"), "{err}");
+    assert!(
+        out.lines().any(|l| l.trim_start_matches("> ") == "2"),
+        "{out}\n{err}"
+    );
 }
 
 // In the REPL, a variant declared after a function or a top-level variable
@@ -2022,4 +2055,86 @@ exit
     );
     assert_eq!(stderr.matches("division by zero").count(), 3, "{stderr}");
     assert!(stderr.contains("unknown name `gone`"), "{stderr}");
+}
+
+/// What the REPL shows for `input`, on each engine: its output without the
+/// prompts, and its errors.
+fn repl_with_each_engine(input: &str) -> Vec<(Vec<String>, String)> {
+    ["vm", "tree"]
+        .map(|engine| {
+            use std::io::Write;
+            let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+                .arg("repl")
+                .env("FLOCK_ENGINE", engine)
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+            let out = child.wait_with_output().unwrap();
+            let shown = normalize(&String::from_utf8_lossy(&out.stdout))
+                .lines()
+                .skip(1)
+                .map(|l| l.trim_start_matches(['>', ' ']).to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let errors = normalize(&String::from_utf8_lossy(&out.stderr));
+            (shown, errors)
+        })
+        .into()
+}
+
+// QA on #84: a lambda that a failed entry left in a variable names a
+// constant of that entry. Its number was given to the next one, and the REPL
+// panicked.
+#[test]
+fn fix_repl_lambda_of_a_failed_entry_keeps_its_constants() {
+    let input = "\
+var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+f(1)
+await pod[isolated] f(1)
+1 + 1
+exit
+";
+    for (shown, errors) in repl_with_each_engine(input) {
+        assert_eq!(shown, ["6", "6", "2"], "{errors}");
+    }
+}
+
+// The failed entry has changed `xs`, but what it showed about its type was
+// forgotten: the array could then hold an int and a string.
+#[test]
+fn fix_repl_type_after_a_failed_entry() {
+    let input = "\
+var xs = []
+xs = [1]; let z = 1 % 0
+xs = push(xs, \"a\")
+xs = push(xs, 2)
+xs
+exit
+";
+    for (shown, errors) in repl_with_each_engine(input) {
+        assert_eq!(shown, ["[1, 2]"], "{errors}");
+        assert_eq!(errors.matches("error[check]").count(), 1, "{errors}");
+    }
+}
+
+// Files of an import that failed stayed in the list of files, but an
+// isolated pod's process never saw them: its errors named the wrong file.
+#[test]
+fn fix_repl_isolated_error_after_a_failed_import() {
+    let input = "\
+import \"tests/programs/modules/broken\"
+import \"tests/programs/modules/scope_boom\"
+await pod[isolated] scope_boom.boom([1])
+scope_boom.boom([1])
+exit
+";
+    for (_, errors) in repl_with_each_engine(input) {
+        assert_eq!(errors.matches("broken.flk:3:").count(), 1, "{errors}");
+        assert_eq!(errors.matches("scope_boom.flk:2:").count(), 2, "{errors}");
+    }
 }

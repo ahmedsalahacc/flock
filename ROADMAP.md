@@ -292,13 +292,13 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 
    Measured: a tiny call takes about 0.05 ms once the process runs (it was 1.6 ms), also with `std` imports (3.0 ms) or a 1M-int global (15 ms). At most one waiting process per core is kept, so with more calls at once than cores the others still start one.
 4. ✅ **Pod pool**: a queue and a few threads instead of one OS thread per pod. PRs:
-   - ✅ The pool. `await` runs the pod it's waiting for if that one hasn't started, and never another one: a pod run on top of a paused one could be waiting for it, and neither would finish. When a thread has to block (a running pod, `time.sleep`, input, files, an isolated pod, the GPU), the pool can start a spare one.
+   - ✅ The pool. `await` runs the pod it's waiting for if that one hasn't started, and never another one: a pod run on top of a paused one could be waiting for it, and neither would finish. When a thread has to block (a running pod, `time.sleep`, input, files, an isolated pod, the GPU), the pool can start a spare one, and also when pods compute for so long that no other can start.
    - ✅ Completion signals: `await_any` no longer polls every 1 ms, and a pod with future arguments is queued when they're ready instead of holding a thread.
-   - ✅ With 256 pods unfinished, the main program runs a queued one itself instead of waiting. A pod that starts others runs the new one at once when there are 10,000.
+   - ✅ A pod that starts pods without end waits for a moment when 10,000 haven't finished, so they don't fill the memory. The main program still waits while 256 haven't: it can't run one itself instead, because it would be stuck under a pod that never ends, or that waits for something the main program does later.
 
    Measured (2-core VM): 3.4 µs per pod when starting many (46 µs before; target 5), 6.7 µs one at a time (67 µs; target 25), `fib(16)` with a pod per call 5 ms (227 ms), 10,000 `await_any` calls with a slow pod in them 0.04 s (10.7 s).
 
-   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it. The same goes for the main program, once a pod can wait for a message from it.
+   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it.
 5. **GPU buffer pool**. PRs:
    - ✅ Reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now; OpenGL still takes turns). Measured on a software GPU: tiny calls 10–25% faster, 4 buffers made in 1,000 calls instead of 4,000. `train.flk` is about the same there: nearly all its time is the kernels.
    - Submitting several chained steps together: only if a real GPU shows that submitting is the main cost (it's ~63 µs of a tiny call on a software GPU).

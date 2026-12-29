@@ -55,6 +55,13 @@ fn cli() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if let (Some("run" | "test" | "repl" | "bench"), Err(e)) = (
+        args.first().map(String::as_str),
+        flock::interp::vm::check_setting(),
+    ) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     match args.first().map(String::as_str) {
         Some("run") => match args.get(1) {
             Some(path) => {

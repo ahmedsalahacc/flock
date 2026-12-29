@@ -3,8 +3,9 @@
 use super::*;
 
 impl Interpreter {
-    /// Start `f(args)` as a pod and return its future. `waits[i]`: argument `i` is a future whose value the
-    /// function takes; the pod waits for it (the caller doesn't).
+    /// Start `f(args)` as a pod and return its future. `waits[i]`: argument
+    /// `i` is a future whose value the function takes; the pod waits for it
+    /// (the caller doesn't).
     pub(super) fn spawn(
         &mut self,
         kind: PodKind,
@@ -100,11 +101,7 @@ impl Interpreter {
                 )
             }
         };
-        let from_main = self.thread_id == 0;
-        if from_main {
-            self.rt.make_room();
-        }
-        let live = self.rt.start_pod();
+        let live = self.rt.start_pod(self.thread_id == 0);
         let pod = Pod {
             interp: Interpreter {
                 rt: self.rt.clone(),
@@ -129,15 +126,10 @@ impl Interpreter {
             started: Instant::now(),
             live,
             queued: false,
+            asked: false,
+            claims: 0,
         };
         pool::add(pod, &cell);
-        // Too many already: runs the new one right here, if it can. That's
-        // as if this pod awaited it now, which a program may always do. (Not
-        // an older one, as the main program does: that could be waiting for
-        // this pod.)
-        if !from_main && self.rt.too_many_for_a_pod() {
-            pool::run_here(&cell);
-        }
         Ok(Value::Future(cell))
     }
 
@@ -241,6 +233,10 @@ pub struct Pod {
     live: LivePod,
     /// Has the pool got it? Not before its arguments are ready.
     pub(super) queued: bool,
+    /// Has it asked an argument to tell when it's done?
+    pub(super) asked: bool,
+    /// How many `await`s run its arguments now, and then the pod itself.
+    pub(super) claims: u32,
 }
 
 /// Where a pod runs, with what it takes there.
@@ -275,6 +271,10 @@ impl Pod {
                 return Some(cell);
             }
             if cell.has_failed() {
+                // This pod will pass the error on. Said now, before the
+                // failed pod is listed as one that nobody awaited: a long
+                // chain would keep all its errors.
+                cell.set_awaited();
                 return None;
             }
         }
