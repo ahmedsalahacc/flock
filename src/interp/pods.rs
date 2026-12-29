@@ -126,6 +126,8 @@ impl Interpreter {
             started: Instant::now(),
             live,
             queued: false,
+            asked: false,
+            claims: 0,
         };
         pool::add(pod, &cell);
         Ok(Value::Future(cell))
@@ -231,6 +233,10 @@ pub struct Pod {
     live: LivePod,
     /// Has the pool got it? Not before its arguments are ready.
     pub(super) queued: bool,
+    /// Has it asked an argument to tell when it's done?
+    pub(super) asked: bool,
+    /// How many `await`s run its arguments now, and then the pod itself.
+    pub(super) claims: u32,
 }
 
 /// Where a pod runs, with what it takes there.
@@ -265,6 +271,10 @@ impl Pod {
                 return Some(cell);
             }
             if cell.has_failed() {
+                // This pod will pass the error on. Said now, before the
+                // failed pod is listed as one that nobody awaited: a long
+                // chain would keep all its errors.
+                cell.set_awaited();
                 return None;
             }
         }

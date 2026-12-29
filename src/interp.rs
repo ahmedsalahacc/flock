@@ -471,6 +471,15 @@ mod tests {
     }
 
     pub(super) fn run_program_with(src: &str, setup: impl FnOnce(&Runtime)) -> Arc<Runtime> {
+        run_and_look(src, setup, |_| ())
+    }
+
+    /// `look` sees the interpreter at the end.
+    fn run_and_look(
+        src: &str,
+        setup: impl FnOnce(&Runtime),
+        look: impl FnOnce(&Interpreter),
+    ) -> Arc<Runtime> {
         let mut program = crate::parser::parse(crate::lexer::lex(src).unwrap()).unwrap();
         let mut checker = crate::check::Checker::new(false);
         let out = checker.check_program(&mut program).unwrap();
@@ -486,6 +495,7 @@ mod tests {
                 out.main,
             )
             .unwrap();
+        look(&interp);
         rt
     }
 
@@ -529,6 +539,42 @@ mod tests {
             0,
             "pods used as arguments are still tracked"
         );
+    }
+
+    // Review of #89: each failed pod in a chain was listed as one that nobody
+    // awaited, because the next one hadn't run yet. That kept all the errors.
+    #[test]
+    fn a_failing_chain_leaves_nothing_behind() {
+        let rt = run_program(
+            "fn slow() -> int {\n  var s = 0\n  for i in 0..200_000 { s = s + 1 }\n  return s % 0\n}\nfn inc(x: int) -> int { return x + 1 }\nvar w = pod[thread] slow()\nfor i in 0..200 { w = pod[thread] inc(w) }\nshow(await w else 0)\n",
+        );
+        assert_eq!(rt.failed().len(), 0);
+    }
+
+    // Review of #89: a pod asked all its arguments to tell when they're done.
+    // One that failed early was kept by those that take long.
+    #[test]
+    fn a_pod_that_failed_early_isnt_kept_by_its_other_arguments() {
+        let source = "fn bad() -> int { return 1 % 0 }
+fn slow() -> int { while clock() < 2.0 { }\n return 0 }
+fn add(a: int, b: int) -> int { return a + b }
+let s = pod[thread] slow()
+for i in 0..100 { let _ = await pod[thread] add(pod[thread] bad(), s) else 0 }
+";
+        let mut found = 0;
+        run_and_look(
+            source,
+            |_| (),
+            |it| {
+                for v in it.globals.iter() {
+                    if let Value::Future(cell) = v {
+                        assert_eq!(cell.waiters(), 0);
+                        found += 1;
+                    }
+                }
+            },
+        );
+        assert_eq!(found, 1);
     }
 
     // Phase 7 step 0: array built-ins iterate the array in place; they used

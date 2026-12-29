@@ -85,19 +85,38 @@ impl Task {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Queues the pod if it's time: its arguments are ready, and it hasn't
-    /// been queued or run yet.
-    fn queue_if_ready(self: &Arc<Task>) {
-        let pool = match &mut *self.pod() {
-            Some(pod) if !pod.queued && pod.next_wait().is_none() => {
-                pod.queued = true;
-                pod.pool().0.clone()
+    /// Queues the pod if its arguments are ready. If not, asks the first one
+    /// that isn't to come back here when it's done. (Only that one: once an
+    /// argument has failed, those after it don't matter, and may take long.)
+    fn move_on(self: &Arc<Task>) {
+        loop {
+            let (argument, pool) = match &mut *self.pod() {
+                Some(pod) if !pod.queued && !pod.asked && pod.claims == 0 => {
+                    let argument = pod.next_wait().cloned();
+                    pod.queued = argument.is_none();
+                    pod.asked = argument.is_some();
+                    (argument, pod.pool().0.clone())
+                }
+                _ => return,
+            };
+            let Some(argument) = argument else {
+                let mut state = pool.state();
+                state.queue.push_back(self.clone());
+                pool.staff(state);
+                return;
+            };
+            if argument.tell_pod(self) {
+                return;
             }
-            _ => return,
-        };
-        let mut state = pool.state();
-        state.queue.push_back(self.clone());
-        pool.staff(state);
+            self.set(|pod| pod.asked = false); // it's done just now
+        }
+    }
+
+    /// Changes the pod's state, if it hasn't run yet.
+    fn set(&self, change: impl FnOnce(&mut Pod)) {
+        if let Some(pod) = &mut *self.pod() {
+            change(pod);
+        }
     }
 }
 
@@ -244,18 +263,15 @@ pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
 /// A new pod: `cell` is its future. It's queued now, or when the last of its
 /// future arguments is ready, so it holds no thread while it waits for them.
 pub(super) fn add(pod: Pod, cell: &FutureCell) {
-    let waits_for: Vec<_> = pod.waits_for().cloned().collect();
     let task = Arc::new(Task(Mutex::new(Some(pod))));
     cell.set_task(task.clone());
-    for argument in waits_for {
-        argument.tell_pod(&task);
-    }
-    task.queue_if_ready();
+    task.move_on();
 }
 
-/// One of the futures that the pod in `task` takes as arguments is done.
+/// The future that the pod in `task` asked is done.
 pub(crate) fn argument_done(task: &Arc<Task>) {
-    task.queue_if_ready();
+    task.set(|pod| pod.asked = false);
+    task.move_on();
 }
 
 /// For `await`: if nobody has started this pod yet, runs it on this thread's
@@ -269,26 +285,44 @@ pub(super) fn run_here(cell: &FutureCell) {
     if !room_on_stack() {
         return;
     }
-    // Each is an argument of the one before. A list, not recursion: a chain
-    // can be long.
-    let mut arguments: Vec<Arc<FutureCell>> = Vec::new();
+    /// The pods on the way: each waits for the next one, its argument. A
+    /// list, not recursion: a chain can be long. While they're in here,
+    /// they aren't queued when that argument is done: this thread goes on
+    /// with them, and waking another one for that would take longer.
+    struct Path(Vec<(Arc<Task>, Arc<FutureCell>)>);
+    impl Drop for Path {
+        fn drop(&mut self) {
+            for (task, _) in &self.0 {
+                task.set(|pod| pod.claims -= 1);
+                task.move_on();
+            }
+        }
+    }
+    let mut path = Path(Vec::new());
     loop {
-        let next = arguments.last().map_or(cell, |c| c);
+        let next = path.0.last().map_or(cell, |(_, argument)| argument);
         if next.is_done() {
-            if arguments.pop().is_none() {
-                return;
+            // Back to the pod that waits for it.
+            match path.0.pop() {
+                Some((task, _)) => task.set(|pod| pod.claims -= 1),
+                None => return,
             }
             continue;
         }
         let Some(task) = next.task() else { return }; // done just now
-        let argument = match &*task.pod() {
-            Some(pod) => pod.next_wait().cloned(),
+        let argument = match &mut *task.pod() {
+            Some(pod) => {
+                let argument = pod.next_wait().cloned();
+                pod.claims += argument.is_some() as u32;
+                argument
+            }
             None => return, // it's running
         };
         match argument {
-            Some(c) => arguments.push(c),
+            Some(argument) => path.0.push((task, argument)),
             None => {
                 if !run_task(&task) {
+                    task.move_on();
                     return;
                 }
             }

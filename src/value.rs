@@ -140,7 +140,9 @@ pub struct FutureCell {
     on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
     awaited: AtomicBool,
-    /// The pod, until it's done.
+    /// The pod, until it runs; then this stays, but is empty. (Freeing it when
+    /// the pod is done, on another thread than the one that made it, costs
+    /// 2 µs for each pod.)
     task: Mutex<Option<Arc<Task>>>,
     /// Who wants to know when the pod is done.
     waiters: Mutex<Vec<Waiter>>,
@@ -194,9 +196,20 @@ impl FutureCell {
     }
 
     /// Tells `task`, which has this future as an argument, when it's done.
-    /// (Nobody is told if it's done already.)
-    pub fn tell_pod(&self, task: &Arc<Task>) {
-        self.add_waiter(|| Waiter::Pod(task.clone()));
+    /// False if it's done already.
+    pub fn tell_pod(&self, task: &Arc<Task>) -> bool {
+        self.add_waiter(|| Waiter::Pod(task.clone()))
+    }
+
+    /// How many are waiting to be told.
+    #[cfg(test)]
+    pub fn waiters(&self) -> usize {
+        self.waiters.lock().unwrap().len()
+    }
+
+    /// Someone passes on what this pod returns, or its error.
+    pub fn set_awaited(&self) {
+        self.awaited.store(true, Ordering::Relaxed);
     }
 
     /// False if the pod is done already. No signal gets lost: the result is
@@ -213,7 +226,6 @@ impl FutureCell {
     /// The result is there: tells everyone who waits for it.
     fn done(&self) {
         self.ready.notify_all();
-        *self.task.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|e| e.into_inner()));
         for waiter in waiters {
             match waiter {
