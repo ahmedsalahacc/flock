@@ -11,7 +11,7 @@
 //! - A function too large for 16-bit registers and jumps runs on the
 //!   tree-walker, which can call functions running here and be called by them.
 //!
-//! `FLOCK_ENGINE=vm` turns it on.
+//! `FLOCK_ENGINE=tree` runs everything on the tree-walker instead.
 
 use super::*;
 
@@ -44,6 +44,12 @@ pub(super) enum Op {
     Mul(Reg, Reg, Reg),
     Div(Reg, Reg, Reg),
     Rem(Reg, Reg, Reg),
+    /// Arithmetic with a constant on the right: `(d, a, constant)`
+    AddK(Reg, Reg, u16),
+    SubK(Reg, Reg, u16),
+    MulK(Reg, Reg, u16),
+    DivK(Reg, Reg, u16),
+    RemK(Reg, Reg, u16),
     Eq(Reg, Reg, Reg),
     Ne(Reg, Reg, Reg),
     Lt(Reg, Reg, Reg),
@@ -104,6 +110,21 @@ pub(super) enum Op {
     /// Jumps if the bool in the register is false.
     JumpIfNot(Reg, u32),
     JumpIf(Reg, u32),
+    /// Compares two registers and jumps ahead by the last number unless it's
+    /// true, so `if a < b` is one instruction.
+    UnlessEq(Reg, Reg, u16),
+    UnlessNe(Reg, Reg, u16),
+    UnlessLt(Reg, Reg, u16),
+    UnlessLe(Reg, Reg, u16),
+    UnlessGt(Reg, Reg, u16),
+    UnlessGe(Reg, Reg, u16),
+    /// The same, with a constant: `(a, constant, ahead)`
+    UnlessEqK(Reg, u16, u16),
+    UnlessNeK(Reg, u16, u16),
+    UnlessLtK(Reg, u16, u16),
+    UnlessLeK(Reg, u16, u16),
+    UnlessGtK(Reg, u16, u16),
+    UnlessGeK(Reg, u16, u16),
     /// Gets register `t` ready for `Next`: a `for` loop goes through its
     /// value. `t + 1` is where it is: the next element's index, the next
     /// character's byte, or the last key.
@@ -236,10 +257,22 @@ pub(super) struct Vm {
     callers: Vec<Caller>,
 }
 
-/// Does `FLOCK_ENGINE` ask for the VM?
+/// Checks `FLOCK_ENGINE`: a typo like `TREE` would run the other engine
+/// without a word.
+pub fn check_setting() -> Result<(), String> {
+    match std::env::var("FLOCK_ENGINE").as_deref() {
+        Ok("vm" | "tree" | "") | Err(_) => Ok(()),
+        Ok(other) => Err(format!(
+            "FLOCK_ENGINE is `{other}`: it can be `vm` (the default) or `tree`"
+        )),
+    }
+}
+
+/// The VM runs programs, unless `FLOCK_ENGINE=tree` asks for the reference
+/// interpreter.
 pub(super) fn enabled() -> bool {
     static VM: OnceLock<bool> = OnceLock::new();
-    *VM.get_or_init(|| std::env::var("FLOCK_ENGINE").is_ok_and(|v| v == "vm"))
+    *VM.get_or_init(|| !std::env::var("FLOCK_ENGINE").is_ok_and(|v| v == "tree"))
 }
 
 /// The bytecode of a function, compiled now if this is its first call.
@@ -744,5 +777,62 @@ show(x, y, xs, g, m, o, p)
             _ => None,
         });
         assert!(registers.unwrap() < 50, "{registers:?}");
+    }
+
+    /// The instructions of a function in `source`, as text.
+    fn instructions(source: &str, name: &str) -> String {
+        let (s, _) = run(source);
+        let code = s.interp.globals.iter().find_map(|v| match v {
+            Value::Func(c) if c.def.name.as_deref() == Some(name) => {
+                code_of(&c.def, &[], &Variants::new())
+            }
+            _ => None,
+        });
+        format!("{:?}", code.expect("called").ops)
+    }
+
+    /// `if n < 2` and `n - 1` are one instruction each.
+    #[test]
+    fn comparing_and_jumping_is_one_instruction() {
+        let ops = instructions(
+            "fn f(n: int, m: int) -> int {
+               var i = 0
+               while i < n and m != 3 { i = i + 1 }
+               if n >= m { return n - 1 }
+               return i * 2 % 7 }
+             fn main() { let _ = f(3, 4) }",
+            "f",
+        );
+        for op in [
+            "UnlessLt(",
+            "UnlessNeK(",
+            "UnlessGe(",
+            "AddK(",
+            "SubK(",
+            "MulK(",
+            "RemK(",
+        ] {
+            assert!(ops.contains(op), "no {op} in {ops}");
+        }
+        for op in ["JumpIfNot(", "Lt(", "Ge(", "Ne(", "Int(1"] {
+            assert!(
+                !ops.replace("Unless", "#").contains(&format!(" {op}")),
+                "{op} in {ops}"
+            );
+        }
+    }
+
+    /// A body too long for the 16-bit jump of `UnlessLt` still runs here.
+    #[test]
+    fn a_long_if_body_runs_on_the_vm() {
+        let lines = "x = x + 1\n".repeat(70_000);
+        let (_, engines) = run(&format!(
+            "fn long(n: int) -> int {{ var x = 0
+               if n < 5 {{ {lines} }}
+               return x }}
+             fn main() {{ assert_eq(long(1), 70_000)
+               assert_eq(long(9), 0) }}"
+        ));
+        assert_eq!(engine(&engines, "long"), "bytecode");
     }
 }

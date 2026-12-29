@@ -1,0 +1,48 @@
+// What the bytecode VM is for: code that calls small functions and runs
+// loops. Compare it with the tree-walking interpreter:
+//
+//   flock run examples/phase8/calls.flk
+//   FLOCK_ENGINE=tree flock run examples/phase8/calls.flk
+
+fn fib(n: int) -> int {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn count(n: int) -> int {
+  var s = 0
+  for i in 0..n { s = s + i % 7 }
+  return s
+}
+
+fn squares(n: int) -> int {
+  let xs = map(0..n, (i) => i * i)
+  return fold(xs, 0, (a, x) => (a + x) % 1_000_003)
+}
+
+struct Ball { x: float, speed: float }
+
+fn step(b: Ball, dt: float) -> Ball {
+  let x = b.x + b.speed * dt
+  if x > 10 or x < 0 { return Ball { x: b.x, speed: -b.speed } }
+  return Ball { x: x, speed: b.speed }
+}
+
+fn bounce(steps: int) -> float {
+  var b = Ball { x: 1.0, speed: 3.0 }
+  for i in 0..steps { b = step(b, 0.01) }
+  return b.x
+}
+
+fn timed[T](name: str, f: fn() -> T) {
+  let start = clock()
+  let result = f()
+  show("{name:<10} {(clock() - start) * 1000:>7.1} ms   {result}")
+}
+
+fn main() {
+  timed("fib", () => fib(27))
+  timed("loop", () => count(1_000_000))
+  timed("lambdas", () => squares(500_000))
+  timed("structs", () => bounce(200_000))
+}

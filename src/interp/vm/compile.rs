@@ -18,6 +18,12 @@ struct Compiler<'a> {
     code: Code,
     globals: &'a [Value],
     variants: &'a Variants,
+    /// Where the int constants are, so that each is there once.
+    ints: HashMap<i64, u16>,
+    /// Whether `if a < b` becomes one instruction. Those can only jump
+    /// 65,535 instructions ahead, so a function with a longer `if` or
+    /// `while` body is compiled again without them.
+    fuse: bool,
     /// The first free temporary.
     next: usize,
     loops: Vec<Loop>,
@@ -36,18 +42,20 @@ pub(super) fn function(def: &FnDef, globals: &[Value], variants: &Variants) -> C
     if def.intrinsic {
         return Err(Unsupported); // written in Rust: it has no body
     }
-    let mut c = Compiler::new(def.frame_size, globals, variants)?;
-    // Lambdas return their last expression; named functions only return
-    // with `return`.
-    let result = c.temp()?;
-    if def.name.is_none() {
-        c.block(&def.body, Some(result))?;
-    } else {
-        c.block(&def.body, None)?;
-        c.emit(Op::Unit(result), def.span);
-    }
-    c.emit(Op::Return(result), def.span);
-    Ok(c.code)
+    fused_or_not(|fuse| {
+        let mut c = Compiler::new(def.frame_size, globals, variants, fuse)?;
+        // Lambdas return their last expression; named functions only return
+        // with `return`.
+        let result = c.temp()?;
+        if def.name.is_none() {
+            c.block(&def.body, Some(result))?;
+        } else {
+            c.block(&def.body, None)?;
+            c.emit(Op::Unit(result), def.span);
+        }
+        c.emit(Op::Return(result), def.span);
+        Ok(c.code)
+    })
 }
 
 /// The top-level statements. Their variables are the first registers, as in
@@ -58,12 +66,19 @@ pub(super) fn top_level(
     globals: &[Value],
     variants: &Variants,
 ) -> C<Code> {
-    let mut c = Compiler::new(slots, globals, variants)?;
     let span = program.stmts.last().ok_or(Unsupported)?.span;
-    let result = c.temp()?;
-    c.stmts(&program.stmts, Some(result), span)?;
-    c.emit(Op::Stop(result), span);
-    Ok(c.code)
+    fused_or_not(|fuse| {
+        let mut c = Compiler::new(slots, globals, variants, fuse)?;
+        let result = c.temp()?;
+        c.stmts(&program.stmts, Some(result), span)?;
+        c.emit(Op::Stop(result), span);
+        Ok(c.code)
+    })
+}
+
+/// See `Compiler::fuse`.
+fn fused_or_not(compile: impl Fn(bool) -> C<Code>) -> C<Code> {
+    compile(true).or_else(|_| compile(false))
 }
 
 fn reg(n: usize) -> C<Reg> {
@@ -71,7 +86,7 @@ fn reg(n: usize) -> C<Reg> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(locals: u32, globals: &'a [Value], variants: &'a Variants) -> C<Self> {
+    fn new(locals: u32, globals: &'a [Value], variants: &'a Variants, fuse: bool) -> C<Self> {
         Ok(Compiler {
             code: Code {
                 locals: reg(locals as usize)?,
@@ -80,6 +95,8 @@ impl<'a> Compiler<'a> {
             },
             globals,
             variants,
+            ints: HashMap::new(),
+            fuse,
             next: locals as usize,
             loops: Vec::new(),
         })
@@ -104,11 +121,80 @@ impl<'a> Compiler<'a> {
     }
 
     /// Makes the jump at `at` go to the next instruction.
-    fn land(&mut self, at: usize) {
-        let to = self.here() as u32;
+    fn land(&mut self, at: usize) -> C<()> {
+        let to = self.here();
         match &mut self.code.ops[at] {
-            Op::Jump(t) | Op::JumpIf(_, t) | Op::JumpIfNot(_, t) => *t = to,
+            Op::Jump(t) | Op::JumpIf(_, t) | Op::JumpIfNot(_, t) => *t = to as u32,
+            Op::UnlessEq(_, _, t)
+            | Op::UnlessNe(_, _, t)
+            | Op::UnlessLt(_, _, t)
+            | Op::UnlessLe(_, _, t)
+            | Op::UnlessGt(_, _, t)
+            | Op::UnlessGe(_, _, t)
+            | Op::UnlessEqK(_, _, t)
+            | Op::UnlessNeK(_, _, t)
+            | Op::UnlessLtK(_, _, t)
+            | Op::UnlessLeK(_, _, t)
+            | Op::UnlessGtK(_, _, t)
+            | Op::UnlessGeK(_, _, t) => *t = index16(to - (at + 1))?,
             op => unreachable!("{op:?} doesn't jump"),
+        }
+        Ok(())
+    }
+
+    fn land_all(&mut self, jumps: Vec<usize>) -> C<()> {
+        jumps.into_iter().try_for_each(|j| self.land(j))
+    }
+
+    /// Evaluates a condition, and gives the jumps taken if it's false.
+    fn unless(&mut self, cond: &Expr) -> C<Vec<usize>> {
+        let mark = self.next;
+        let jump = match &cond.kind {
+            _ if !self.fuse => Op::JumpIfNot(self.operand(cond)?, 0),
+            ExprKind::Logical(LogicOp::And, a, b) => {
+                let mut jumps = self.unless(a)?;
+                jumps.extend(self.unless(b)?);
+                return Ok(jumps);
+            }
+            ExprKind::Binary(op, a, b)
+                if !matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                ) =>
+            {
+                if let Some(k) = self.literal(b)? {
+                    let a = self.operand(a)?;
+                    match op {
+                        BinOp::Eq => Op::UnlessEqK(a, k, 0),
+                        BinOp::NotEq => Op::UnlessNeK(a, k, 0),
+                        BinOp::Lt => Op::UnlessLtK(a, k, 0),
+                        BinOp::Le => Op::UnlessLeK(a, k, 0),
+                        BinOp::Gt => Op::UnlessGtK(a, k, 0),
+                        _ => Op::UnlessGeK(a, k, 0),
+                    }
+                } else {
+                    let (a, b) = self.operands(a, b)?;
+                    match op {
+                        BinOp::Eq => Op::UnlessEq(a, b, 0),
+                        BinOp::NotEq => Op::UnlessNe(a, b, 0),
+                        BinOp::Lt => Op::UnlessLt(a, b, 0),
+                        BinOp::Le => Op::UnlessLe(a, b, 0),
+                        BinOp::Gt => Op::UnlessGt(a, b, 0),
+                        _ => Op::UnlessGe(a, b, 0),
+                    }
+                }
+            }
+            _ => Op::JumpIfNot(self.operand(cond)?, 0),
+        };
+        self.next = mark;
+        Ok(vec![self.emit(jump, cond.span)])
+    }
+
+    /// The constant, if `e` is a number written in the source.
+    fn literal(&mut self, e: &Expr) -> C<Option<u16>> {
+        match number(e) {
+            Some(v) => self.add_constant(v).map(Some),
+            None => Ok(None),
         }
     }
 
@@ -192,15 +278,13 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::While { cond, body } => {
                 let start = self.here();
-                let c = self.operand(cond)?;
-                let done = self.emit(Op::JumpIfNot(c, 0), cond.span);
-                self.next = mark;
+                let done = self.unless(cond)?;
                 self.start_loop();
                 self.block(body, None)?;
                 self.emit(Op::Jump(start as u32), s.span);
-                self.land(done);
+                self.land_all(done)?;
                 let l = self.loops.pop().expect("this loop");
-                l.breaks.iter().for_each(|&j| self.land(j));
+                self.land_all(l.breaks)?;
                 for j in l.continues {
                     self.code.ops[j] = Op::Jump(start as u32);
                 }
@@ -219,11 +303,11 @@ impl<'a> Compiler<'a> {
                 self.start_loop();
                 self.block(body, None)?;
                 let l = self.loops.pop().expect("this loop");
-                self.land(enter);
-                l.continues.iter().for_each(|&j| self.land(j));
+                self.land(enter)?;
+                self.land_all(l.continues)?;
                 let back = u16::try_from(self.here() + 1 - start).map_err(|_| Unsupported)?;
                 self.emit(Op::Next(t, reg(*slot as usize)?, back), s.span);
-                l.breaks.iter().for_each(|&j| self.land(j));
+                self.land_all(l.breaks)?;
                 self.emit(Op::Clear(t), s.span);
                 self.emit(Op::Clear(t + 1), s.span);
             }
@@ -391,17 +475,13 @@ impl<'a> Compiler<'a> {
         d: Option<Reg>,
         span: Span,
     ) -> C<()> {
-        let mark = self.next;
-        let c = self.operand(cond)?;
-        let to_else = self.emit(Op::JumpIfNot(c, 0), cond.span);
-        self.next = mark;
+        let to_else = self.unless(cond)?;
         self.block(then, d)?;
         if otherwise.is_none() && d.is_none() {
-            self.land(to_else);
-            return Ok(());
+            return self.land_all(to_else);
         }
         let to_end = self.emit(Op::Jump(0), span);
-        self.land(to_else);
+        self.land_all(to_else)?;
         match (otherwise, d) {
             (Some(e), Some(d)) => self.expr(e, d)?,
             (Some(e), None) => self.discard(e)?,
@@ -410,8 +490,7 @@ impl<'a> Compiler<'a> {
             }
             (None, None) => {}
         }
-        self.land(to_end);
-        Ok(())
+        self.land(to_end)
     }
 
     /// The register that has `e`'s value: a local variable's own register,
@@ -455,9 +534,24 @@ impl<'a> Compiler<'a> {
         self.temps(&all)
     }
 
-    fn constant(&mut self, v: Value, d: Reg, span: Span) -> C<()> {
+    fn add_constant(&mut self, v: Value) -> C<u16> {
+        let int = match v {
+            Value::Int(n) => Some(n),
+            _ => None,
+        };
+        if let Some(k) = int.and_then(|n| self.ints.get(&n)) {
+            return Ok(*k);
+        }
         self.code.consts.push(v);
         let k = index16(self.code.consts.len() - 1)?;
+        if let Some(n) = int {
+            self.ints.insert(n, k);
+        }
+        Ok(k)
+    }
+
+    fn constant(&mut self, v: Value, d: Reg, span: Span) -> C<()> {
+        let k = self.add_constant(v)?;
         self.emit(Op::Const(d, k), span);
         Ok(())
     }
@@ -522,6 +616,12 @@ impl<'a> Compiler<'a> {
                     self.emit(Op::Move(d, t), span);
                 }
             }
+            ExprKind::ToFloat(_) | ExprKind::ToF32(_) | ExprKind::Unary(UnOp::Neg, _)
+                if number(e).is_some() =>
+            {
+                let v = number(e).ok_or(Unsupported)?;
+                self.constant(v, d, span)?;
+            }
             ExprKind::Unary(op, a) => {
                 let a = self.operand(a)?;
                 self.emit(
@@ -539,6 +639,22 @@ impl<'a> Compiler<'a> {
             ExprKind::ToF32(a) => {
                 let a = self.operand(a)?;
                 self.emit(Op::ToF32(d, a), span);
+            }
+            ExprKind::Binary(
+                op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
+                a,
+                b,
+            ) if number(b).is_some() => {
+                let k = self.literal(b)?.ok_or(Unsupported)?;
+                let a = self.operand(a)?;
+                let op = match op {
+                    BinOp::Add => Op::AddK(d, a, k),
+                    BinOp::Sub => Op::SubK(d, a, k),
+                    BinOp::Mul => Op::MulK(d, a, k),
+                    BinOp::Div => Op::DivK(d, a, k),
+                    _ => Op::RemK(d, a, k),
+                };
+                self.emit(op, span);
             }
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = self.operands(a, b)?;
@@ -569,7 +685,7 @@ impl<'a> Compiler<'a> {
                     span,
                 );
                 self.expr(b, t)?;
-                self.land(done);
+                self.land(done)?;
                 self.emit(Op::Move(d, t), span);
             }
             ExprKind::Range(a, b) => {
@@ -684,7 +800,7 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::AwaitElse(d, f), span);
                         let done = self.emit(Op::Jump(0), span);
                         self.expr(fallback, d)?;
-                        self.land(done);
+                        self.land(done)?;
                     }
                 }
             }
@@ -726,17 +842,14 @@ impl<'a> Compiler<'a> {
             self.emit(Op::Match(v, k), arm.span);
             let mut next = vec![self.emit(Op::Jump(0), arm.span)];
             if let Some(g) = &arm.guard {
-                let mark = self.next;
-                let c = self.operand(g)?;
-                next.push(self.emit(Op::JumpIfNot(c, 0), g.span));
-                self.next = mark;
+                next.extend(self.unless(g)?);
             }
             self.expr(&arm.body, d)?;
             done.push(self.emit(Op::Jump(0), arm.span));
-            next.into_iter().for_each(|j| self.land(j));
+            self.land_all(next)?;
         }
         self.emit(Op::NoMatch, span);
-        done.into_iter().for_each(|j| self.land(j));
+        self.land_all(done)?;
         if v >= self.code.locals {
             self.emit(Op::Clear(v), span);
         }
@@ -795,6 +908,26 @@ impl<'a> Compiler<'a> {
 
 fn index16(n: usize) -> C<u16> {
     u16::try_from(n).map_err(|_| Unsupported)
+}
+
+/// The value, if `e` is a number written in the source, converted as the
+/// checker asks (`x * 2` with a float `x`).
+fn number(e: &Expr) -> Option<Value> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(Value::Int(*n)),
+        ExprKind::Float(x) => Some(Value::Float(*x)),
+        ExprKind::Unary(UnOp::Neg, a) => negate(&number(a)?, e.span).ok(),
+        ExprKind::ToFloat(a) => match number(a)? {
+            Value::Int(n) => Some(Value::Float(n as f64)),
+            v => Some(v),
+        },
+        ExprKind::ToF32(a) => match number(a)? {
+            Value::Int(n) => Some(Value::F32(n as f32)),
+            Value::Float(x) => Some(Value::F32(x as f32)),
+            v => Some(v),
+        },
+        _ => None,
+    }
 }
 
 /// The slot, if `e` is just a local variable.

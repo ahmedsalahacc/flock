@@ -1497,7 +1497,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| A faster engine (bytecode VM), a pod thread pool, warm isolated workers | Phase 8 |
+| A pod thread pool, warm isolated workers | Phase 8 |
 | Messages between running pods (mailboxes), and an opt-in shared value (`Shared[T]`) for thread pods | Phase 9 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |

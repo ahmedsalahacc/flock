@@ -1,5 +1,7 @@
 //! The tree-walking interpreter: runs statements and expressions straight
-//! from the syntax tree.
+//! from the syntax tree. The bytecode VM (`vm.rs`) normally does that; this
+//! is the reference it's tested against (`FLOCK_ENGINE=tree`), and runs the
+//! few functions that are too large for the VM.
 
 use super::*;
 

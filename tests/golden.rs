@@ -26,15 +26,16 @@ fn golden_programs_with_boxed_arrays() {
     run_golden_programs(&[("FLOCK_ARRAYS", "boxed")]);
 }
 
-// The bytecode VM must do exactly what the tree-walker does.
+// The tree-walking interpreter is the reference: the bytecode VM, which runs
+// programs normally, must do exactly the same.
 #[test]
-fn golden_programs_on_the_vm() {
-    run_golden_programs(&[("FLOCK_ENGINE", "vm")]);
+fn golden_programs_on_the_tree_walker() {
+    run_golden_programs(&[("FLOCK_ENGINE", "tree")]);
 }
 
 #[test]
-fn golden_programs_on_the_vm_with_boxed_arrays() {
-    run_golden_programs(&[("FLOCK_ENGINE", "vm"), ("FLOCK_ARRAYS", "boxed")]);
+fn golden_programs_on_the_tree_walker_with_boxed_arrays() {
+    run_golden_programs(&[("FLOCK_ENGINE", "tree"), ("FLOCK_ARRAYS", "boxed")]);
 }
 
 fn run_golden_programs(env: &[(&str, &str)]) {
@@ -556,6 +557,18 @@ show(await pod[isolated] small(ready_later))
     assert!(sent[4] > 8_000_000 && sent[5] < 9_001_000, "{sent:?}");
 }
 
+// A typo in FLOCK_ENGINE must not quietly run the other engine.
+#[test]
+fn an_unknown_engine_is_an_error() {
+    for (value, runs) in [("vm", true), ("tree", true), ("", true), ("TREE", false)] {
+        let env = [("FLOCK_ENGINE", value)];
+        let args = ["run", "tests/programs/vm_evaluation_order.flk"];
+        let (ok, _, err) = flock_with_input_env(&args, "", &env);
+        assert_eq!(ok, runs, "{value}: {err}");
+        assert_eq!(err.contains("FLOCK_ENGINE is `TREE`"), !runs, "{err}");
+    }
+}
+
 // The REPL on both engines: functions used in later entries (after they've
 // been compiled), an entry that fails, lambdas in constants, and pods.
 #[test]
@@ -771,8 +784,8 @@ fn gpu_programs_with_boxed_arrays() {
 }
 
 #[test]
-fn gpu_programs_on_the_vm() {
-    run_gpu_programs(&[("FLOCK_ENGINE", "vm")]);
+fn gpu_programs_on_the_tree_walker() {
+    run_gpu_programs(&[("FLOCK_ENGINE", "tree")]);
 }
 
 fn run_gpu_programs(env: &[(&str, &str)]) {

@@ -71,16 +71,42 @@ fn run(path: &Path, max: Duration, engine: &str) -> Run {
     }
 }
 
+// The VM keeps values in temporaries. One left there would make in-place
+// changes copy the whole array.
 #[test]
 fn speed_gate() {
+    speed_gate_on("vm");
+}
+
+#[test]
+fn speed_gate_on_the_tree_walker() {
     speed_gate_on("tree");
 }
 
-// The VM keeps values in temporaries. One left there would make in-place
-// changes copy, so the same limits must hold.
+// The reason the VM exists. Both engines run on the same machine, one after
+// the other, so this holds on a slow one too.
 #[test]
-fn speed_gate_on_the_vm() {
-    speed_gate_on("vm");
+fn the_vm_is_faster_than_the_tree_walker() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/phase8/calls.flk");
+    let mut best = [[f64::MAX; 2]; 2];
+    for _ in 0..3 {
+        for (engine, best) in ["tree", "vm"].into_iter().zip(&mut best) {
+            let r = run(&path, Duration::from_secs(60), engine);
+            for (name, best) in ["fib", "loop"].into_iter().zip(best) {
+                let line = r.stdout.lines().find(|l| l.starts_with(name)).unwrap();
+                let ms: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                *best = best.min(ms);
+            }
+        }
+    }
+    let [tree, vm] = best;
+    eprintln!("fib and loop: {tree:?} ms on the tree-walker, {vm:?} ms on the VM");
+    for (tree, vm) in tree.iter().zip(vm) {
+        assert!(
+            vm < tree * 0.75,
+            "{vm} ms on the VM, {tree} ms on the tree-walker"
+        );
+    }
 }
 
 fn speed_gate_on(engine: &str) {
