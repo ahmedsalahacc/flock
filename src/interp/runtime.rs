@@ -26,22 +26,52 @@ pub struct Runtime {
     /// `flock bench`: run every pod call one way, and time it.
     pub(super) bench: OnceLock<Bench>,
     /// Pods that haven't finished, and the most there have been at once.
-    pub(super) live: Mutex<usize>,
+    pub(super) live: Mutex<Live>,
     pub(super) live_changed: std::sync::Condvar,
     pub(super) peak_live: AtomicU64,
     /// `flock test`: `exit()` fails the test instead of ending the run.
     pub(super) testing: std::sync::atomic::AtomicBool,
 }
 
-/// The most pods the main program keeps running at once: starting another
-/// waits for one to finish. A loop like `w = pod[gpu] step(w)` can queue
-/// work much faster than it runs; this keeps it from using up memory (and
-/// threads, if the pods wait). Pods started by pods don't wait (a pod waiting for a slot that
-/// its own children hold would never finish).
+/// The most pods the main program keeps unfinished: starting another waits
+/// for one to finish. A loop like `w = pod[gpu] step(w)` can start pods much
+/// faster than they run. Any of them can turn out to wait for something, and
+/// then takes a thread, or a process if it's isolated: that's why the limit
+/// is low.
+///
+/// It doesn't run one of them itself meanwhile: it would be stuck under a
+/// pod that never ends, or that waits for something the main program does
+/// next (write a file, `exit`).
 pub const MAX_LIVE_PODS: usize = 256;
 
 /// See [`Runtime::start_pod`].
 const FREE_ENOUGH: usize = MAX_LIVE_PODS / 2;
+
+/// With this many unfinished pods, a pod that starts another waits a moment
+/// for some to finish. Never longer: they may all be waiting for something
+/// that this pod does next.
+const MANY_PODS: usize = 10_000;
+
+/// How long that moment is, at most.
+const A_MOMENT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Pods that haven't finished.
+pub(super) struct Live {
+    count: usize,
+    /// How many are many now: `MANY_PODS`, or more after waiting for them
+    /// didn't help. Otherwise a pod that starts 100,000 pods which all have
+    /// to wait would lose a moment with each.
+    many: usize,
+}
+
+impl Default for Live {
+    fn default() -> Live {
+        Live {
+            count: 0,
+            many: MANY_PODS,
+        }
+    }
+}
 
 /// Counts a pod as live until it has finished.
 pub(super) struct LivePod(pub(super) Arc<Runtime>);
@@ -49,9 +79,13 @@ pub(super) struct LivePod(pub(super) Arc<Runtime>);
 impl Drop for LivePod {
     fn drop(&mut self) {
         let mut live = self.0.live();
-        *live -= 1;
-        // The main program waits for one of these, or looks for itself.
-        if matches!(*live, 0 | FREE_ENOUGH) || *live == MAX_LIVE_PODS - 1 {
+        live.count -= 1;
+        if live.count == MANY_PODS / 2 {
+            live.many = MANY_PODS;
+        }
+        // Someone may wait for one of these, and then looks for itself.
+        let n = live.count;
+        if matches!(n, 0 | FREE_ENOUGH) || n == MAX_LIVE_PODS - 1 || n == live.many / 2 {
             self.0.live_changed.notify_all();
         }
     }
@@ -120,7 +154,7 @@ impl Runtime {
             workers: Workers::default(),
             defs: Mutex::new(Arc::new(Defs::default())),
             bench: OnceLock::new(),
-            live: Mutex::new(0),
+            live: Mutex::default(),
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
             testing: std::sync::atomic::AtomicBool::new(false),
@@ -132,32 +166,45 @@ impl Runtime {
         self.testing.store(true, Ordering::Relaxed);
     }
 
-    fn live(&self) -> std::sync::MutexGuard<'_, usize> {
+    fn live(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Counts a new pod; the main program first waits while
-    /// [`MAX_LIVE_PODS`] haven't finished.
+    /// Counts a new pod. First waits for others to finish if there are too
+    /// many: the main program while there are [`MAX_LIVE_PODS`], a pod for a
+    /// moment while there are [`MANY_PODS`].
     pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
         let mut live = self.live();
-        if from_main && *live >= MAX_LIVE_PODS {
+        if from_main && live.count >= MAX_LIVE_PODS {
             // Any free slot will do, but tiny pods finish faster than the
             // main program wakes up: give them a moment to free several.
-            const MOMENT: std::time::Duration = std::time::Duration::from_micros(200);
-            while *live >= MAX_LIVE_PODS {
+            const SHORT: std::time::Duration = std::time::Duration::from_micros(200);
+            while live.count >= MAX_LIVE_PODS {
                 live = self
                     .live_changed
-                    .wait_while(live, |n| *n >= MAX_LIVE_PODS)
+                    .wait_while(live, |l| l.count >= MAX_LIVE_PODS)
                     .unwrap_or_else(|e| e.into_inner());
                 live = self
                     .live_changed
-                    .wait_timeout_while(live, MOMENT, |n| *n > FREE_ENOUGH)
+                    .wait_timeout_while(live, SHORT, |l| l.count > FREE_ENOUGH)
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
+        } else if !from_main && live.count >= live.many {
+            drop(live);
+            live = pool::blocking(|| {
+                self.live_changed
+                    .wait_timeout_while(self.live(), A_MOMENT, |l| l.count > l.many / 2)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            });
+            if live.count >= live.many {
+                live.many *= 2;
+            }
         }
-        *live += 1;
-        self.peak_live.fetch_max(*live as u64, Ordering::Relaxed);
+        live.count += 1;
+        self.peak_live
+            .fetch_max(live.count as u64, Ordering::Relaxed);
         LivePod(self.clone())
     }
 
@@ -280,7 +327,7 @@ impl Runtime {
     /// another pod isn't reported by mistake.
     pub fn wait_for_pods(&self) {
         let mut live = self.live();
-        while *live > 0 {
+        while live.count > 0 {
             live = self
                 .live_changed
                 .wait(live)

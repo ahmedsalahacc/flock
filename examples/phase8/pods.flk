@@ -1,0 +1,59 @@
+// What the pod pool and the waiting isolated processes are for: many small
+// pods. Compare the ways to run them:
+//
+//   flock bench examples/phase8/pods.flk
+//   flock run   examples/phase8/pods.flk
+
+import std.pods
+
+fn collatz(n: int) -> int {
+  var x = n
+  var steps = 0
+  while x != 1 {
+    x = if x % 2 == 0 { int(x / 2) } else { 3 * x + 1 }
+    steps = steps + 1
+  }
+  return steps
+}
+
+// A pod for every number: more pods than there are threads to run them.
+fn one_each(n: int) -> int {
+  let running = map(1..n, (i) => pod[thread] collatz(i))
+  return fold(running, 0, (best, p) => max(best, await p))
+}
+
+// The same with one pod per core, each with its share of the numbers.
+fn shared_out(n: int) -> int {
+  return fold(pods.pmap(map(1..n, (i) => i), collatz), 0, max)
+}
+
+// Pods that start pods, and wait for them.
+fn fib(n: int) -> int {
+  if n < 2 { return n }
+  let a = pod[thread] fib(n - 1)
+  let b = pod[thread] fib(n - 2)
+  return await a + await b
+}
+
+// A chain: each pod takes the future of the one before.
+fn add(a: int, b: int) -> int { return a + b }
+fn chain(n: int) -> int {
+  var sum = pod[thread] add(0, 0)
+  for i in 0..n { sum = pod[thread] add(sum, i) }
+  return await sum
+}
+
+// In another process, one after the other: only the first call starts one.
+fn isolated(n: int) -> int {
+  var best = 0
+  for i in 1..n { best = max(best, await pod[isolated] collatz(i)) }
+  return best
+}
+
+fn main() {
+  show("a pod for each number: ", one_each(5000))
+  show("shared out over cores: ", shared_out(5000))
+  show("pods that start pods:  ", fib(17))
+  show("a chain of pods:       ", chain(5000))
+  show("isolated, one by one:  ", isolated(1000))
+}

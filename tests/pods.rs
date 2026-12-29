@@ -474,6 +474,73 @@ for seed in 0..15 {
     check("graphs", src, &expected.join("\n"));
 }
 
+// Whoever starts many pods goes on after waiting for some of them, and is
+// never stuck under one that it doesn't await. (Review of #90: the main
+// program ran one itself, and a pod ran the new one, so these could hang.)
+#[test]
+fn starting_many_pods_never_gets_stuck() {
+    check(
+        "heartbeat",
+        "import std.time
+fn work(i: int) -> int { return i * 2 }
+fn heartbeat() -> int { while true { time.sleep(0.01) }
+return 0 }
+let hb = pod[thread] heartbeat()
+for i in 0..1000 { let _ = pod[thread] work(i) }
+show(\"main done\")
+exit(0)
+",
+        "main done",
+    );
+    check(
+        "many-timeout",
+        "import std.pods
+import std.time
+fn quick(i: int) -> int { return i }
+fn nap(x: int) -> int { time.sleep(5.0)
+return x }
+let long = pod[thread] nap(42)
+let start = clock()
+for i in 0..400 { let _ = pod[thread] quick(i) }
+show(pods.await_timeout(long, 0.1), clock() - start < 4.0)
+exit(0)
+",
+        "None true",
+    );
+    // 10,000 pods wait for the slow one, and the last for a file that the
+    // parent writes after it has started them all.
+    for run in RUNS {
+        let file = std::env::temp_dir().join(format!(
+            "flock-pods-written-{}-{}-{}",
+            run.0,
+            run.1,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        let src = "import std.fs
+import std.time
+fn nap(x: int) -> int { time.sleep(0.5)
+return x }
+fn inc(s: int, i: int) -> int { return s + i }
+fn poll(path: str) -> int { while not fs.exists(path) { time.sleep(0.005) }
+return 7 }
+fn parent(path: str) -> int {
+  let s = pod[thread] nap(1)
+  time.sleep(0.1)
+  for i in 0..10000 { let _ = pod[thread] inc(s, i) }
+  let p = pod[thread] poll(path)
+  let w = fs.write_file(path, \"x\")
+  return await p
+}
+show(await pod[thread] parent(\"PATH\"))
+"
+        .replace("PATH", &file.to_string_lossy().replace('\\', "/"));
+        let (out, errors) = Program::start("parent-poll", &src, run, 60).end();
+        assert_eq!(out, "7", "{run:?}: {errors}");
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 // The error of a pod that others take as an argument reaches all of them,
 // in the order of the arguments, with the same notes as ever. A pod with an
 // argument that failed doesn't wait for those after it.
