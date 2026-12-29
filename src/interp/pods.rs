@@ -52,11 +52,11 @@ impl Interpreter {
                         .filter(|(_, w)| !**w)
                         .map(|(v, _)| v.clone())
                         .collect();
-                    let sendable = crate::wire::encode_values(&now, false)
-                        .and_then(|_| crate::wire::encode_values(std::slice::from_ref(&f), false));
+                    let sendable = crate::wire::encode_values(&now)
+                        .and_then(|_| crate::wire::encode_values(std::slice::from_ref(&f)));
                     match sendable {
                         Ok(_) => kind = PodKind::Isolated,
-                        Err(m) => b.fallback(&what, m),
+                        Err(e) => b.fallback(&what, e.message("the call's values are")),
                     }
                 }
                 BenchMode::Pod(k) => kind = k,
@@ -89,31 +89,28 @@ impl Interpreter {
         };
         // An isolated pod gets everything it needs as bytes, encoded here so
         // a value that can't be sent (a future) is reported right away. With
-        // future arguments, the arguments are encoded once they're ready.
+        // future arguments, the arguments are encoded once they're ready, and
+        // the globals too: which ones it needs depends on the arguments.
         let request = if kind == PodKind::Isolated {
             let (repl, sources) = self.rt.program();
-            let encode_one = |v: &Value| {
-                let mut e = crate::wire::Enc::default();
-                crate::wire::encode_value(&mut e, v).map(|_| e.buf)
-            };
-            let args = if waits.contains(&true) {
-                Vec::new()
-            } else {
-                crate::wire::encode_values(&args, false).map_err(|m| rt(m, span))?
-            };
-            Some(crate::wire::Request {
+            let mut req = crate::wire::Request {
                 pod_id: id,
                 trace: self.rt.trace,
                 repl,
                 sources,
-                globals: crate::wire::encode_values(&self.globals, true)
-                    .map_err(|m| rt(m, span))?
-                    .into(),
-                callee: encode_one(&f).map_err(|m| rt(m, span))?.into(),
-                args: args.into(),
+                globals: Default::default(),
+                callee: Default::default(),
+                args: Default::default(),
                 span,
                 program_args: crate::interp::stdlib::program_args(),
-            })
+                reached: Default::default(),
+            };
+            req.set_callee(&f).map_err(|m| rt(m, span))?;
+            if !waits.contains(&true) {
+                req.set_args(&args, &self.globals)
+                    .map_err(|m| rt(m, span))?;
+            }
+            Some(req)
         } else {
             None
         };
@@ -165,9 +162,8 @@ impl Interpreter {
                         (Some(mut req), _) => {
                             if waits.contains(&true) {
                                 let values: Vec<Value> = ready.into_iter().map(cpu_value).collect();
-                                req.args = crate::wire::encode_values(&values, false)
-                                    .map_err(|m| FlockError::runtime(m, span))?
-                                    .into();
+                                req.set_args(&values, &worker.globals)
+                                    .map_err(|m| FlockError::runtime(m, span))?;
                             }
                             run_isolated(&worker.rt, req, id)
                         }
@@ -372,13 +368,28 @@ pub(super) fn run_isolated(
                 "could not start a process for the isolated pod: {e}"
             ))
         })?;
-    rt.trace(|| format!("pod #{id} runs in process {}", child.id()));
+    rt.trace(|| {
+        format!(
+            "pod #{id} runs in process {}; it is sent {} bytes of values",
+            child.id(),
+            req.values_size()
+        )
+    });
 
     // The request is length-prefixed. The pipe then stays open while the pod
     // runs: if this process dies, the OS closes it, and the worker stops.
     let mut stdin = child.stdin.take().expect("piped");
     let written = req.write_to(&mut stdin);
     drop(req); // not kept in memory while the pod runs
+    if let Err(e) = &written {
+        // Too big to send. (Any other failure: the process has ended.)
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            drop(stdin);
+            drop(child.stdout.take());
+            let _ = child.wait();
+            return Err(fail(e.to_string()));
+        }
+    }
     let mut stdout = child.stdout.take().expect("piped");
 
     let mut result = None;

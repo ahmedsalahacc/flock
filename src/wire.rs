@@ -19,7 +19,10 @@
 //! `FLOCK_ARRAYS=boxed`) is sent value by value.
 //!
 //! A length read from a message is checked against the bytes that are
-//! there before any memory is set aside for it.
+//! there before any memory is set aside for it. Lengths are 32-bit, so no
+//! part of a message can be over 4 GB: that's an error when it's written.
+//!
+//! Only the top-level constants the call can use are sent (see `reach.rs`).
 
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
@@ -28,15 +31,53 @@ use std::sync::Arc;
 use crate::array::{Array, View};
 use crate::ast::Defs;
 use crate::error::{ErrorKind, FlockError, Span};
+use crate::reach::Reached;
 use crate::value::{Closure, StructValue, Value};
 
-const MAGIC: &[u8; 5] = b"FLKW1";
+const MAGIC: &[u8; 5] = b"FLKW2";
 
 // ---------- low-level encoding ----------
+
+/// The most bytes in one part of a message (tests set a smaller one).
+#[cfg(not(test))]
+fn max_size() -> u64 {
+    u32::MAX.into()
+}
+#[cfg(test)]
+use tests::max_size;
+
+/// Why something can't be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CantSend {
+    /// It's a future, or holds one.
+    Future,
+    /// It takes more than 4 GB.
+    TooBig,
+}
+
+impl CantSend {
+    /// The error's text; `what` is too big, as in "the arguments ... are".
+    pub fn message(self, what: &str) -> String {
+        match self {
+            CantSend::Future => {
+                "a future can't be sent to or from an isolated pod (await it first)".into()
+            }
+            CantSend::TooBig => format!("{what} too big to send: more than 4 GB"),
+        }
+    }
+}
+
+const ARGS_ARE: &str = "the arguments of this isolated pod are";
+const CALLEE_IS: &str = "the function this isolated pod runs, with the values it captured, is";
+const GLOBALS_ARE: &str = "the top-level constants this isolated pod uses are";
+
+type EResult = Result<(), CantSend>;
 
 #[derive(Default)]
 pub struct Enc {
     pub buf: Vec<u8>,
+    /// What the functions written so far can use.
+    reached: Reached,
 }
 
 impl Enc {
@@ -55,19 +96,41 @@ impl Enc {
     pub fn f64(&mut self, v: f64) {
         self.buf.extend_from_slice(&v.to_bits().to_le_bytes());
     }
-    pub fn str(&mut self, s: &str) {
-        self.u32(s.len() as u32);
+    pub fn str(&mut self, s: &str) -> EResult {
+        self.length(s.len(), 1)?;
         self.buf.extend_from_slice(s.as_bytes());
+        Ok(())
+    }
+    /// Fails if `more` bytes don't fit in this part of the message.
+    fn fits(&self, more: u64) -> EResult {
+        if (self.buf.len() as u64).saturating_add(more) > max_size() {
+            return Err(CantSend::TooBig);
+        }
+        Ok(())
+    }
+    /// The number of items that follow, of `size` bytes or more each. Checked
+    /// before they're written, so a length never wraps around.
+    fn length(&mut self, n: usize, size: usize) -> EResult {
+        self.fits((n as u64).saturating_mul(size as u64).saturating_add(4))?;
+        self.u32(n as u32);
+        Ok(())
     }
     pub fn span(&mut self, s: Span) {
         self.u32(s.line as u32);
         self.u32(s.col as u32);
         self.u32(s.len as u32);
     }
-    /// Many numbers as one block, each turned into its `N` bytes.
-    fn block<T: Copy, const N: usize>(&mut self, xs: &[T], bytes: impl Fn(T) -> [u8; N]) {
+    /// Many numbers as one block after their count, each turned into its
+    /// `N` bytes.
+    fn block<T: Copy, const N: usize>(
+        &mut self,
+        xs: &[T],
+        bytes: impl Fn(T) -> [u8; N],
+    ) -> EResult {
+        self.length(xs.len(), N)?;
         self.buf.reserve(xs.len() * N);
         self.buf.extend(xs.iter().flat_map(|x| bytes(*x)));
+        Ok(())
     }
 }
 
@@ -135,7 +198,7 @@ impl<'a> Dec<'a> {
         }
         Ok(n)
     }
-    /// A block of numbers written by `Enc::block`, after its length.
+    /// A block of numbers written by `Enc::block`.
     fn block<T, const N: usize>(&mut self, number: impl Fn([u8; N]) -> T) -> DResult<Vec<T>> {
         let n = self.u32()? as usize;
         let size = n.checked_mul(N).ok_or("message ended early")?;
@@ -173,11 +236,12 @@ const T_SET: u8 = 17;
 const T_INTS: u8 = 18;
 const T_FLOATS: u8 = 19;
 const T_F32S: u8 = 20;
+const T_NOT_USED: u8 = 21;
 
 /// Encode a value. Fails for futures, which only make sense in the
 /// process that started the pod. Nested values go through a work list, not
 /// recursion, so a list millions of links long can be sent.
-pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
+pub fn encode_value(e: &mut Enc, v: &Value) -> EResult {
     enum Item<'a> {
         Value(&'a Value),
         /// The slot of a lambda's captured value, written before it.
@@ -212,7 +276,7 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             }
             Value::Str(s) => {
                 e.u8(T_STR);
-                e.str(s);
+                e.str(s)?;
             }
             Value::Array(items) => {
                 e.u8(match items.view() {
@@ -221,17 +285,19 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
                     View::Float(_) => T_FLOATS,
                     View::F32(_) => T_F32S,
                 });
-                e.u32(items.len() as u32);
                 match items.view() {
-                    View::Values(items) => work.extend(items.iter().rev().map(Item::Value)),
-                    View::Int(xs) => e.block(xs, i64::to_le_bytes),
-                    View::Float(xs) => e.block(xs, f64::to_le_bytes),
-                    View::F32(xs) => e.block(xs, f32::to_le_bytes),
+                    View::Values(items) => {
+                        e.length(items.len(), 1)?;
+                        work.extend(items.iter().rev().map(Item::Value));
+                    }
+                    View::Int(xs) => e.block(xs, i64::to_le_bytes)?,
+                    View::Float(xs) => e.block(xs, f64::to_le_bytes)?,
+                    View::F32(xs) => e.block(xs, f32::to_le_bytes)?,
                 }
             }
             Value::Map(m) => {
                 e.u8(T_MAP);
-                e.u32(m.len() as u32);
+                e.length(m.len(), 2)?;
                 for (k, v) in m.iter().rev() {
                     work.push(Item::Value(v));
                     work.push(Item::Value(&k.0));
@@ -239,12 +305,12 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             }
             Value::Set(set) => {
                 e.u8(T_SET);
-                e.u32(set.len() as u32);
+                e.length(set.len(), 1)?;
                 work.extend(set.iter().rev().map(|k| Item::Value(&k.0)));
             }
             Value::Tuple(items) => {
                 e.u8(T_TUPLE);
-                e.u32(items.len() as u32);
+                e.length(items.len(), 1)?;
                 work.extend(items.iter().rev().map(Item::Value));
             }
             Value::Range(a, b) => {
@@ -255,7 +321,7 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             Value::Struct(s) => {
                 e.u8(T_STRUCT);
                 e.u32(s.layout.id);
-                e.u32(s.fields.len() as u32);
+                e.length(s.fields.len(), 1)?;
                 work.extend(s.fields.iter().rev().map(Item::Value));
             }
             Value::Enum(v) => {
@@ -265,13 +331,14 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
                 work.extend(v.fields.iter().rev().map(Item::Value));
             }
             Value::Func(c) => {
+                e.reached.add_fn(&c.def);
                 if c.def.name.is_some() {
                     e.u8(T_FN);
                     e.u32(c.def.global);
                 } else {
                     e.u8(T_LAMBDA);
                     e.u32(c.def.lambda_id);
-                    e.u32(c.captured.len() as u32);
+                    e.length(c.captured.len(), 5)?;
                     for (slot, v) in c.captured.iter().rev() {
                         work.push(Item::Value(v));
                         work.push(Item::Slot(*slot));
@@ -280,18 +347,16 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             }
             Value::Builtin(name) => {
                 e.u8(T_BUILTIN);
-                e.str(name.name());
+                e.str(name.name())?;
             }
             Value::Uninit => e.u8(T_UNINIT),
             Value::Unsent => e.u8(T_UNSENT),
-            Value::Future(_) => {
-                return Err(
-                    "a future can't be sent to or from an isolated pod (await it first)".into(),
-                )
-            }
+            Value::NotUsed => e.u8(T_NOT_USED),
+            Value::Future(_) => return Err(CantSend::Future),
         }
     }
-    Ok(())
+    // Small values add up without a length of their own.
+    e.fits(0)
 }
 
 /// Decode a value written by `encode_value`. Like encoding, it keeps the
@@ -416,6 +481,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             }
             T_UNINIT => Next::Done(Value::Uninit),
             T_UNSENT => Next::Done(Value::Unsent),
+            T_NOT_USED => Next::Done(Value::NotUsed),
             other => return Err(format!("unknown value tag {other}")),
         };
         let mut done = match opened {
@@ -444,18 +510,19 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
 
 // ---------- errors ----------
 
-pub fn encode_error(e: &mut Enc, err: &FlockError) {
+pub fn encode_error(e: &mut Enc, err: &FlockError) -> EResult {
     e.u8(match err.kind {
         ErrorKind::Syntax => 0,
         ErrorKind::Check => 1,
         ErrorKind::Runtime => 2,
     });
-    e.str(&err.message);
+    e.str(&err.message)?;
     e.span(err.span);
-    e.u32(err.notes.len() as u32);
+    e.length(err.notes.len(), 4)?;
     for n in &err.notes {
-        e.str(n);
+        e.str(n)?;
     }
+    e.fits(0)
 }
 
 pub fn decode_error(d: &mut Dec) -> DResult<FlockError> {
@@ -492,36 +559,74 @@ pub struct Request<'a> {
     /// accepted entry for the REPL.
     pub repl: bool,
     pub sources: Vec<String>,
-    /// Global slots (functions are skipped and rebuilt from the source).
+    /// The top-level constants the call can use, with their slots
+    /// (functions are rebuilt from the source).
     pub globals: Cow<'a, [u8]>,
     pub callee: Cow<'a, [u8]>,
     pub args: Cow<'a, [u8]>,
     pub span: Span,
     /// `env.args()`: the words after the file in `flock run`.
     pub program_args: Vec<String>,
+    /// What the callee can use, for `set_args`.
+    pub reached: Reached,
 }
 
 impl<'a> Request<'a> {
+    /// Encodes the function to call.
+    pub fn set_callee(&mut self, f: &Value) -> Result<(), String> {
+        let mut e = Enc::default();
+        encode_value(&mut e, f).map_err(|c| c.message(CALLEE_IS))?;
+        self.callee = e.buf.into();
+        self.reached = e.reached;
+        Ok(())
+    }
+
+    /// Encodes the arguments, and the globals that they and the callee (set
+    /// before) can use.
+    pub fn set_args(&mut self, args: &[Value], globals: &[Value]) -> Result<(), String> {
+        let mut e = Enc {
+            reached: std::mem::take(&mut self.reached),
+            ..Enc::default()
+        };
+        write_values(&mut e, args).map_err(|c| c.message(ARGS_ARE))?;
+        self.args = e.buf.into();
+        self.globals = encode_globals(globals, e.reached)
+            .map_err(|c| c.message(GLOBALS_ARE))?
+            .into();
+        Ok(())
+    }
+
+    /// The size of the encoded values.
+    pub fn values_size(&self) -> usize {
+        self.globals.len() + self.callee.len() + self.args.len()
+    }
+
     /// Writes the request, after its length. The encoded values go straight
-    /// to `w`, not through another copy of the whole message.
+    /// to `w`, not through another copy of the whole message. A request
+    /// that's too big is an `InvalidInput` error, before anything is written.
     pub fn write_to(&self, w: &mut dyn Write) -> io::Result<()> {
+        let too_big = |c: CantSend| {
+            let m = c.message("the program of this isolated pod, with its arguments, is");
+            io::Error::new(io::ErrorKind::InvalidInput, m)
+        };
         let values = [&self.globals, &self.callee, &self.args];
         let mut e = Enc::default();
         e.buf.extend_from_slice(MAGIC);
         e.u64(self.pod_id);
         e.u8(self.trace as u8);
         e.u8(self.repl as u8);
-        e.u32(self.sources.len() as u32);
+        e.length(self.sources.len(), 4).map_err(too_big)?;
         for s in &self.sources {
-            e.str(s);
+            e.str(s).map_err(too_big)?;
         }
         e.span(self.span);
-        e.u32(self.program_args.len() as u32);
+        e.length(self.program_args.len(), 4).map_err(too_big)?;
         for a in &self.program_args {
-            e.str(a);
+            e.str(a).map_err(too_big)?;
         }
         for part in values {
-            e.u32(part.len() as u32);
+            // `set_callee` and `set_args` have checked these.
+            e.u32(u32::try_from(part.len()).map_err(|_| too_big(CantSend::TooBig))?);
         }
         let len = e.buf.len() + values.iter().map(|part| part.len()).sum::<usize>();
         // Joins the small writes; a big one goes straight through.
@@ -565,27 +670,70 @@ impl<'a> Request<'a> {
             args: d.take(args)?.into(),
             span,
             program_args,
+            reached: Reached::default(),
         })
     }
 }
 
-/// Encode a list of values (globals or arguments). For globals, values
-/// that can't be sent (futures) become `Unsent` instead of failing.
-pub fn encode_values(values: &[Value], lenient: bool) -> Result<Vec<u8>, String> {
+fn write_values(e: &mut Enc, values: &[Value]) -> EResult {
+    e.length(values.len(), 1)?;
+    values.iter().try_for_each(|v| encode_value(e, v))
+}
+
+/// Encode a list of values (arguments).
+pub fn encode_values(values: &[Value]) -> Result<Vec<u8>, CantSend> {
     let mut e = Enc::default();
-    e.u32(values.len() as u32);
-    for v in values {
+    write_values(&mut e, values)?;
+    Ok(e.buf)
+}
+
+/// Encode the globals `reached`, and those reached from their values: how
+/// many, then each one's slot and value. One that can't be sent (it holds a
+/// future) becomes `Unsent`.
+fn encode_globals(globals: &[Value], reached: Reached) -> Result<Vec<u8>, CantSend> {
+    let mut e = Enc {
+        reached,
+        ..Enc::default()
+    };
+    let mut count = 0u32;
+    e.u32(0); // the count, set below
+    while let Some(slot) = e.reached.next_slot() {
+        // A lambda can outlive its constants: in the REPL, a variable may
+        // still hold one from an entry that failed.
+        let Some(v) = globals.get(slot as usize) else {
+            continue;
+        };
+        // A function's own slot: the worker has it from the source.
+        if let Value::Func(c) = v {
+            if c.def.name.is_some() && c.def.global == slot {
+                e.reached.add_fn(&c.def);
+                continue;
+            }
+        }
+        e.u32(slot);
         let start = e.buf.len();
         match encode_value(&mut e, v) {
-            Ok(()) => {}
-            Err(_) if lenient => {
+            Err(CantSend::Future) => {
                 e.buf.truncate(start); // what was written before the failure
                 e.u8(T_UNSENT);
             }
-            Err(m) => return Err(m),
+            r => r?,
         }
+        count += 1;
     }
+    e.buf[..4].copy_from_slice(&count.to_le_bytes());
     Ok(e.buf)
+}
+
+/// The slots and values written by `encode_globals`.
+pub fn decode_globals(buf: &[u8], defs: &Defs) -> DResult<Vec<(u32, Value)>> {
+    let mut d = Dec::new(buf);
+    let n = d.count()?;
+    let mut out = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        out.push((d.u32()?, decode_value(&mut d, defs)?));
+    }
+    Ok(out)
 }
 
 pub fn decode_values(buf: &[u8], defs: &Defs) -> DResult<Vec<Value>> {
@@ -606,6 +754,10 @@ pub const F_PARTIAL: u8 = b'P';
 pub const F_RESULT: u8 = b'R';
 
 pub fn write_frame(w: &mut dyn Write, tag: u8, payload: &[u8]) -> io::Result<()> {
+    if payload.len() as u64 > max_size() {
+        let m = CantSend::TooBig.message("this output of an isolated pod is");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, m));
+    }
     let mut head = [0u8; 5];
     head[0] = tag;
     head[1..].copy_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -637,21 +789,28 @@ pub fn read_frame(r: &mut dyn Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     Ok(Some((head[0], read_message(r, n.into())?)))
 }
 
-pub fn encode_result(r: &Result<Value, FlockError>) -> Vec<u8> {
+/// A result that can't be sent becomes an error that says why.
+/// (`span`: the call.)
+pub fn encode_result(r: &Result<Value, FlockError>, span: Span) -> Vec<u8> {
     let mut e = Enc::default();
-    match r {
+    let (sent, what) = match r {
         Ok(v) => {
             e.u8(1);
-            if let Err(m) = encode_value(&mut e, v) {
-                e.buf.clear(); // what was written before the failure
-                e.u8(0);
-                encode_error(&mut e, &FlockError::runtime(m, Span::new(1, 1, 1)));
-            }
+            (encode_value(&mut e, v), "this isolated pod's result is")
         }
         Err(err) => {
             e.u8(0);
-            encode_error(&mut e, err);
+            (
+                encode_error(&mut e, err),
+                "this isolated pod's error message is",
+            )
         }
+    };
+    if let Err(c) = sent {
+        e.buf.clear(); // what was written before the failure
+        e.u8(0);
+        let err = FlockError::runtime(c.message(what), span);
+        encode_error(&mut e, &err).expect("a short message fits");
     }
     e.buf
 }
@@ -663,6 +822,17 @@ pub fn decode_result(buf: &[u8], defs: &Defs) -> DResult<Result<Value, FlockErro
     } else {
         Err(decode_error(&mut d)?)
     })
+}
+
+/// Sends output, in several frames if it's too large for one.
+fn write_output(w: &mut dyn Write, tag: u8, mut text: &[u8]) -> io::Result<()> {
+    let max = usize::try_from(max_size()).unwrap_or(usize::MAX);
+    while text.len() > max {
+        let (piece, rest) = text.split_at(max);
+        write_frame(w, F_PARTIAL, piece)?;
+        text = rest;
+    }
+    write_frame(w, tag, text)
 }
 
 /// A `Write` that sends each complete line as an `O` frame. Used as the
@@ -687,7 +857,7 @@ impl<W: Write + Send> Write for LineFramer<W> {
         while let Some(i) = self.pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.pending.drain(..=i).collect();
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-            write_frame(&mut *out, F_OUTPUT, &line[..line.len() - 1])?;
+            write_output(&mut *out, F_OUTPUT, &line[..line.len() - 1])?;
         }
         Ok(data.len())
     }
@@ -695,7 +865,7 @@ impl<W: Write + Send> Write for LineFramer<W> {
         if !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-            write_frame(&mut *out, F_PARTIAL, &line)?;
+            write_output(&mut *out, F_PARTIAL, &line)?;
         }
         Ok(())
     }
@@ -704,6 +874,16 @@ impl<W: Write + Send> Write for LineFramer<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The most bytes in one part of a message in this test.
+        static MAX: Cell<u64> = const { Cell::new(u32::MAX as u64) };
+    }
+
+    pub fn max_size() -> u64 {
+        MAX.get()
+    }
 
     #[test]
     fn plain_values_round_trip() {
@@ -724,11 +904,37 @@ mod tests {
     }
 
     #[test]
+    fn long_output_is_sent_in_pieces() {
+        MAX.set(4);
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut w = LineFramer::new(sent.clone());
+        w.write_all(b"0123456789\nabcde").unwrap();
+        w.flush().unwrap();
+        let sent = sent.lock().unwrap().clone();
+        let mut r = &sent[..];
+        let mut frames = Vec::new();
+        while let Some((tag, text)) = read_frame(&mut r).unwrap() {
+            frames.push((tag as char, String::from_utf8(text).unwrap()));
+        }
+        let frames: Vec<_> = frames.iter().map(|(t, s)| (*t, &s[..])).collect();
+        assert_eq!(
+            frames,
+            [
+                ('P', "0123"),
+                ('P', "4567"),
+                ('O', "89"),
+                ('P', "abcd"),
+                ('P', "e")
+            ]
+        );
+    }
+
+    #[test]
     fn errors_round_trip() {
         let mut err = FlockError::runtime("division by zero", Span::new(3, 9, 1));
         err.notes.push("inside a pod".into());
         let mut e = Enc::default();
-        encode_error(&mut e, &err);
+        encode_error(&mut e, &err).unwrap();
         let back = decode_error(&mut Dec::new(&e.buf)).unwrap();
         assert_eq!(back.message, err.message);
         assert_eq!(back.span, err.span);
@@ -758,6 +964,7 @@ mod tests {
             args: vec![].into(),
             span: Span::new(2, 5, 3),
             program_args: vec!["a".into(), "b c".into()],
+            reached: Reached::default(),
         };
         let mut sent = Vec::new();
         req.write_to(&mut sent).unwrap();
@@ -884,14 +1091,139 @@ mod tests {
         let future = Value::Future(Arc::new(cell));
         let half = Value::Tuple(Arc::new(vec![ints(&[1, 2]), future]));
         let values = [Value::Int(1), half.clone(), Value::Int(2)];
-        assert!(encode_values(&values, false).is_err());
-        let sent = encode_values(&values, true).unwrap();
-        let back = decode_values(&sent, &Defs::default()).unwrap();
+        assert_eq!(encode_values(&values), Err(CantSend::Future));
+        let sent = encode_globals(&values, Reached::of_slots(0..3)).unwrap();
+        let back = decode_globals(&sent, &Defs::default()).unwrap();
         assert!(matches!(
             back[..],
-            [Value::Int(1), Value::Unsent, Value::Int(2)]
+            [(0, Value::Int(1)), (1, Value::Unsent), (2, Value::Int(2))]
         ));
-        let result = decode_result(&encode_result(&Ok(half)), &Defs::default());
+        let result = decode_result(
+            &encode_result(&Ok(half), Span::new(1, 1, 1)),
+            &Defs::default(),
+        );
         assert!(result.unwrap().is_err());
+    }
+
+    // #73: lengths are 32-bit. One that doesn't fit was cut off, and the
+    // other side said "message ended early".
+    #[test]
+    fn a_length_that_doesnt_fit_is_an_error() {
+        let ok = Enc::default().length(u32::MAX as usize - 4, 1);
+        assert_eq!(ok, Ok(()));
+        for (n, size) in [
+            (u32::MAX as usize - 3, 1),
+            (1 << 32, 1),
+            (1 << 29, 8), // 4 GB of ints
+            (1 << 30, 4),
+            (usize::MAX, 8),
+        ] {
+            let mut e = Enc::default();
+            assert_eq!(e.length(n, size), Err(CantSend::TooBig), "{n} x {size}");
+            assert!(e.buf.is_empty());
+        }
+    }
+
+    // #73, for every part of a message, with a limit of 100 bytes instead
+    // of 4 GB.
+    #[test]
+    fn a_part_that_is_too_big_is_an_error() {
+        MAX.set(100);
+        let f32s = Value::Array(vec![0.5f32; 30].into());
+        let text = Value::str(&"x".repeat(101));
+        // No single length is over 100 here.
+        let many = Value::array(vec![Value::Bool(true); 60]);
+        for big in [ints(&[1; 20]), f32s, text, many] {
+            assert_eq!(
+                encode_values(std::slice::from_ref(&big)),
+                Err(CantSend::TooBig)
+            );
+            let sent = encode_result(&Ok(big), Span::new(7, 3, 1));
+            let Ok(Err(e)) = decode_result(&sent, &Defs::default()) else {
+                panic!("an error")
+            };
+            assert_eq!(
+                e.message,
+                "this isolated pod's result is too big to send: more than 4 GB"
+            );
+            assert_eq!((e.span.line, e.span.col), (7, 3), "where the call is");
+        }
+        let error = FlockError::runtime("x".repeat(101), Span::new(1, 1, 1));
+        let sent = encode_result(&Err(error), Span::new(7, 3, 1));
+        let Ok(Err(e)) = decode_result(&sent, &Defs::default()) else {
+            panic!("an error")
+        };
+        assert!(
+            e.message.contains("error message is too big"),
+            "{}",
+            e.message
+        );
+
+        let mut frame = Vec::new();
+        assert!(write_frame(&mut frame, F_RESULT, &[0; 100]).is_ok());
+        let e = write_frame(&mut frame, F_RESULT, &[0; 101]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(frame.len(), 5 + 100);
+    }
+
+    fn request() -> Request<'static> {
+        Request {
+            pod_id: 1,
+            trace: false,
+            repl: false,
+            sources: vec![],
+            globals: vec![].into(),
+            callee: vec![].into(),
+            args: vec![].into(),
+            span: Span::new(1, 1, 1),
+            program_args: vec![],
+            reached: Reached::default(),
+        }
+    }
+
+    #[test]
+    fn a_request_that_is_too_big_says_which_part() {
+        MAX.set(100);
+        let source = "let XS = [1]\n() => XS\n";
+        let mut program = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
+        crate::check::Checker::new(true)
+            .check_program(&mut program)
+            .unwrap();
+        let mut defs = Defs::default();
+        defs.add_program(&program);
+        let def = defs.lambdas.values().next().unwrap().clone();
+        let slot = def.globals_used()[0];
+        let lambda = |captured| {
+            Value::Func(Arc::new(Closure {
+                def: def.clone(),
+                captured,
+            }))
+        };
+        let mut globals = vec![Value::Unit; slot as usize + 1];
+        let big = || ints(&[1; 20]);
+
+        let mut req = request();
+        assert_eq!(
+            req.set_callee(&lambda(vec![(0, big())])).unwrap_err(),
+            "the function this isolated pod runs, with the values it captured, is too big to send: more than 4 GB"
+        );
+        req.set_callee(&lambda(vec![])).unwrap();
+        assert_eq!(
+            req.set_args(&[big()], &globals).unwrap_err(),
+            "the arguments of this isolated pod are too big to send: more than 4 GB"
+        );
+        globals[slot as usize] = big();
+        req.set_callee(&lambda(vec![])).unwrap();
+        assert_eq!(
+            req.set_args(&[], &globals).unwrap_err(),
+            "the top-level constants this isolated pod uses are too big to send: more than 4 GB"
+        );
+
+        let mut req = request();
+        req.sources = vec!["x".repeat(101)];
+        let mut sent = Vec::new();
+        let e = req.write_to(&mut sent).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(sent.is_empty());
     }
 }

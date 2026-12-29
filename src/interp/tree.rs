@@ -411,6 +411,10 @@ impl Interpreter {
                         format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
                         span,
                     )),
+                    Value::NotUsed => Err(rt(
+                        format!("internal error: `{name}` wasn't sent to this isolated pod (this is a bug in Flock)"),
+                        span,
+                    )),
                     v => Ok(v.clone()),
                 },
                 Res::Builtin(b) => Ok(Value::Builtin(*b)),

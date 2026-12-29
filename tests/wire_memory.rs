@@ -47,7 +47,7 @@ fn messages_take_no_more_memory_than_they_need() {
     // Sending a million ints takes one buffer of 8 bytes each, and reading
     // them one array of 8 bytes each: no copies, nothing that grows.
     let args = [Value::Array(Array::from((0..N as i64).collect::<Vec<_>>()))];
-    let (sent, used) = peak(|| wire::encode_values(&args, false).unwrap());
+    let (sent, used) = peak(|| wire::encode_values(&args).unwrap());
     assert!(used < 8 * N + OTHER, "sending took {used} bytes");
     let (back, used) = peak(|| wire::decode_values(&sent, &defs).unwrap());
     assert!(used < 8 * N + OTHER, "reading took {used} bytes");
@@ -62,7 +62,10 @@ fn messages_take_no_more_memory_than_they_need() {
         let (failed, used) = peak(read);
         assert!(used < OTHER, "tag {tag} took {used} bytes");
         // The tags of values without a length read something else here.
-        assert!(failed || matches!(tag, 0..=3 | 6 | 11..=13), "tag {tag}");
+        assert!(
+            failed || matches!(tag, 0..=3 | 6 | 11..=13 | 21),
+            "tag {tag}"
+        );
     }
     let message = [&huge[..], &[0; 20]].concat();
     let (r, used) = peak(|| wire::decode_values(&message, &defs).is_err());

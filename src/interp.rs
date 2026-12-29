@@ -238,21 +238,30 @@ impl Interpreter {
         }
     }
 
-    /// Run one call as an isolated pod's worker: with the parent's globals,
-    /// numbered like the parent's pod.
+    /// Run one call as an isolated pod's worker: with the parent's globals
+    /// that it can use (by slot), numbered like the parent's pod.
     pub fn call_as_pod(
         &mut self,
         pod_id: u64,
-        globals: Vec<Value>,
+        globals: Vec<(u32, Value)>,
         f: Value,
         args: Vec<Value>,
         span: Span,
     ) -> Result<Value, FlockError> {
         self.thread_id = pod_id;
-        for (slot, v) in self.globals.iter_mut().zip(globals) {
-            if !matches!(slot, Value::Func(_)) {
-                *slot = v;
+        for v in &mut self.globals {
+            if !matches!(v, Value::Func(_)) {
+                *v = Value::NotUsed;
             }
+        }
+        for (slot, v) in globals {
+            let Some(global) = self.globals.get_mut(slot as usize) else {
+                return Err(FlockError::runtime(
+                    format!("bad isolated pod request: there is no constant {slot}"),
+                    span,
+                ));
+            };
+            *global = v;
         }
         self.call_value(f, args, span)
             .map_err(|c| self.top_level(c))

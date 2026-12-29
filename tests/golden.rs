@@ -463,6 +463,99 @@ exit
     assert!(stdout.contains("> 22\n"), "stdout: {stdout}");
 }
 
+// Constants of earlier entries, reached in every way across entries, and
+// after an entry that failed.
+#[test]
+fn isolated_pods_in_the_repl_get_the_globals_they_use() {
+    let input = "\
+let A = 5
+fn get() -> int { return A }
+let UNUSED = map(0..1000, (i) => i)
+let bad = 1 % 0
+let F = (x: int) => x + get()
+let FS = [F]
+fn call(x: int) -> int { return FS[0](x) }
+await pod[isolated] call(1)
+var g = (x: int) => call(x) * 10
+await pod[isolated] g(2)
+await pod[isolated] map([1], g)
+exit
+";
+    let (_, stdout, stderr) = flock_with_input(&["repl"], input);
+    assert_eq!(stderr.matches("error").count(), 1, "stderr: {stderr}");
+    for line in ["> 6\n", "> 70\n", "> [60]\n"] {
+        assert!(stdout.contains(line), "stdout: {stdout}");
+    }
+}
+
+/// How many bytes of values each isolated pod was sent, from the lines of
+/// `flock run --trace`, smallest first.
+fn bytes_sent(trace: &str) -> Vec<usize> {
+    let mut sent: Vec<usize> = trace
+        .lines()
+        .filter_map(|l| l.split_once("it is sent ")?.1.split_once(" bytes"))
+        .map(|(n, _)| n.parse().unwrap())
+        .collect();
+    sent.sort();
+    sent
+}
+
+// Every isolated pod was sent every top-level constant: with a million ints
+// in one that no pod uses, a call took 15 ms instead of 1.6 ms.
+#[test]
+fn isolated_pods_are_sent_only_the_globals_they_use() {
+    let src = "\
+let BIG = map(0..1_000_000, (i) => i)
+let SMALL = 3
+let ALSO_BIG = (i: int) => BIG[i]
+fn small(x: int) -> int { return x + SMALL }
+fn nested(x: int) -> int { return await pod[isolated] small(x) }
+fn big(i: int) -> int { return BIG[i] }
+fn call(f: fn(int) -> int, x: int) -> int { return f(x) }
+show(await pod[isolated] small(1), await pod[isolated] nested(1))
+let ready_later = pod[thread] small(1)
+show(await pod[isolated] small(ready_later))
+";
+    let (ok, stdout, trace) = run_temp("isolated-sent", src, &["--trace"]);
+    assert!(ok, "{trace}");
+    assert_eq!(stdout, "4 4\n7\n");
+    let sent = bytes_sent(&trace);
+    assert_eq!(sent.len(), 4, "{trace}");
+    assert!(sent[3] < 200, "{sent:?}");
+
+    // The ones that use it do get it, once.
+    let src =
+        format!("{src}show(await pod[isolated] big(7), await pod[isolated] call(ALSO_BIG, 8))\n");
+    let (ok, stdout, trace) = run_temp("isolated-sent-big", &src, &["--trace"]);
+    assert!(ok, "{trace}");
+    assert_eq!(stdout, "4 4\n7\n7 8\n");
+    let sent = bytes_sent(&trace);
+    assert_eq!(sent.len(), 6, "{trace}");
+    assert!(sent[3] < 200, "{sent:?}");
+    // 8 bytes an int, or 9 with `FLOCK_ARRAYS=boxed`.
+    assert!(sent[4] > 8_000_000 && sent[5] < 9_001_000, "{sent:?}");
+}
+
+// A variable can still hold a lambda from an entry that failed. Its constant
+// is gone, and sending the lambda to an isolated pod must not end the REPL.
+#[test]
+fn repl_isolated_pod_with_a_lambda_of_a_failed_entry() {
+    let (ok, out, err) = flock_with_input(
+        &["repl"],
+        "var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+await pod[isolated] f(1)
+1 + 1
+",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(!err.contains("out of bounds"), "{err}");
+    assert!(
+        out.lines().any(|l| l.trim_start_matches("> ") == "2"),
+        "{out}\n{err}"
+    );
+}
+
 // In the REPL, a variant declared after a function or a top-level variable
 // of the same name would hide it (or be hidden), so it's an error.
 #[test]

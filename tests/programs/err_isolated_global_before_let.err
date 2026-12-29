@@ -1,0 +1,6 @@
+error[runtime]: `LATE` is used before `let LATE = ...` has run (move that line above this use)
+ --> tests/programs/err_isolated_global_before_let.flk:7:27
+  |
+7 | fn late() -> int { return LATE }
+  |                           ^^^^
+  = note: this happened inside `pod[isolated]` #1 (`middle`), started at line 3 and awaited at line 4

@@ -16,6 +16,7 @@ pub mod lexer;
 pub mod modules;
 pub mod parser;
 pub mod place;
+pub mod reach;
 pub mod types;
 pub mod value;
 pub mod wire;
@@ -225,10 +226,11 @@ pub fn run_worker() -> std::process::ExitCode {
     use std::sync::{Arc, Mutex};
 
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
-    let send_result = |r: &Result<Value, FlockError>| {
+    let send_result_at = |r: &Result<Value, FlockError>, span| {
         let mut out = stdout.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r));
+        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r, span));
     };
+    let send_result = |r: &_| send_result_at(r, error::Span::new(1, 1, 1));
     let fail = |msg: String| Err(FlockError::runtime(msg, error::Span::new(1, 1, 1)));
 
     // The request is length-prefixed; after it, stdin stays open for as long
@@ -307,7 +309,7 @@ pub fn run_worker() -> std::process::ExitCode {
         checker.top_slots(),
         checker.type_names(),
     );
-    let decoded = wire::decode_values(&req.globals, &defs).and_then(|g| {
+    let decoded = wire::decode_globals(&req.globals, &defs).and_then(|g| {
         let callee = wire::decode_value(&mut wire::Dec::new(&req.callee), &defs)?;
         let args = wire::decode_values(&req.args, &defs)?;
         Ok((g, callee, args))
@@ -323,7 +325,7 @@ pub fn run_worker() -> std::process::ExitCode {
     rt.flush();
     // The pod isn't finished until the pods it started are.
     rt.wait_for_pods();
-    send_result(&result);
+    send_result_at(&result, span);
     std::process::ExitCode::SUCCESS
 }
 

@@ -1253,6 +1253,7 @@ impl Checker {
             captures: Vec::new(),
             global: 0,
             lambda_id: 0,
+            globals_used: Default::default(),
         }));
     }
 

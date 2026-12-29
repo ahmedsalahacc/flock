@@ -111,6 +111,9 @@ pub enum Value {
     /// Inside an isolated pod: a top-level constant that couldn't be sent
     /// (it holds a future).
     Unsent,
+    /// Inside an isolated pod: a top-level constant that wasn't sent,
+    /// because nothing the pod runs uses it (see `reach.rs`).
+    NotUsed,
 }
 
 /// A function value: a named `fn` or a lambda plus the values it captured.
@@ -497,6 +500,7 @@ impl Value {
             Value::Unit => "unit",
             Value::Uninit => "uninitialized",
             Value::Unsent => "unsent",
+            Value::NotUsed => "not used",
         }
     }
 
@@ -814,7 +818,7 @@ impl Value {
                 }
                 Value::Unit => out.push_str("()"),
                 Value::Uninit => out.push_str("<uninitialized>"),
-                Value::Unsent => out.push_str("<not sent to this pod>"),
+                Value::Unsent | Value::NotUsed => out.push_str("<not sent to this pod>"),
             }
         }
     }
