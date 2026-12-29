@@ -558,6 +558,18 @@ show(await pod[isolated] small(ready_later))
     assert!((8_000_000..9_001_000).contains(&sent[5]), "{sent:?}");
 }
 
+// A typo in FLOCK_ENGINE must not quietly run the other engine.
+#[test]
+fn an_unknown_engine_is_an_error() {
+    for (value, runs) in [("vm", true), ("tree", true), ("", true), ("TREE", false)] {
+        let env = [("FLOCK_ENGINE", value)];
+        let args = ["run", "tests/programs/vm_evaluation_order.flk"];
+        let (ok, _, err) = flock_with_input_env(&args, "", &env);
+        assert_eq!(ok, runs, "{value}: {err}");
+        assert_eq!(err.contains("FLOCK_ENGINE is `TREE`"), !runs, "{err}");
+    }
+}
+
 // The REPL on both engines: functions used in later entries (after they've
 // been compiled), an entry that fails, lambdas in constants, and pods.
 #[test]
@@ -595,6 +607,26 @@ exit
         outputs.push((out, err));
     }
     assert_eq!(outputs[0], outputs[1]);
+}
+
+// A variable can still hold a lambda from an entry that failed. Its constant
+// is gone, and sending the lambda to an isolated pod must not end the REPL.
+#[test]
+fn repl_isolated_pod_with_a_lambda_of_a_failed_entry() {
+    let (ok, out, err) = flock_with_input(
+        &["repl"],
+        "var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+await pod[isolated] f(1)
+1 + 1
+",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(!err.contains("out of bounds"), "{err}");
+    assert!(
+        out.lines().any(|l| l.trim_start_matches("> ") == "2"),
+        "{out}\n{err}"
+    );
 }
 
 // In the REPL, a variant declared after a function or a top-level variable

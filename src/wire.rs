@@ -767,7 +767,11 @@ fn encode_globals(
     let mut keep = Vec::new();
     let mut forget = Vec::new();
     while let Some(slot) = reached.next_slot() {
-        let v = &globals[slot as usize];
+        // A lambda can outlive its constants: in the REPL, a variable may
+        // still hold one from an entry that failed.
+        let Some(v) = globals.get(slot as usize) else {
+            continue;
+        };
         let has_value = !matches!(v, Value::Uninit | Value::Unsent | Value::NotUsed);
         // The worker has it, but maybe not everything it can use: that may
         // have had no value yet. (A call can also be older than the last one
@@ -884,7 +888,8 @@ pub fn read_frame(r: &mut dyn Read) -> io::Result<Option<(u8, Vec<u8>)>> {
 }
 
 /// A result that can't be sent becomes an error that says why.
-pub fn encode_result(r: &Result<Value, FlockError>) -> Vec<u8> {
+/// (`span`: the call.)
+pub fn encode_result(r: &Result<Value, FlockError>, span: Span) -> Vec<u8> {
     let mut e = Enc::default();
     let (sent, what) = match r {
         Ok(v) => {
@@ -902,7 +907,7 @@ pub fn encode_result(r: &Result<Value, FlockError>) -> Vec<u8> {
     if let Err(c) = sent {
         e.buf.clear(); // what was written before the failure
         e.u8(0);
-        let err = FlockError::runtime(c.message(what), Span::new(1, 1, 1));
+        let err = FlockError::runtime(c.message(what), span);
         encode_error(&mut e, &err).expect("a short message fits");
     }
     e.buf
@@ -915,6 +920,17 @@ pub fn decode_result(buf: &[u8], defs: &Defs) -> DResult<Result<Value, FlockErro
     } else {
         Err(decode_error(&mut d)?)
     })
+}
+
+/// Sends output, in several frames if it's too large for one.
+fn write_output(w: &mut dyn Write, tag: u8, mut text: &[u8]) -> io::Result<()> {
+    let max = usize::try_from(max_size()).unwrap_or(usize::MAX);
+    while text.len() > max {
+        let (piece, rest) = text.split_at(max);
+        write_frame(w, F_PARTIAL, piece)?;
+        text = rest;
+    }
+    write_frame(w, tag, text)
 }
 
 /// A `Write` that sends each complete line as an `O` frame. Used as the
@@ -939,7 +955,7 @@ impl<W: Write + Send> Write for LineFramer<W> {
         while let Some(i) = self.pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.pending.drain(..=i).collect();
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-            write_frame(&mut *out, F_OUTPUT, &line[..line.len() - 1])?;
+            write_output(&mut *out, F_OUTPUT, &line[..line.len() - 1])?;
         }
         Ok(data.len())
     }
@@ -947,7 +963,7 @@ impl<W: Write + Send> Write for LineFramer<W> {
         if !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-            write_frame(&mut *out, F_PARTIAL, &line)?;
+            write_output(&mut *out, F_PARTIAL, &line)?;
         }
         Ok(())
     }
@@ -983,6 +999,32 @@ mod tests {
         encode_value(&mut e, &v).unwrap();
         let back = decode_value(&mut Dec::new(&e.buf), &Defs::default()).unwrap();
         assert!(back.equals(&v));
+    }
+
+    #[test]
+    fn long_output_is_sent_in_pieces() {
+        MAX.set(4);
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut w = LineFramer::new(sent.clone());
+        w.write_all(b"0123456789\nabcde").unwrap();
+        w.flush().unwrap();
+        let sent = sent.lock().unwrap().clone();
+        let mut r = &sent[..];
+        let mut frames = Vec::new();
+        while let Some((tag, text)) = read_frame(&mut r).unwrap() {
+            frames.push((tag as char, String::from_utf8(text).unwrap()));
+        }
+        let frames: Vec<_> = frames.iter().map(|(t, s)| (*t, &s[..])).collect();
+        assert_eq!(
+            frames,
+            [
+                ('P', "0123"),
+                ('P', "4567"),
+                ('O', "89"),
+                ('P', "abcd"),
+                ('P', "e")
+            ]
+        );
     }
 
     #[test]
@@ -1154,7 +1196,10 @@ mod tests {
             back[..],
             [(0, Value::Int(1)), (1, Value::Unsent), (2, Value::Int(2))]
         ));
-        let result = decode_result(&encode_result(&Ok(half)), &Defs::default());
+        let result = decode_result(
+            &encode_result(&Ok(half), Span::new(1, 1, 1)),
+            &Defs::default(),
+        );
         assert!(result.unwrap().is_err());
     }
 
@@ -1191,7 +1236,7 @@ mod tests {
                 encode_values(std::slice::from_ref(&big)),
                 Err(CantSend::TooBig)
             );
-            let sent = encode_result(&Ok(big));
+            let sent = encode_result(&Ok(big), Span::new(7, 3, 1));
             let Ok(Err(e)) = decode_result(&sent, &Defs::default()) else {
                 panic!("an error")
             };
@@ -1199,9 +1244,10 @@ mod tests {
                 e.message,
                 "this isolated pod's result is too big to send: more than 4 GB"
             );
+            assert_eq!((e.span.line, e.span.col), (7, 3), "where the call is");
         }
         let error = FlockError::runtime("x".repeat(101), Span::new(1, 1, 1));
-        let sent = encode_result(&Err(error));
+        let sent = encode_result(&Err(error), Span::new(7, 3, 1));
         let Ok(Err(e)) = decode_result(&sent, &Defs::default()) else {
             panic!("an error")
         };
