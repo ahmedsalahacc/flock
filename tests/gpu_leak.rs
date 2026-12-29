@@ -49,7 +49,11 @@ fn fix_gpu_calls_leave_nothing_behind() {
     let before = LIVE.load(Relaxed);
     calls(3000);
     let grown = LIVE.load(Relaxed) - before;
-    eprintln!("6000 calls left {grown} bytes");
+    let threads = session.pod_threads_started();
+    eprintln!("6000 calls left {grown} bytes ({threads} threads)");
     // It was about 1.6 MB.
-    assert!(grown < 300_000, "6000 calls left {grown} bytes");
+    assert!(
+        grown < 300_000,
+        "6000 calls left {grown} bytes ({threads} threads)"
+    );
 }
