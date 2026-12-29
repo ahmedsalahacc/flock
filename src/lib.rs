@@ -49,6 +49,8 @@ pub struct Session {
     checker: Checker,
     interp: Interpreter,
     repl: bool,
+    /// How many module files the entries that passed the checks have loaded.
+    files: usize,
     /// Every function, lambda and struct checked so far.
     defs: Arc<ast::Defs>,
     /// `flock bench`: how to run pod calls.
@@ -69,6 +71,7 @@ impl Session {
             checker: Checker::new(repl),
             interp: Interpreter::new(rt),
             repl,
+            files: modules::file_count(),
             defs: Default::default(),
             bench: None,
             test_mode: false,
@@ -101,6 +104,9 @@ impl Session {
 
     /// Check and run `source`. Nothing runs if the checker finds an error.
     pub fn run(&mut self, source: &str) -> Result<Option<Value>, FlockError> {
+        if self.repl {
+            modules::forget_files_after(self.files);
+        }
         let (mut program, source) = modules::load(source)?;
         let source = source.as_str();
         let saved = self.checker.clone();
@@ -111,6 +117,7 @@ impl Session {
                 return Err(e);
             }
         };
+        self.files = modules::file_count();
         let main = if self.repl || self.test_mode {
             None
         } else {

@@ -1494,7 +1494,9 @@ impl Checker {
         self.global_count = failed.global_count;
         self.next_lambda = failed.next_lambda;
         self.gpu_fns = failed.gpu_fns;
-        self.tt.keep_numbers(failed.tt);
+        // Also what it found out about the types of older variables: it may
+        // have changed their values already (`var xs = []`, then `xs = [1]`).
+        self.tt = failed.tt;
     }
 
     /// Number of slots the top-level frame needs.

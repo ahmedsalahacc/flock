@@ -15,6 +15,15 @@ use crate::wire::{self, Call, Kept, Request};
 /// ends, so that it doesn't hold on to the memory while it waits.
 const BIG: usize = 64 << 20;
 
+/// Can these workers wait for a call, with constants of these sizes? At most
+/// one per core, and together at most `BIG` of constants. One can always,
+/// also with more: a program that uses a big constant would otherwise send
+/// it with each call.
+fn fits_limits(kept: impl ExactSizeIterator<Item = usize>, cores: usize) -> bool {
+    let n = kept.len();
+    n <= 1 || (n <= cores && kept.sum::<usize>() <= BIG)
+}
+
 /// The program as isolated pods get it.
 #[derive(Clone, Default)]
 pub struct SentProgram {
@@ -141,14 +150,10 @@ impl Workers {
         }
         let mut ended = Vec::new();
         let mut idle = self.idle();
-        if worker.kept.bytes > BIG {
-            // Only one of them holds on to big constants.
-            ended.extend(idle.extract_if(.., |w| w.kept.bytes > BIG));
-        }
-        if idle.len() >= cores {
+        idle.push(worker);
+        while !fits_limits(idle.iter().map(|w| w.kept.bytes), cores) {
             ended.push(idle.remove(0));
         }
-        idle.push(worker);
         drop(idle); // before the ones in `ended` end
     }
 
@@ -305,5 +310,23 @@ impl Drop for Worker {
         let _ = std::thread::Builder::new()
             .stack_size(64 << 10)
             .spawn(move || process.wait());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // QA on #84: the limit was for each worker, so 20 of them kept 60 MB
+    // each.
+    #[test]
+    fn waiting_workers_keep_a_limited_amount_together() {
+        let fits = |kept: &[usize]| fits_limits(kept.iter().copied(), 4);
+        assert!(fits(&[0; 4]));
+        assert!(!fits(&[0; 5]));
+        assert!(fits(&[BIG / 4; 4]));
+        assert!(!fits(&[60 << 20, 60 << 20]));
+        assert!(!fits(&[0, BIG + 1]));
+        assert!(fits(&[BIG * 10]));
     }
 }
