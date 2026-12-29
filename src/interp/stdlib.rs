@@ -10,7 +10,7 @@ use super::{items, rt, Interpreter, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
-use crate::value::{Key, Value};
+use crate::value::{FutureCell, Key, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
 static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -730,18 +730,12 @@ impl Interpreter {
                 if cells.is_empty() {
                     return Err(rt("`await_any` needs at least one future", span));
                 }
-                // Check them all, then wait a little; most pods take far
-                // longer than this loop. This never runs one of them here,
-                // as `await` does: another could be done first.
-                let first = || cells.iter().position(|c| c.is_done());
-                let i = first().unwrap_or_else(|| {
-                    blocking(|| loop {
-                        if let Some(i) = first() {
-                            return i;
-                        }
-                        cells[0].wait_done_for(std::time::Duration::from_millis(1));
-                    })
-                });
+                // This never runs one of them here, as `await` does:
+                // another could be done first.
+                let i = match cells.iter().position(|c| c.is_done()) {
+                    Some(i) => i,
+                    None => blocking(|| FutureCell::wait_any(&cells)),
+                };
                 let v = self.await_future(&cells[i], span)?;
                 pair(Value::Int(i as i64), v)
             }

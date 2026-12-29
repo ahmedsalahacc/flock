@@ -2,7 +2,8 @@
 //! thread for each pod.
 //!
 //! - Starting a pod puts it in the queue. Pool threads take pods from the
-//!   front and run them, about as many at once as there are cores.
+//!   front and run them, about as many at once as there are cores. A pod
+//!   that takes futures as arguments isn't queued until they're ready.
 //! - `await` of a pod nobody has started yet runs it right there, on the
 //!   waiting thread's stack (`run_here`).
 //! - A thread that has to wait for anything else says so ([`blocking`]), and
@@ -27,16 +28,17 @@
 //!    is running, the pods in the queue fail with that error.
 //!    Every wait in a pod is inside `blocking`: for a pod, the GPU, a file,
 //!    input, a process, the clock.
-//! 2. *A pod that has started can go on.* It computes, or waits for a pod,
-//!    which by (1) starts too. What's left is a
+//! 2. *A pod can start, and go on.* If it isn't in the queue, it waits for
+//!    its arguments, and the last one that is done puts it there. Once it
+//!    runs, it computes, or waits for a pod. What's left is a
 //!    circle: pods that wait for each other. A pod can only wait for a
 //!    future it was given or made itself. One it was given was made before
 //!    the pod was, and no pod can get hold of its own future, so waiting
 //!    pods can't form a circle.
 //! 3. *Running a pod on another's stack adds no wait.* A paused pod
 //!    continues only when the one above it on the same stack is done. The
-//!    one above is always the one it awaits, so it would have waited for
-//!    that anyway. This is why `await` never picks up any other pod: with
+//!    one above is always the one it awaits, or an argument that one waits
+//!    for, so it would have waited for that anyway. This is why `await` never picks up any other pod: with
 //!    `a` paused under `b`, and `b` waiting for `a`, both would hang.
 //!
 //! (3) needs futures to be the only way to wait for a pod. Mailboxes (Phase
@@ -48,6 +50,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use super::pods::Pod;
+use crate::value::FutureCell;
 
 /// Native stack of each pool thread: the same as the main interpreter
 /// thread, so the same recursion depth works inline and in a pod.
@@ -80,13 +83,45 @@ pub struct Task(Mutex<Option<Pod>>);
 
 impl Task {
     fn take(&self) -> Option<Pod> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.pod().take()
     }
 
-    /// The pool it's queued in, if it still has its pod.
-    fn pool(&self) -> Option<Arc<Shared>> {
-        let pod = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        pod.as_ref().map(|p| p.pool().0.clone())
+    fn pod(&self) -> MutexGuard<'_, Option<Pod>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queues the pod if its arguments are ready. If not, asks the first one
+    /// that isn't to come back here when it's done. (Only that one: once an
+    /// argument has failed, those after it don't matter, and may take long.)
+    fn move_on(self: &Arc<Task>) {
+        loop {
+            let (argument, pool) = match &mut *self.pod() {
+                Some(pod) if !pod.queued && !pod.asked && pod.claims == 0 => {
+                    let argument = pod.next_wait().cloned();
+                    pod.queued = argument.is_none();
+                    pod.asked = argument.is_some();
+                    (argument, pod.pool().0.clone())
+                }
+                _ => return,
+            };
+            let Some(argument) = argument else {
+                let mut state = pool.state();
+                state.queue.push_back(self.clone());
+                pool.staff(state);
+                return;
+            };
+            if argument.tell_pod(self) {
+                return;
+            }
+            self.set(|pod| pod.asked = false); // it's done just now
+        }
+    }
+
+    /// Changes the pod's state, if it hasn't run yet.
+    fn set(&self, change: impl FnOnce(&mut Pod)) {
+        if let Some(pod) = &mut *self.pod() {
+            change(pod);
+        }
     }
 }
 
@@ -137,6 +172,11 @@ struct State {
     /// How many threads were started so far.
     started: usize,
     closed: bool,
+    /// No thread could be started: the queue is being emptied.
+    giving_up: bool,
+    /// For a test: act as if the system can't start a thread.
+    #[cfg(test)]
+    no_threads: bool,
 }
 
 /// What a thread knows about itself.
@@ -225,32 +265,99 @@ pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
     wait()
 }
 
+/// A new pod: `cell` is its future. It's queued now, or when the last of its
+/// future arguments is ready, so it holds no thread while it waits for them.
+pub(super) fn add(pod: Pod, cell: &FutureCell) {
+    let task = Arc::new(Task(Mutex::new(Some(pod))));
+    cell.set_task(task.clone());
+    task.move_on();
+}
+
+/// The future that the pod in `task` asked is done.
+pub(crate) fn argument_done(task: &Arc<Task>) {
+    task.set(|pod| pod.asked = false);
+    task.move_on();
+}
+
 /// For `await`: if nobody has started this pod yet, runs it on this thread's
-/// stack. Only ever the pod that is awaited (see the top of this file).
-/// Otherwise, or without enough stack left, it does nothing: a pool thread
-/// runs the pod, and the caller waits for it.
-pub(crate) fn run_here(task: &Task) {
+/// stack, after the pods whose futures it takes as arguments, if they
+/// haven't started either. Never any other pod (see the top of this file):
+/// waiting for a pod is waiting for its arguments too.
+///
+/// If one of them runs somewhere else, or without enough stack left, this
+/// returns early: pool threads run the rest, and the caller waits.
+pub(super) fn run_here(cell: &FutureCell) {
     if !room_on_stack() {
         return;
     }
-    if THREAD.with(|t| t.pool.borrow().is_some()) {
-        if let Some(pod) = task.take() {
-            pod.pool().0.state().forget(task);
-            pod.run();
+    /// The pods on the way: each waits for the next one, its argument. A
+    /// list, not recursion: a chain can be long. While they're in here,
+    /// they aren't queued when that argument is done: this thread goes on
+    /// with them, and waking another one for that would take longer.
+    struct Path(Vec<(Arc<Task>, Arc<FutureCell>)>);
+    impl Drop for Path {
+        fn drop(&mut self) {
+            for (task, _) in &self.0 {
+                task.set(|pod| pod.claims -= 1);
+                task.move_on();
+            }
         }
-        return;
     }
-    // The main program's thread. While it runs a pod it's one of the `max`
-    // threads that do; if as many are at work already, it leaves the pod to
-    // them. (With one more than there are cores, they'd slow each other
-    // down.)
-    let Some(pool) = task.pool() else { return };
+    let mut path = Path(Vec::new());
+    loop {
+        let next = path.0.last().map_or(cell, |(_, argument)| argument);
+        if next.is_done() {
+            // Back to the pod that waits for it.
+            match path.0.pop() {
+                Some((task, _)) => task.set(|pod| pod.claims -= 1),
+                None => return,
+            }
+            continue;
+        }
+        let Some(task) = next.task() else { return }; // done just now
+        let argument = match &mut *task.pod() {
+            Some(pod) => {
+                let argument = pod.next_wait().cloned();
+                pod.claims += argument.is_some() as u32;
+                argument
+            }
+            None => return, // it's running
+        };
+        match argument {
+            Some(argument) => path.0.push((task, argument)),
+            None => {
+                if !run_task(&task) {
+                    task.move_on();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Runs the pod in `task` on this thread, or says that it can't.
+fn run_task(task: &Task) -> bool {
+    let on_pool_thread = THREAD.with(|t| t.pool.borrow().is_some());
+    let pool = match &*task.pod() {
+        Some(pod) => pod.pool().0.clone(),
+        None => return false,
+    };
     let mut state = pool.state();
-    if state.computing() >= pool.max {
-        return;
+    // The main program's thread is one of the `max` that run pods while it
+    // runs one. If as many are at work already, it leaves the pod to them.
+    // (With one more than there are cores, they'd slow each other down.)
+    if !on_pool_thread && state.computing() >= pool.max {
+        return false;
     }
-    let Some(pod) = task.take() else { return };
-    state.forget(task);
+    let Some(pod) = task.take() else { return false };
+    if pod.queued {
+        state.forget(task);
+    }
+    if on_pool_thread {
+        drop(state);
+        pod.run();
+        return true;
+    }
     state.take_place();
     drop(state);
     THREAD.with(|t| *t.pool.borrow_mut() = Some(pool.clone()));
@@ -259,6 +366,7 @@ pub(crate) fn run_here(task: &Task) {
     let mut state = pool.state();
     state.give_up_place();
     pool.staff(state);
+    true
 }
 
 /// `FLOCK_POD_THREADS`, or the number of cores.
@@ -287,16 +395,6 @@ impl Pool {
             wake: Condvar::new(),
             closing: Condvar::new(),
         }))
-    }
-
-    /// Queues a pod. `share` gets its task, for its future, before any
-    /// thread can run it.
-    pub(super) fn add(&self, pod: Pod, share: impl FnOnce(Arc<Task>)) {
-        let task = Arc::new(Task(Mutex::new(Some(pod))));
-        share(task.clone());
-        let mut state = self.0.state();
-        state.queue.push_back(task);
-        self.0.staff(state);
     }
 
     /// How many threads it has started so far.
@@ -357,8 +455,7 @@ impl State {
         }
         self.taken += 1;
         if self.taken > 64 && self.taken * 2 > self.queue.len() {
-            self.queue
-                .retain(|t| t.0.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+            self.queue.retain(|t| t.pod().is_some());
             self.taken = 0;
         }
     }
@@ -374,7 +471,7 @@ impl Shared {
     /// for each pod added and each place given up. If there's none, a thread
     /// has to watch how long that lasts.
     fn staff<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) {
-        if state.queue.is_empty() {
+        if state.queue.is_empty() || state.giving_up {
             return;
         }
         if state.running >= self.max {
@@ -404,21 +501,32 @@ impl Shared {
         if state.running + state.long > 0 {
             return; // others will get to it when their pods end
         }
-        // Every thread waits, maybe for one of these pods.
-        let stuck = std::mem::take(&mut state.queue);
-        state.taken = 0;
-        drop(state);
-        for pod in stuck.iter().filter_map(|t| t.take()) {
-            pod.fail(format!("could not start a thread for the pod: {error}"));
+        // Every thread waits, maybe for one of these pods. A pod that fails
+        // can put others in the queue (it's their argument), which comes
+        // back here: the loop does those too, without nesting.
+        state.giving_up = true;
+        while let Some(task) = state.queue.pop_front() {
+            drop(state);
+            if let Some(pod) = task.take() {
+                pod.fail(format!("could not start a thread for the pod: {error}"));
+            }
+            state = self.state();
         }
+        state.taken = 0;
+        state.giving_up = false;
     }
 
     fn start_thread(self: &Arc<Self>, state: &mut State, watches: bool) -> std::io::Result<()> {
         let pool = self.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("flock-pods".into())
-            .stack_size(POD_STACK_SIZE)
-            .spawn(move || pool.work(watches))?;
+            .stack_size(POD_STACK_SIZE);
+        #[cfg(test)]
+        let thread = match state.no_threads {
+            true => thread.stack_size(usize::MAX / 4),
+            false => thread,
+        };
+        thread.spawn(move || pool.work(watches))?;
         state.started += 1;
         Ok(())
     }
@@ -541,5 +649,26 @@ impl Shared {
             }
         }
         state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::interp::tests::run_program_with;
+
+    // The pods fail, also those that wait for them as arguments, without
+    // nesting and without hanging.
+    #[test]
+    fn pods_fail_when_no_thread_can_be_started() {
+        let rt = run_program_with(
+            "fn inc(x: int) -> int { return x + 1 }
+var f = pod[thread] inc(0)
+for i in 0..20000 { f = pod[thread] inc(f) }
+show(await f else 0 - 1, await pod[thread] inc(1) else 0 - 2)
+",
+            |rt| rt.pool.0.state().no_threads = true,
+        );
+        rt.wait_for_pods();
+        assert_eq!(rt.pool.threads_started(), 0);
     }
 }
