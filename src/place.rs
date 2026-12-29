@@ -16,6 +16,7 @@ use crate::ast::VariantPats;
 use crate::ast::{
     BinOp, Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, Stmt, StmtKind,
 };
+use crate::builtins::Builtin;
 
 /// Can reading `e` change anything, or give a different value when read
 /// again with no assignment in between? `false` for literals, variables
@@ -102,7 +103,7 @@ pub fn growth<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, Growth<'a
                 return None;
             }
             match res {
-                Res::Builtin("push") => Some((xs, Growth::Item(added))),
+                Res::Builtin(Builtin::Push) => Some((xs, Growth::Item(added))),
                 Res::Global(_) if name == "std.list.concat" => {
                     Some((xs, Growth::Arrays(vec![added])))
                 }

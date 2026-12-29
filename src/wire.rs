@@ -280,7 +280,7 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> Result<(), String> {
             }
             Value::Builtin(name) => {
                 e.u8(T_BUILTIN);
-                e.str(name);
+                e.str(name.name());
             }
             Value::Uninit => e.u8(T_UNINIT),
             Value::Unsent => e.u8(T_UNSENT),
@@ -411,10 +411,7 @@ pub fn decode_value(d: &mut Dec, defs: &Defs) -> DResult<Value> {
             }
             T_BUILTIN => {
                 let name = d.str()?;
-                let b = crate::check::BUILTINS
-                    .iter()
-                    .find(|b| **b == name)
-                    .ok_or("unknown built-in")?;
+                let b = crate::builtins::Builtin::from_name(&name).ok_or("unknown built-in")?;
                 Next::Done(Value::Builtin(b))
             }
             T_UNINIT => Next::Done(Value::Uninit),

@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::*;
+use crate::builtins::Builtin;
 use crate::error::{FlockError, Span};
 use crate::types::Ty;
 
@@ -990,7 +991,7 @@ impl Compiler<'_> {
             ExprKind::Var {
                 res: Res::Builtin(b),
                 ..
-            } => *b,
+            } => b.name(),
             ExprKind::Var {
                 name,
                 res: Res::Global(g),
@@ -1068,7 +1069,7 @@ impl Compiler<'_> {
                     if matches!(
                         &c.kind,
                         ExprKind::Var {
-                            res: Res::Builtin("len"),
+                            res: Res::Builtin(Builtin::Len),
                             ..
                         }
                     ) {
@@ -1115,11 +1116,11 @@ fn literal(e: &Expr) -> Option<f32> {
 fn reduction_op(f: &Expr) -> Option<RedOp> {
     match &f.kind {
         ExprKind::Var {
-            res: Res::Builtin("max"),
+            res: Res::Builtin(Builtin::Max),
             ..
         } => Some(RedOp::Max),
         ExprKind::Var {
-            res: Res::Builtin("min"),
+            res: Res::Builtin(Builtin::Min),
             ..
         } => Some(RedOp::Min),
         ExprKind::Lambda(def) => lambda_reduction_op(def),
@@ -1152,11 +1153,11 @@ pub fn lambda_reduction_op(def: &FnDef) -> Option<RedOp> {
         ExprKind::Call { callee, args } if args.len() == 2 && is_ab(&args[0], &args[1]) => {
             match &callee.kind {
                 ExprKind::Var {
-                    res: Res::Builtin("max"),
+                    res: Res::Builtin(Builtin::Max),
                     ..
                 } => Some(RedOp::Max),
                 ExprKind::Var {
-                    res: Res::Builtin("min"),
+                    res: Res::Builtin(Builtin::Min),
                     ..
                 } => Some(RedOp::Min),
                 _ => None,

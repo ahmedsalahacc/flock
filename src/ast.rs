@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::builtins::{Builtin, Extern};
 use crate::error::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +105,7 @@ pub enum Res {
     /// Slot in the global table (functions and top-level `let` constants).
     Global(u32),
     /// A built-in function.
-    Builtin(&'static str),
+    Builtin(Builtin),
     /// An enum variant used as a value or constructor: (enum id, variant).
     Variant(u32, u32),
 }
@@ -130,6 +131,8 @@ pub struct FnDef {
     /// `extern fn`: a standard library function implemented in Rust (no
     /// body); see `stdlib.rs`.
     pub intrinsic: bool,
+    /// That function's number. Set by the checker.
+    pub native: Option<Extern>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,

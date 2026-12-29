@@ -103,7 +103,7 @@ pub enum Value {
     Func(Arc<Closure>),
     /// The result of a `pod[...]` call, filled in when the pod finishes.
     Future(Arc<FutureCell>),
-    Builtin(&'static str),
+    Builtin(crate::builtins::Builtin),
     /// The result of something that produces no value, like `show(...)`.
     Unit,
     /// A top-level constant whose `let` hasn't run yet.
