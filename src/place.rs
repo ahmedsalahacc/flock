@@ -4,6 +4,8 @@
 //! - [`same_index`]: two index expressions that always give the same value
 //!   when read twice in a row, so `m[e.key].xs = push(m[e.key].xs, v)` can
 //!   grow the array in place (#31).
+//! - [`growth`]: `xs = push(xs, v)` and `xs = xs + ys`, which add to an
+//!   array in place (#72).
 //! - [`mark_write_backs`]: `var s = m[k]` (or `map.get_or(m, k, d)`, or any
 //!   value that turns out to be the one stored at `m[k]`), later followed by
 //!   `m[k] = s` with nothing in between looking at `m`. The interpreter then
@@ -11,7 +13,9 @@
 //!   the only reference and `push` on one of its fields grows in place (#30).
 
 use crate::ast::VariantPats;
-use crate::ast::{Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, Stmt, StmtKind};
+use crate::ast::{
+    BinOp, Block, Expr, ExprKind, LetPattern, Pattern, PatternKind, Res, Stmt, StmtKind,
+};
 
 /// Can reading `e` change anything, or give a different value when read
 /// again with no assignment in between? `false` for literals, variables
@@ -74,6 +78,93 @@ pub fn same_index(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// What an assignment adds to the end of an array (see [`growth`]).
+pub enum Growth<'a> {
+    /// `push(xs, item)`
+    Item(&'a Expr),
+    /// `xs + a + b`, `list.concat(xs, a)`: the arrays added, in order.
+    Arrays(Vec<&'a Expr>),
+}
+
+/// `xs = push(xs, item)`, `xs = xs + a + b` or `xs = list.concat(xs, a)`,
+/// where both sides name the same place: a local variable, or a field,
+/// index or map value of one. Returns the right side's `xs` and what is
+/// added to it. (`+` also adds numbers and joins strings: the checker only
+/// asks about arrays.)
+pub fn growth<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, Growth<'a>)> {
+    match &value.kind {
+        ExprKind::Call { callee, args } => {
+            let ExprKind::Var { res, name } = &callee.kind else {
+                return None;
+            };
+            let [xs, added] = &args[..] else { return None };
+            if !same_place(target, xs) {
+                return None;
+            }
+            match res {
+                Res::Builtin("push") => Some((xs, Growth::Item(added))),
+                Res::Global(_) if name == "std.list.concat" => {
+                    Some((xs, Growth::Arrays(vec![added])))
+                }
+                _ => None,
+            }
+        }
+        ExprKind::Binary(BinOp::Add, ..) => {
+            // `xs + a + b` is `(xs + a) + b`: walk down to `xs`.
+            let mut added = Vec::new();
+            let mut e = value;
+            while let ExprKind::Binary(BinOp::Add, left, right) = &e.kind {
+                added.push(&**right);
+                e = left;
+            }
+            added.reverse();
+            same_place(target, e).then_some((e, Growth::Arrays(added)))
+        }
+        _ => None,
+    }
+}
+
+/// Do `a` and `b` name the same place, rooted in a local variable? An index
+/// must be the same pure expression on both sides (a variable, a literal,
+/// or fields, indexes and arithmetic on those, like `m[e.key]`), so reading
+/// it twice gives the same answer (unless the added value changes it, which
+/// `Interpreter::grow` checks).
+fn same_place(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (
+            ExprKind::Var {
+                res: Res::Local(x), ..
+            },
+            ExprKind::Var {
+                res: Res::Local(y), ..
+            },
+        ) => x == y,
+        (
+            ExprKind::Field {
+                target: ta,
+                index: ia,
+                ..
+            },
+            ExprKind::Field {
+                target: tb,
+                index: ib,
+                ..
+            },
+        ) => ia == ib && same_place(ta, tb),
+        (
+            ExprKind::Index {
+                target: ta,
+                index: ia,
+            },
+            ExprKind::Index {
+                target: tb,
+                index: ib,
+            },
+        ) => same_index(ia, ib) && same_place(ta, tb),
+        _ => false,
+    }
+}
+
 /// What a statement does with local variables, for [`mark_write_backs`].
 #[derive(Default)]
 struct Uses {
@@ -98,7 +189,7 @@ impl Uses {
                 self.expr(value, loops);
                 self.let_pattern(pattern);
             }
-            StmtKind::Assign { target, value } => {
+            StmtKind::Assign { target, value, .. } => {
                 self.expr(value, loops);
                 // The root variable is both read (the rest of it is kept) and
                 // written; indexes on the way are read.
@@ -322,7 +413,7 @@ pub fn mark_write_backs(stmts: &mut [Stmt]) {
         let mut between = Uses::default();
         let mut found = None;
         for later in &stmts[i + 1..] {
-            if let StmtKind::Assign { target, value } = &later.kind {
+            if let StmtKind::Assign { target, value, .. } = &later.kind {
                 if let ExprKind::Var {
                     res: Res::Local(v), ..
                 } = value.kind

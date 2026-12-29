@@ -539,7 +539,11 @@ impl Parser {
                     }
                     self.skip_newlines();
                     let value = self.expr(0)?;
-                    StmtKind::Assign { target: e, value }
+                    StmtKind::Assign {
+                        target: e,
+                        value,
+                        grows: false,
+                    }
                 } else {
                     StmtKind::Expr(e)
                 }

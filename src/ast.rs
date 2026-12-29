@@ -406,7 +406,7 @@ impl Defs {
             StmtKind::Let { value, .. } | StmtKind::LetTuple { value, .. } => {
                 self.visit_expr(value)
             }
-            StmtKind::Assign { target, value } => {
+            StmtKind::Assign { target, value, .. } => {
                 self.visit_expr(target);
                 self.visit_expr(value);
             }
@@ -612,6 +612,9 @@ pub enum StmtKind {
     Assign {
         target: Expr,
         value: Expr,
+        /// `xs = push(xs, v)` or `xs = xs + ys` on an array: it can grow in
+        /// place. Set by the checker (see `place::growth`).
+        grows: bool,
     },
     Fn(Arc<FnDef>),
     Struct(StructDef),

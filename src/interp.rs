@@ -17,6 +17,7 @@ use std::time::Instant;
 use crate::array::{Array, Builder};
 use crate::ast::*;
 use crate::error::{FlockError, Span};
+use crate::place::{growth, Growth};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
 
 /// Native stack reserved for each pod thread: the same as the main
@@ -630,9 +631,15 @@ impl Interpreter {
                 self.unpack(pattern, v);
                 Ok(Value::Unit)
             }
-            StmtKind::Assign { target, value } => {
-                if let Some((xs, item)) = push_in_place(target, value) {
-                    return self.push_into(target, xs, item);
+            StmtKind::Assign {
+                target,
+                value,
+                grows,
+            } => {
+                if *grows {
+                    if let Some((xs, added)) = growth(target, value) {
+                        return self.grow(target, xs, added);
+                    }
                 }
                 let v = self.eval(value)?;
                 self.assign(target, v)?;
@@ -809,18 +816,28 @@ impl Interpreter {
         }
     }
 
-    /// `xs = push(xs, item)`, where `xs` is a local variable or a field,
-    /// index or map value of one (`p.items`, `grid[i]`, `m["k"]`): append
-    /// to that array without copying it when this is its only reference.
-    /// (The array is moved out of its place first, so `Arc::make_mut`
-    /// doesn't see the place's own reference.) Otherwise it's copied, as
-    /// `push` always does.
-    fn push_into(&mut self, target: &Expr, xs: &Expr, item: &Expr) -> R<Value> {
-        // Like a normal call, `xs` is read before the item, so keep that
+    /// `xs = push(xs, item)` or `xs = xs + ys`, where `xs` is a local
+    /// variable or a field, index or map value of one (`p.items`,
+    /// `grid[i]`, `m["k"]`): add to that array without copying it when this
+    /// is its only reference. (`before` is dropped first, so only the place
+    /// still holds the array.) Otherwise it's copied, as `push` and `+`
+    /// always do.
+    fn grow(&mut self, target: &Expr, xs: &Expr, added: Growth) -> R<Value> {
+        // Like a normal call, `xs` is read before what's added, so keep that
         // value. The item may read the array (`push(xs, len(xs))`) or even
         // assign to it (`push(xs, { xs = ...; 3 })`).
         let before = self.eval(xs)?;
-        let v = self.eval(item)?;
+        let added = match added {
+            Growth::Item(e) => Added::Item(self.eval(e)?),
+            Growth::Arrays(es) => {
+                let mut arrays = Vec::with_capacity(es.len());
+                for e in es {
+                    let v = self.eval(e)?;
+                    arrays.push(items(&v, e.span)?);
+                }
+                Added::Arrays(arrays)
+            }
+        };
         // A plain variable: its slot directly (assignment's hot path).
         if let ExprKind::Var {
             res: Res::Local(s), ..
@@ -830,12 +847,12 @@ impl Interpreter {
             if matches!((&before, &*place), (Value::Array(a), Value::Array(b)) if a.same(b)) {
                 drop(before);
                 if let Value::Array(items) = place {
-                    items.push(v);
+                    added.add_to(items);
                 }
                 return Ok(Value::Unit);
             }
-            let mut items = items(&before, item.span)?;
-            items.push(v);
+            let mut items = items(&before, xs.span)?;
+            added.add_to(&mut items);
             self.frame()[*s as usize] = Value::Array(items);
             return Ok(Value::Unit);
         }
@@ -848,16 +865,16 @@ impl Interpreter {
         {
             if matches!(&before, Value::Array(b) if b.same(items)) {
                 // The place still holds the array that was read: drop our
-                // extra reference so the push can happen in place.
+                // extra reference so it can grow in place.
                 drop(before);
-                items.push(v);
+                added.add_to(items);
                 return Ok(Value::Unit);
             }
         }
-        // The item changed the place (or it isn't an array): push onto the
-        // value `xs` had, as a normal call would, and assign the result.
-        let mut items = items(&before, item.span)?;
-        items.push(v);
+        // The item changed the place (or it isn't an array): add to the
+        // value `xs` had, as normal, and assign the result.
+        let mut items = items(&before, xs.span)?;
+        added.add_to(&mut items);
         self.place_mut(slot, &steps, true, target.span)?
             .set(Value::Array(items));
         Ok(Value::Unit)
@@ -1968,63 +1985,18 @@ enum Step {
     Field(usize),
 }
 
-/// `xs = push(xs, item)`, where both sides name the same place: a local
-/// variable, or a field, index or map value of one. Returns (`xs`, the item).
-fn push_in_place<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
-    let ExprKind::Call { callee, args } = &value.kind else {
-        return None;
-    };
-    let ExprKind::Var {
-        res: Res::Builtin("push"),
-        ..
-    } = &callee.kind
-    else {
-        return None;
-    };
-    match &args[..] {
-        [xs, item] if same_place(target, xs) => Some((xs, item)),
-        _ => None,
-    }
+/// What `Interpreter::grow` adds to an array.
+enum Added {
+    Item(Value),
+    Arrays(Vec<Array>),
 }
 
-/// Do `a` and `b` name the same place, rooted in a local variable? An index
-/// must be the same pure expression on both sides (a variable, a literal,
-/// or fields, indexes and arithmetic on those, like `m[e.key]`), so reading
-/// it twice gives the same answer (unless the pushed item changes it, which
-/// `push_into` checks).
-fn same_place(a: &Expr, b: &Expr) -> bool {
-    match (&a.kind, &b.kind) {
-        (
-            ExprKind::Var {
-                res: Res::Local(x), ..
-            },
-            ExprKind::Var {
-                res: Res::Local(y), ..
-            },
-        ) => x == y,
-        (
-            ExprKind::Field {
-                target: ta,
-                index: ia,
-                ..
-            },
-            ExprKind::Field {
-                target: tb,
-                index: ib,
-                ..
-            },
-        ) => ia == ib && same_place(ta, tb),
-        (
-            ExprKind::Index {
-                target: ta,
-                index: ia,
-            },
-            ExprKind::Index {
-                target: tb,
-                index: ib,
-            },
-        ) => crate::place::same_index(ia, ib) && same_place(ta, tb),
-        _ => false,
+impl Added {
+    fn add_to(self, xs: &mut Array) {
+        match self {
+            Added::Item(v) => xs.push(v),
+            Added::Arrays(arrays) => arrays.iter().for_each(|a| xs.extend(a)),
+        }
     }
 }
 
@@ -2104,8 +2076,12 @@ impl Elements {
 /// `map(0..1_000_000_000_000, f)` is an error, not a program that never ends
 /// or runs out of memory.
 fn check_range(a: i64, b: i64, span: Span) -> R<()> {
-    if range_len(a, b).map_err(|e| rt(e, span))? > 100_000_000 {
-        return Err(rt("range is too large to turn into an array", span));
+    let n = range_len(a, b).map_err(|e| rt(e, span))?;
+    if n > 100_000_000 {
+        return Err(rt(
+            format!("this range has {n} numbers; built-ins go through at most 100000000 (a `for` loop has no limit)"),
+            span,
+        ));
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-error[runtime]: range is too large to turn into an array
+error[runtime]: this range has 1000000000 numbers; built-ins go through at most 100000000 (a `for` loop has no limit)
  --> tests/programs/err_range_too_large_for_map.flk:4:6
   |
 4 | show(fold(0..1_000_000_000, 0, (a, i) => a + i))
