@@ -255,7 +255,13 @@ impl Interpreter {
             }
         }
         for (slot, v) in globals {
-            self.globals[slot as usize] = v;
+            let Some(global) = self.globals.get_mut(slot as usize) else {
+                return Err(FlockError::runtime(
+                    format!("bad isolated pod request: there is no constant {slot}"),
+                    span,
+                ));
+            };
+            *global = v;
         }
         self.call_value(f, args, span)
             .map_err(|c| self.top_level(c))

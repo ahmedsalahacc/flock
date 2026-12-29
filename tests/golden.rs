@@ -536,6 +536,26 @@ show(await pod[isolated] small(ready_later))
     assert!(sent[4] > 8_000_000 && sent[5] < 9_001_000, "{sent:?}");
 }
 
+// A variable can still hold a lambda from an entry that failed. Its constant
+// is gone, and sending the lambda to an isolated pod must not end the REPL.
+#[test]
+fn repl_isolated_pod_with_a_lambda_of_a_failed_entry() {
+    let (ok, out, err) = flock_with_input(
+        &["repl"],
+        "var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+await pod[isolated] f(1)
+1 + 1
+",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(!err.contains("out of bounds"), "{err}");
+    assert!(
+        out.lines().any(|l| l.trim_start_matches("> ") == "2"),
+        "{out}\n{err}"
+    );
+}
+
 // In the REPL, a variant declared after a function or a top-level variable
 // of the same name would hide it (or be hidden), so it's an error.
 #[test]

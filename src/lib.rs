@@ -226,10 +226,11 @@ pub fn run_worker() -> std::process::ExitCode {
     use std::sync::{Arc, Mutex};
 
     let stdout = Arc::new(Mutex::new(std::io::stdout()));
-    let send_result = |r: &Result<Value, FlockError>| {
+    let send_result_at = |r: &Result<Value, FlockError>, span| {
         let mut out = stdout.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r));
+        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r, span));
     };
+    let send_result = |r: &_| send_result_at(r, error::Span::new(1, 1, 1));
     let fail = |msg: String| Err(FlockError::runtime(msg, error::Span::new(1, 1, 1)));
 
     // The request is length-prefixed; after it, stdin stays open for as long
@@ -324,7 +325,7 @@ pub fn run_worker() -> std::process::ExitCode {
     rt.flush();
     // The pod isn't finished until the pods it started are.
     rt.wait_for_pods();
-    send_result(&result);
+    send_result_at(&result, span);
     std::process::ExitCode::SUCCESS
 }
 
