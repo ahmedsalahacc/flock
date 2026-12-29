@@ -419,6 +419,22 @@ impl Defs {
         self.visit_block(body);
     }
 
+    /// Add everything in a program that `checker` has just checked.
+    pub fn add_checked(
+        &mut self,
+        program: &Program,
+        checker: &crate::check::Checker,
+        variants: &[Arc<VariantLayout>],
+    ) {
+        self.add_program(program);
+        for l in checker.struct_layouts() {
+            self.layouts.insert(l.id, l);
+        }
+        for v in variants {
+            self.variants.insert((v.enum_id, v.index), v.clone());
+        }
+    }
+
     /// Add the functions and lambdas of a checked program.
     pub fn add_program(&mut self, program: &Program) {
         for stmt in &program.stmts {

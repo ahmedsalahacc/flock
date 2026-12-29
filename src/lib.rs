@@ -20,13 +20,16 @@ pub mod reach;
 pub mod types;
 pub mod value;
 pub mod wire;
+mod worker;
 
 use std::io::Write;
+use std::sync::Arc;
 
 use check::Checker;
 use error::FlockError;
-use interp::{Interpreter, Runtime};
+use interp::{Interpreter, Runtime, SentProgram};
 use value::Value;
+pub use worker::run_worker;
 
 /// Stack size for the interpreter thread. A tree-walking interpreter uses
 /// the native stack for recursion, so give it plenty (reserved, not used).
@@ -37,8 +40,10 @@ pub struct Session {
     checker: Checker,
     interp: Interpreter,
     repl: bool,
+    /// How many module files the entries that passed the checks have loaded.
+    files: usize,
     /// Every function, lambda and struct checked so far.
-    defs: ast::Defs,
+    defs: Arc<ast::Defs>,
     /// `flock bench`: how to run pod calls.
     bench: Option<interp::BenchMode>,
     /// `flock test`: don't call `main`; collect the `test_*` functions.
@@ -51,11 +56,14 @@ impl Session {
     /// `repl`: top-level expressions may produce values (they get printed),
     /// and `main` is not called automatically. `trace` logs pod activity.
     pub fn new(out: Box<dyn Write + Send>, repl: bool, trace: bool) -> Self {
+        let rt = Runtime::new(out, trace);
+        rt.set_program(SentProgram::new(repl), Default::default());
         Session {
             checker: Checker::new(repl),
-            interp: Interpreter::new(Runtime::new(out, trace)),
+            interp: Interpreter::new(rt),
             repl,
-            defs: ast::Defs::default(),
+            files: modules::file_count(),
+            defs: Default::default(),
             bench: None,
             test_mode: false,
             tests: Vec::new(),
@@ -82,6 +90,9 @@ impl Session {
 
     /// Check and run `source`. Nothing runs if the checker finds an error.
     pub fn run(&mut self, source: &str) -> Result<Option<Value>, FlockError> {
+        if self.repl {
+            modules::forget_files_after(self.files);
+        }
         let (mut program, source) = modules::load(source)?;
         let source = source.as_str();
         let saved = self.checker.clone();
@@ -92,6 +103,7 @@ impl Session {
                 return Err(e);
             }
         };
+        self.files = modules::file_count();
         let main = if self.repl || self.test_mode {
             None
         } else {
@@ -126,18 +138,10 @@ impl Session {
             None => self.interp.set_gpu_fns(self.checker.gpu_fns()),
         }
         // Isolated pods get the same program, so record it before running.
-        self.defs.add_program(&program);
-        for l in self.checker.struct_layouts() {
-            self.defs.layouts.insert(l.id, l);
-        }
         let variants = self.checker.variant_layouts();
-        for v in &variants {
-            self.defs.variants.insert((v.enum_id, v.index), v.clone());
-        }
+        Arc::make_mut(&mut self.defs).add_checked(&program, &self.checker, &variants);
         self.interp.set_variants(&variants);
-        self.interp
-            .runtime()
-            .add_source(self.repl, source, self.defs.clone());
+        self.interp.runtime().add_source(source, self.defs.clone());
         let result = self.interp.run(
             &program,
             self.checker.global_count,
@@ -153,8 +157,8 @@ impl Session {
             // An entry that failed while running defines nothing: forget its
             // names so they can't be used half-set.
             if result.is_err() {
-                self.checker = saved;
-                self.interp.runtime().drop_last_source();
+                self.checker.forget_names(saved);
+                self.interp.runtime().last_source_failed();
             }
         } else {
             self.interp.runtime().wait_for_pods();
@@ -213,120 +217,6 @@ pub fn run_source(
     trace: bool,
 ) -> Result<Option<Value>, FlockError> {
     Session::new(out, false, trace).run(source)
-}
-
-/// The `flock __worker` command: run one call for an isolated pod.
-///
-/// Reads a [`wire::Request`] from stdin, checks the same program the parent
-/// checked (so every function, lambda and struct has the same number),
-/// runs the call, and writes the output lines and the result as frames to
-/// stdout.
-pub fn run_worker() -> std::process::ExitCode {
-    use std::io::Read;
-    use std::sync::{Arc, Mutex};
-
-    let stdout = Arc::new(Mutex::new(std::io::stdout()));
-    let send_result_at = |r: &Result<Value, FlockError>, span| {
-        let mut out = stdout.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = wire::write_frame(&mut *out, wire::F_RESULT, &wire::encode_result(r, span));
-    };
-    let send_result = |r: &_| send_result_at(r, error::Span::new(1, 1, 1));
-    let fail = |msg: String| Err(FlockError::runtime(msg, error::Span::new(1, 1, 1)));
-
-    // The request is length-prefixed; after it, stdin stays open for as long
-    // as the parent is alive.
-    let mut stdin = std::io::stdin().lock();
-    let mut len = [0u8; 8];
-    let read = stdin
-        .read_exact(&mut len)
-        .and_then(|_| wire::read_message(&mut stdin, u64::from_le_bytes(len)));
-    drop(stdin);
-    let Ok(input) = read else {
-        send_result(&fail("the isolated pod couldn't read its request".into()));
-        return std::process::ExitCode::FAILURE;
-    };
-    // If the parent goes away (killed or crashed), the OS closes our stdin:
-    // stop instead of running on with nobody to read the result.
-    std::thread::spawn(|| {
-        let mut rest = [0u8; 64];
-        loop {
-            match std::io::stdin().read(&mut rest) {
-                Ok(0) | Err(_) => std::process::exit(1),
-                Ok(_) => {}
-            }
-        }
-    });
-    let req = match wire::Request::decode(&input) {
-        Ok(r) => r,
-        Err(m) => {
-            send_result(&fail(format!("bad isolated pod request: {m}")));
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-
-    interp::stdlib::set_in_worker();
-    interp::stdlib::set_args(req.program_args.clone());
-    // Check the same program, in the same order, as the parent did.
-    let rt = Runtime::new(Box::new(wire::LineFramer::new(stdout.clone())), req.trace);
-    let mut checker = Checker::new(req.repl);
-    let mut programs = Vec::new();
-    let mut defs = ast::Defs::default();
-    for src in &req.sources {
-        let checked = modules::load(src)
-            .map(|(p, _)| p)
-            .and_then(|mut p| checker.check_program(&mut p).map(|_| p));
-        match checked {
-            Ok(p) => {
-                defs.add_program(&p);
-                rt.add_source(req.repl, src, ast::Defs::default());
-                programs.push(p);
-            }
-            Err(e) => {
-                send_result(&Err(e));
-                return std::process::ExitCode::FAILURE;
-            }
-        }
-    }
-    for l in checker.struct_layouts() {
-        defs.layouts.insert(l.id, l);
-    }
-    let variants = checker.variant_layouts();
-    for v in &variants {
-        defs.variants.insert((v.enum_id, v.index), v.clone());
-    }
-    // Nested isolated pods need the definitions too.
-    if let Some(last) = req.sources.last() {
-        rt.drop_last_source();
-        rt.add_source(req.repl, last, defs.clone());
-    }
-
-    let mut interp = Interpreter::new(rt.clone());
-    interp.set_gpu_fns(checker.gpu_fns());
-    interp.set_variants(&variants);
-    interp.prepare(
-        &programs,
-        checker.global_count,
-        checker.top_slots(),
-        checker.type_names(),
-    );
-    let decoded = wire::decode_globals(&req.globals, &defs).and_then(|g| {
-        let callee = wire::decode_value(&mut wire::Dec::new(&req.callee), &defs)?;
-        let args = wire::decode_values(&req.args, &defs)?;
-        Ok((g, callee, args))
-    });
-    // Don't keep the message in memory while the pod runs.
-    let (pod_id, span) = (req.pod_id, req.span);
-    drop(req);
-    drop(input);
-    let result = match decoded {
-        Ok((globals, callee, args)) => interp.call_as_pod(pod_id, globals, callee, args, span),
-        Err(m) => fail(format!("bad isolated pod request: {m}")),
-    };
-    rt.flush();
-    // The pod isn't finished until the pods it started are.
-    rt.wait_for_pods();
-    send_result_at(&result, span);
-    std::process::ExitCode::SUCCESS
 }
 
 /// `flock gpu-plan`: check a program and describe how each `pod[gpu]`

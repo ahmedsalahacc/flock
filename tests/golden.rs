@@ -544,7 +544,8 @@ show(await pod[isolated] small(ready_later))
     assert_eq!(sent.len(), 4, "{trace}");
     assert!(sent[3] < 200, "{sent:?}");
 
-    // The ones that use it do get it, once.
+    // The first that uses it does get it. The next, in the same process,
+    // already has it.
     let src =
         format!("{src}show(await pod[isolated] big(7), await pod[isolated] call(ALSO_BIG, 8))\n");
     let (ok, stdout, trace) = run_temp("isolated-sent-big", &src, &["--trace"]);
@@ -552,9 +553,9 @@ show(await pod[isolated] small(ready_later))
     assert_eq!(stdout, "4 4\n7\n7 8\n");
     let sent = bytes_sent(&trace);
     assert_eq!(sent.len(), 6, "{trace}");
-    assert!(sent[3] < 200, "{sent:?}");
+    assert!(sent[4] < 200, "{sent:?}");
     // 8 bytes an int, or 9 with `FLOCK_ARRAYS=boxed`.
-    assert!(sent[4] > 8_000_000 && sent[5] < 9_001_000, "{sent:?}");
+    assert!((8_000_000..9_001_000).contains(&sent[5]), "{sent:?}");
 }
 
 // A typo in FLOCK_ENGINE must not quietly run the other engine.
@@ -1724,4 +1725,407 @@ fn fix_folder_module_through_symlink() {
         ),
         "{err}"
     );
+}
+
+// ---------- isolated pods' processes are used again ----------
+
+/// `flock run` on `src`, which must succeed: the lines it printed.
+fn lines_of(name: &str, src: &str) -> Vec<String> {
+    let (ok, stdout, stderr) = run_temp(name, src, &[]);
+    assert!(ok, "{stderr}");
+    stdout.lines().map(String::from).collect()
+}
+
+// Each call started a process of its own.
+#[test]
+fn isolated_pods_reuse_a_process() {
+    let pids = lines_of(
+        "warm-many",
+        "import std.list
+fn id(x: int) -> int { return pod_id() }
+for i in 0..1000 { show(await pod[isolated] id(i)) }
+",
+    );
+    assert_eq!(pids.len(), 1000);
+    assert!(pids.iter().all(|p| *p == pids[0]), "{pids:?}");
+
+    // Also started inside an isolated pod.
+    let pids = lines_of(
+        "warm-nested",
+        "fn id(x: int) -> int { return pod_id() }
+fn outer() -> [int] { return map([1, 2, 3], (x) => await pod[isolated] id(x)) }
+let ids = await pod[isolated] outer()
+show(ids[0] == ids[1], ids[1] == ids[2], ids[0] == pod_id())
+",
+    );
+    assert_eq!(pids, ["true true false"]);
+}
+
+// An error of the call leaves the process usable. One that ended doesn't
+// get another call, and the error is the same as for a new process.
+#[test]
+fn isolated_pod_after_a_failed_one() {
+    let src = "\
+fn id() -> int { return pod_id() }
+fn bad(x: int) -> int { return x % 0 }
+fn quit(x: int) -> int { exit(x)
+return 0 }
+fn deep(n: int) -> int { return deep(n + 1) }
+let first = await pod[isolated] id()
+show(await pod[isolated] bad(1) else 0 - 1, await pod[isolated] deep(1) else 0 - 1)
+show(first == await pod[isolated] id())
+show(await pod[isolated] quit(3) else 0 - 2)
+let second = await pod[isolated] id()
+show(first == second, second == await pod[isolated] id())
+show(await pod[isolated] quit(3))
+";
+    let (ok, stdout, stderr) = run_temp("warm-errors", src, &[]);
+    assert!(!ok);
+    assert_eq!(stdout, "-1 -1\ntrue\n-2\nfalse true\n");
+    assert!(
+        stderr.contains("the isolated pod's process ended without a result: it exited with code 3"),
+        "{stderr}"
+    );
+}
+
+/// `flock run` on `src` with its stdin open, to do something to its
+/// processes meanwhile.
+struct Running {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    dir: std::path::PathBuf,
+}
+
+impl Running {
+    fn start(name: &str, src: &str) -> Running {
+        use std::process::Stdio;
+        let dir = temp_dir(name);
+        let file = dir.join("main.flk");
+        fs::write(&file, src).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+            .arg("run")
+            .arg(&file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running {
+            stdin: child.stdin.take(),
+            stdout: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+            dir,
+        }
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut self.stdout, &mut line).unwrap();
+        line.trim_end().to_string()
+    }
+
+    /// Lets the program's `io.read_line()` go on.
+    fn go_on(&mut self) {
+        use std::io::Write;
+        self.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Waits (10 s at most) until `done`.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed().as_secs() < 10, "still waiting: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+// A process that was killed while it waited for a call doesn't fail the
+// next call. One killed while a call runs does: the call isn't run twice.
+#[test]
+fn killed_isolated_worker() {
+    let mut p = Running::start(
+        "warm-killed",
+        "import std.io
+fn id() -> int { return pod_id() }
+fn spin() -> int {
+  show(\"runs in\", pod_id())
+  while true { }
+  return 0
+}
+show(await pod[isolated] id())
+let _ = io.read_line()
+show(await pod[isolated] id())
+show(await pod[isolated] spin() else 0 - 1)
+show(await pod[isolated] id())
+",
+    );
+    let first: u32 = p.line().parse().unwrap();
+    kill_pid(first);
+    // (`is_alive` says yes on macOS until the program notices.)
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    p.go_on();
+    let second: u32 = p.line().parse().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(p.line(), format!("runs in {second}"));
+    kill_pid(second);
+    assert_eq!(p.line(), "-1");
+    let third: u32 = p.line().parse().unwrap();
+    assert_ne!(second, third);
+}
+
+// Waiting processes stop when the program is killed, and when it ends.
+#[test]
+fn idle_isolated_workers_stop_with_the_program() {
+    let src = "import std.io
+fn id() -> int { return pod_id() }
+show(await pod[isolated] id())
+let _ = io.read_line()
+";
+    for kill in [true, false] {
+        let mut p = Running::start("warm-orphan", src);
+        let worker: u32 = p.line().parse().unwrap();
+        assert!(is_alive(worker));
+        if kill {
+            p.child.kill().unwrap();
+        } else {
+            p.go_on();
+        }
+        p.child.wait().unwrap();
+        wait_until("the waiting process stops", || !is_alive(worker));
+    }
+}
+
+// Calls at the same time run at the same time: each waits for the other.
+// Afterwards at most one process per core is kept, and none is left behind
+// as a zombie.
+#[test]
+fn isolated_pods_run_at_the_same_time() {
+    let dir = temp_dir("warm-meet");
+    let src = format!(
+        "import std.fs
+import std.io
+import std.time
+fn meet(i: int, n: int) -> int {{
+  let _ = fs.write_file(\"{dir}/\" + str(i), \"\")
+  let start = clock()
+  while len(filter(0..n, (k) => fs.exists(\"{dir}/\" + str(k)))) < n {{
+    if clock() - start > 20.0 {{ return 0 - 1 }}
+    time.sleep(0.01)
+  }}
+  return i
+}}
+show(await pod[isolated] meet(0, 1))
+let pods = map(0..12, (i) => pod[isolated] meet(i, 12))
+show(map(pods, (p) => await p))
+let _ = io.read_line()
+",
+        dir = dir.to_string_lossy().replace('\\', "/")
+    );
+    let mut p = Running::start("warm-parallel", &src);
+    assert_eq!(p.line(), "0");
+    assert_eq!(p.line(), "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]");
+    #[cfg(target_os = "linux")]
+    {
+        let parent = p.child.id().to_string();
+        let cores = std::thread::available_parallelism().unwrap().get();
+        // The states of the program's child processes.
+        let children = || -> Vec<String> {
+            fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|e| fs::read_to_string(e.ok()?.path().join("stat")).ok())
+                .filter_map(|stat| {
+                    let mut rest = stat.rsplit_once(") ")?.1.split(' ');
+                    let state = rest.next()?.to_string();
+                    (rest.next()? == parent).then_some(state)
+                })
+                .collect()
+        };
+        wait_until("the extra processes end", || {
+            let c = children();
+            c.len() <= cores && !c.contains(&"Z".to_string())
+        });
+        assert!(!children().is_empty());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// A process isn't kept after a call with very large values.
+#[test]
+fn isolated_worker_ends_after_a_large_call() {
+    let ids = lines_of(
+        "warm-large",
+        "import std.string
+fn id() -> int { return pod_id() }
+fn size(s: str) -> int { return len(s) }
+fn make(n: int) -> str { return string.repeat(\"x\", n) }
+let first = await pod[isolated] id()
+show(await pod[isolated] size(make(1000000)), first == await pod[isolated] id())
+show(await pod[isolated] size(make(70000000)), first == await pod[isolated] id())
+let second = await pod[isolated] id()
+show(len(await pod[isolated] make(70000000)), second == await pod[isolated] id())
+",
+    );
+    assert_eq!(ids, ["1000000 true", "70000000 false", "70000000 false"]);
+}
+
+// Entries added between calls reach the process that is there already.
+#[test]
+fn repl_entries_reach_a_running_isolated_worker() {
+    let input = "\
+fn id() -> int { return pod_id() }
+let first = await pod[isolated] id()
+struct P { a: int }
+let A = 20
+fn get(p: P) -> int { return p.a + A }
+await pod[isolated] get(P { a: 1 })
+let A = 30
+await pod[isolated] get(P { a: 2 })
+fn get(p: P) -> int { return p.a + A }
+await pod[isolated] get(P { a: 3 })
+import std.math
+await pod[isolated] ((x) => x + math.pi)(1.0)
+if first == await pod[isolated] id() { show(\"same process\") }
+exit
+";
+    let (_, stdout, stderr) = flock_with_input(&["repl"], input);
+    assert_eq!(stderr, "");
+    for line in [
+        "> 21\n",
+        "> 22\n",
+        "> 33\n",
+        "> 4.14159",
+        "> same process\n",
+    ] {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
+}
+
+// #77: an entry that failed while running gave its lambda numbers back, but
+// `f` still held its lambda: the pod ran the next one, `k`, and gave 7.
+#[test]
+fn fix_repl_isolated_pod_after_a_failed_entry() {
+    let input = "\
+var f = (x: int) => x
+await pod[isolated] f(1)
+if true { f = (x: int) => x + 100; show(await pod[isolated] f(1)); let _ = 1 % 0 }
+let k = (x: int) => x * 7
+f(1)
+await pod[isolated] f(1)
+await pod[isolated] k(1)
+let gone = [(x: int) => x, (x: int) => 1 % 0][1](1)
+let C = 5
+fn c(x: int) -> int { return x * C }
+await pod[isolated] c(3)
+await pod[isolated] f(2)
+gone
+let Dot = [await pod[isolated] f(3), 1 % 0]
+enum Mark { Dot, Cross }
+await pod[isolated] f(4)
+exit
+";
+    let (_, stdout, stderr) = flock_with_input(&["repl"], input);
+    let shown: Vec<&str> = stdout
+        .lines()
+        .skip(1)
+        .map(|l| l.trim_start_matches(['>', ' ']))
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(
+        shown,
+        ["1", "101", "101", "101", "7", "15", "102", "104"],
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("division by zero").count(), 3, "{stderr}");
+    assert!(stderr.contains("unknown name `gone`"), "{stderr}");
+}
+
+/// What the REPL shows for `input`, on each engine: its output without the
+/// prompts, and its errors.
+fn repl_with_each_engine(input: &str) -> Vec<(Vec<String>, String)> {
+    ["vm", "tree"]
+        .map(|engine| {
+            use std::io::Write;
+            let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+                .arg("repl")
+                .env("FLOCK_ENGINE", engine)
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+            let out = child.wait_with_output().unwrap();
+            let shown = normalize(&String::from_utf8_lossy(&out.stdout))
+                .lines()
+                .skip(1)
+                .map(|l| l.trim_start_matches(['>', ' ']).to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let errors = normalize(&String::from_utf8_lossy(&out.stderr));
+            (shown, errors)
+        })
+        .into()
+}
+
+// QA on #84: a lambda that a failed entry left in a variable names a
+// constant of that entry. Its number was given to the next one, and the REPL
+// panicked.
+#[test]
+fn fix_repl_lambda_of_a_failed_entry_keeps_its_constants() {
+    let input = "\
+var f = (x: int) => x
+let N = 5; f = (x: int) => x + N; let bad = 1 % 0
+f(1)
+await pod[isolated] f(1)
+1 + 1
+exit
+";
+    for (shown, errors) in repl_with_each_engine(input) {
+        assert_eq!(shown, ["6", "6", "2"], "{errors}");
+    }
+}
+
+// The failed entry has changed `xs`, but what it showed about its type was
+// forgotten: the array could then hold an int and a string.
+#[test]
+fn fix_repl_type_after_a_failed_entry() {
+    let input = "\
+var xs = []
+xs = [1]; let z = 1 % 0
+xs = push(xs, \"a\")
+xs = push(xs, 2)
+xs
+exit
+";
+    for (shown, errors) in repl_with_each_engine(input) {
+        assert_eq!(shown, ["[1, 2]"], "{errors}");
+        assert_eq!(errors.matches("error[check]").count(), 1, "{errors}");
+    }
+}
+
+// Files of an import that failed stayed in the list of files, but an
+// isolated pod's process never saw them: its errors named the wrong file.
+#[test]
+fn fix_repl_isolated_error_after_a_failed_import() {
+    let input = "\
+import \"tests/programs/modules/broken\"
+import \"tests/programs/modules/scope_boom\"
+await pod[isolated] scope_boom.boom([1])
+scope_boom.boom([1])
+exit
+";
+    for (_, errors) in repl_with_each_engine(input) {
+        assert_eq!(errors.matches("broken.flk:3:").count(), 1, "{errors}");
+        assert_eq!(errors.matches("scope_boom.flk:2:").count(), 2, "{errors}");
+    }
 }

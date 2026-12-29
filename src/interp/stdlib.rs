@@ -22,8 +22,8 @@ pub fn program_args() -> Vec<String> {
     ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Set in `flock __worker`: this process runs one isolated pod, and its
-/// stdin is the pipe its request came in on, not the program's input.
+/// Set in `flock __worker`: this process runs isolated pods, and its stdin
+/// is the pipe their requests come in on, not the program's input.
 static IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_in_worker() {

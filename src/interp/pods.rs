@@ -90,30 +90,15 @@ impl Interpreter {
             cell: cell.clone(),
             span,
         };
-        // An isolated pod gets everything it needs as bytes, encoded here so
-        // a value that can't be sent (a future) is reported right away. With
-        // future arguments, the arguments are encoded once they're ready, and
-        // the globals too: which ones it needs depends on the arguments.
-        let request = if kind == PodKind::Isolated {
-            let (repl, sources) = self.rt.program();
-            let mut req = crate::wire::Request {
-                pod_id: id,
-                trace: self.rt.trace,
-                repl,
-                sources,
-                globals: Default::default(),
-                callee: Default::default(),
-                args: Default::default(),
-                span,
-                program_args: crate::interp::stdlib::program_args(),
-                reached: Default::default(),
-            };
-            req.set_callee(&f).map_err(|m| rt(m, span))?;
+        // An isolated pod gets its values as bytes, encoded here so one that
+        // can't be sent (a future) is reported right away. With future
+        // arguments, the arguments are encoded once they're ready.
+        let isolated = if kind == PodKind::Isolated {
+            let mut call = crate::wire::Call::new(id, span, &f).map_err(|m| rt(m, span))?;
             if !waits.contains(&true) {
-                req.set_args(&args, &self.globals)
-                    .map_err(|m| rt(m, span))?;
+                call.set_args(&args).map_err(|m| rt(m, span))?;
             }
-            Some(req)
+            Some((call, self.rt.program()))
         } else {
             None
         };
@@ -161,14 +146,14 @@ impl Interpreter {
                         });
                     }
                     running_since = Instant::now();
-                    match (request, &gpu_fn) {
-                        (Some(mut req), _) => {
+                    match (isolated, &gpu_fn) {
+                        (Some((mut call, program)), _) => {
                             if waits.contains(&true) {
                                 let values: Vec<Value> = ready.into_iter().map(cpu_value).collect();
-                                req.set_args(&values, &worker.globals)
+                                call.set_args(&values)
                                     .map_err(|m| FlockError::runtime(m, span))?;
                             }
-                            run_isolated(&worker.rt, req, id)
+                            worker.rt.workers.run(&worker.rt, &program, &worker.globals, call)
                         }
                         (None, Some(gf)) => {
                             let (r, moved) = crate::gpu::device::run(gf, &ready)
@@ -359,98 +344,5 @@ pub(super) fn future(v: Value, span: Span) -> R<Arc<FutureCell>> {
             format!("`await` needs a future, found a {}", other.type_name()),
             span,
         )),
-    }
-}
-
-/// Run an isolated pod: start `flock __worker`, send it the request, pass
-/// its output lines through, and return its result. If the process ends
-/// without a result (it crashed, called `exit`, or was killed), that's an
-/// error for whoever awaits the pod, not a crash of this program.
-pub(super) fn run_isolated(
-    rt: &Runtime,
-    req: crate::wire::Request,
-    id: u64,
-) -> Result<Value, FlockError> {
-    use crate::wire::{decode_result, read_frame, F_OUTPUT, F_PARTIAL, F_RESULT};
-    use std::process::{Command, Stdio};
-    let span = req.span;
-    let fail = |msg: String| FlockError::runtime(msg, span);
-
-    let exe = std::env::current_exe().map_err(|e| {
-        fail(format!(
-            "can't find the flock program to start an isolated pod: {e}"
-        ))
-    })?;
-    let mut child = Command::new(exe)
-        .arg("__worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| {
-            fail(format!(
-                "could not start a process for the isolated pod: {e}"
-            ))
-        })?;
-    rt.trace(|| {
-        format!(
-            "pod #{id} runs in process {}; it is sent {} bytes of values",
-            child.id(),
-            req.values_size()
-        )
-    });
-
-    // The request is length-prefixed. The pipe then stays open while the pod
-    // runs: if this process dies, the OS closes it, and the worker stops.
-    let mut stdin = child.stdin.take().expect("piped");
-    let written = req.write_to(&mut stdin);
-    drop(req); // not kept in memory while the pod runs
-    if let Err(e) = &written {
-        // Too big to send. (Any other failure: the process has ended.)
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            drop(stdin);
-            drop(child.stdout.take());
-            let _ = child.wait();
-            return Err(fail(e.to_string()));
-        }
-    }
-    let mut stdout = child.stdout.take().expect("piped");
-
-    let mut result = None;
-    if written.is_ok() {
-        while let Ok(Some((tag, payload))) = read_frame(&mut stdout) {
-            match tag {
-                F_OUTPUT => {
-                    let _ = rt.show_line(&String::from_utf8_lossy(&payload));
-                }
-                F_PARTIAL => {
-                    let _ = rt.write_text(&String::from_utf8_lossy(&payload));
-                }
-                F_RESULT => {
-                    result = Some(decode_result(&payload, &rt.defs()).map_err(|m| {
-                        fail(format!("couldn't read the isolated pod's result: {m}"))
-                    })?);
-                    break;
-                }
-                _ => break,
-            }
-        }
-    }
-    drop(stdin); // tells the worker we're done with it
-    let status = child.wait();
-    match result {
-        Some(r) => r,
-        None => {
-            let how = match status {
-                Ok(s) => match s.code() {
-                    Some(c) => format!("it exited with code {c}"),
-                    None => "it was stopped by the operating system".to_string(),
-                },
-                Err(e) => format!("its status is unknown ({e})"),
-            };
-            Err(fail(format!(
-                "the isolated pod's process ended without a result: {how}"
-            )))
-        }
     }
 }
