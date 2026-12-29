@@ -789,6 +789,15 @@ fn gpu_programs_on_the_tree_walker() {
     run_gpu_programs(&[("FLOCK_ENGINE", "tree")]);
 }
 
+// Used GPU buffers are used again with their old data still in them. With
+// NaN written over that data first, every program must print the same: each
+// kernel writes its whole output, and nothing reads past an array's end.
+// (`buffer_reuse.flk` uses buffers again for every kind of kernel.)
+#[test]
+fn gpu_programs_with_nan_in_used_buffers() {
+    run_gpu_programs(&[("FLOCK_GPU_BUFFERS", "nan")]);
+}
+
 fn run_gpu_programs(env: &[(&str, &str)]) {
     if !gpu_or_skip() {
         return;
