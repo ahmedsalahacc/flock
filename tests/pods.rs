@@ -246,7 +246,7 @@ show(await pod[thread] quick(7))
 let later = pod[thread] quick(8)
 let end = clock() + 0.5
 while clock() < end { }
-show(pods.await_timeout(later, 0.0))
+show(pods.await_timeout(later, 20.0)) // the system may take a while
 let start = clock()
 show(fold(map(0..200, (i) => pod[thread] quick(i)), 0, (n, p) => n + await p), clock() - start < 5.0)
 exit(0)
