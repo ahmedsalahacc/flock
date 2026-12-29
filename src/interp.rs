@@ -196,10 +196,22 @@ impl Interpreter {
         );
 
         let mut last = None;
-        for stmt in &program.stmts {
-            match self.exec(stmt) {
+        let code = if self.vm_on {
+            vm::top_level(program, top_slots, &self.globals, &self.variants)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            match self.run_top_level(code) {
                 Ok(v) => last = Some(v),
                 Err(c) => return Err(self.top_level(c)),
+            }
+        } else {
+            for stmt in &program.stmts {
+                match self.exec(stmt) {
+                    Ok(v) => last = Some(v),
+                    Err(c) => return Err(self.top_level(c)),
+                }
             }
         }
         if let Some(slot) = main {
@@ -324,7 +336,7 @@ impl Interpreter {
             return self.call_extern(f, frame, span);
         }
         if self.vm_on {
-            if let Some(code) = vm::code_of(def, &self.globals) {
+            if let Some(code) = vm::code_of(def, &self.globals, &self.variants) {
                 return self.run_code(closure, code, frame, span);
             }
         }

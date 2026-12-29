@@ -8,7 +8,7 @@
 //!   one leaves nothing behind in it. A leftover reference to an array would
 //!   make the next `xs = push(xs, v)` copy the whole array.
 //! - A call from bytecode to bytecode doesn't use the native stack.
-//! - A function with something the compiler doesn't know yet runs on the
+//! - A function too large for 16-bit registers and jumps runs on the
 //!   tree-walker, which can call functions running here and be called by them.
 //!
 //! `FLOCK_ENGINE=vm` turns it on.
@@ -57,6 +57,44 @@ pub(super) enum Op {
     Len(Reg, Reg),
     /// `d` = an array of the `n` registers from `first`: `(d, first, n)`
     Array(Reg, Reg, u16),
+    /// `d` = a tuple, like `Array`.
+    Tuple(Reg, Reg, u16),
+    /// `d` = a string joined from registers, like `Array`.
+    Interp(Reg, Reg, u16),
+    /// `d` = a map of `n` entries, each a key and its value: `(d, first, n)`
+    Map(Reg, Reg, u16),
+    /// Adds the `n` entries from `first` to the map in `a`: `(a, first, n)`
+    Entries(Reg, Reg, u16),
+    /// `d` = a struct of kind `k`: `(d, first, k)`
+    Struct(Reg, Reg, u16),
+    /// `d` = an enum value of variant `k`: `(d, first, k)`
+    Variant(Reg, Reg, u16),
+    /// `d = a.k`
+    Field(Reg, Reg, u16),
+    /// Checks whether the value in the register fits pattern `k`, storing
+    /// the names it binds. If it does, the next instruction (a jump to the
+    /// next arm) is skipped.
+    Match(Reg, u16),
+    /// No arm fits: the checker makes sure this isn't reached.
+    NoMatch,
+    /// `let (a, b) = v`: `(v, pattern)`
+    Unpack(Reg, u16),
+    /// `d = a?`: the value inside, or returns `a` from this function.
+    Try(Reg, Reg),
+    /// `d` = type name `k`, for `type_of`.
+    TypeName(Reg, u32),
+    /// Starts pod call `k`. Its function and arguments are in the registers
+    /// from `f`: `(d, f, k)`
+    Pod(Reg, Reg, u16),
+    /// `d = await a`
+    Await(Reg, Reg),
+    /// `d = await a else ...`: if the pod failed, the next instruction (a
+    /// jump over the `else` part) is skipped.
+    AwaitElse(Reg, Reg),
+    /// Sets a top-level constant.
+    SetGlobal(u16, Reg),
+    /// The end of the top-level code: its value, leaving its variables.
+    Stop(Reg),
     /// Adds the `n` registers from `first` to the array in `a`:
     /// `(a, first, n)`
     Extend(Reg, Reg, u16),
@@ -118,6 +156,14 @@ pub(super) enum PathStep {
     Field(u32),
 }
 
+/// A `pod[...]` call.
+#[derive(Debug)]
+struct PodCall {
+    kind: PodKind,
+    /// For each argument: is it a future whose value the pod waits for?
+    waits: Vec<bool>,
+}
+
 /// A compiled function.
 #[derive(Default)]
 pub(crate) struct Code {
@@ -126,6 +172,12 @@ pub(crate) struct Code {
     spans: Vec<Span>,
     consts: Vec<Value>,
     lambdas: Vec<Arc<FnDef>>,
+    structs: Vec<Arc<StructLayout>>,
+    /// Enum variants, and how many values each has here.
+    variants: Vec<(Arc<VariantLayout>, usize)>,
+    patterns: Vec<Pattern>,
+    let_patterns: Vec<LetPattern>,
+    pods: Vec<PodCall>,
     paths: Vec<Path>,
     /// The names of the globals read, by instruction, for errors.
     names: HashMap<u32, String>,
@@ -172,6 +224,9 @@ pub(super) struct Caller {
     d: Reg,
 }
 
+/// Enum variants by (enum id, variant index).
+type Variants = HashMap<(u32, u32), Arc<VariantLayout>>;
+
 /// The VM's part of an interpreter.
 #[derive(Default)]
 pub(super) struct Vm {
@@ -190,15 +245,35 @@ pub(super) fn enabled() -> bool {
 /// The bytecode of a function, compiled now if this is its first call.
 /// `None` if it has to run on the tree-walker.
 #[inline]
-pub(super) fn code_of(def: &FnDef, globals: &[Value]) -> Option<&'static Code> {
+pub(super) fn code_of(
+    def: &FnDef,
+    globals: &[Value],
+    variants: &Variants,
+) -> Option<&'static Code> {
     match def.code.0.get() {
         Some(code) => *code,
         None => *def.code.0.get_or_init(|| {
-            compile::function(def, globals)
+            compile::function(def, globals, variants)
                 .ok()
                 .map(|c| &*Box::leak(Box::new(c)))
         }),
     }
+}
+
+/// The bytecode of a program's top-level statements. `None` if there are
+/// none, or they have to run on the tree-walker.
+pub(super) fn top_level(
+    program: &Program,
+    slots: u32,
+    globals: &[Value],
+    variants: &Variants,
+) -> Option<&'static Code> {
+    if program.stmts.is_empty() {
+        return None;
+    }
+    compile::top_level(program, slots, globals, variants)
+        .ok()
+        .map(|c| &*Box::leak(Box::new(c)))
 }
 
 #[cfg(test)]
@@ -280,6 +355,375 @@ mod tests {
         assert!(s.interp.vm.callers.is_empty());
     }
 
+    /// Every function in the test programs, the examples and the standard
+    /// library runs on the VM: nothing falls back to the tree-walker.
+    #[test]
+    fn everything_compiles() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths = Vec::new();
+        for dir in ["tests/programs", "tests/perf", "tests/gpu"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                paths.push(entry.unwrap().path());
+            }
+        }
+        let mut sources: Vec<String> = paths
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "flk"))
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        for entry in std::fs::read_dir(root.join("std")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            sources.push(format!("import std.{name}\n"));
+        }
+        let mut compiled = 0;
+        for source in sources {
+            // Some of the programs have errors on purpose.
+            let Ok((mut program, _)) = crate::modules::load(&source) else {
+                continue;
+            };
+            let mut checker = crate::check::Checker::new(false);
+            if checker.check_program(&mut program).is_err() {
+                continue;
+            }
+            let mut it = Interpreter::new(Runtime::new(Box::new(std::io::sink()), false));
+            it.set_variants(&checker.variant_layouts());
+            let programs = std::slice::from_ref(&program);
+            let slots = checker.top_slots();
+            it.prepare(programs, checker.global_count, slots, checker.type_names());
+            let mut defs = Defs::default();
+            defs.add_program(&program);
+            for def in defs.fns.values().chain(defs.lambdas.values()) {
+                if !def.intrinsic {
+                    let code = compile::function(def, &it.globals, &it.variants);
+                    assert!(code.is_ok(), "{:?} in:\n{source}", def.name);
+                    compiled += 1;
+                }
+            }
+            let top = top_level(&program, slots, &it.globals, &it.variants);
+            assert!(top.is_some(), "the top level of:\n{source}");
+        }
+        assert!(compiled > 1000, "only {compiled} functions");
+    }
+
+    /// A function with too many constants for the VM still runs.
+    #[test]
+    fn a_huge_function_runs_on_the_tree_walker() {
+        let items = vec!["1.5"; 70_000].join(", ");
+        let (_, engines) = run(&format!(
+            "fn huge() -> int {{ return len([{items}]) }}
+             fn main() {{ assert_eq(huge(), 70_000) }}"
+        ));
+        assert_eq!(engine(&engines, "huge"), "tree");
+    }
+
+    /// Numbers that look random but are the same on every run.
+    struct Random {
+        state: u64,
+        /// Inside a lambda, which can't assign to the variables.
+        lambda: bool,
+        /// Inside a loop.
+        in_loop: bool,
+    }
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.state = self
+                .state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.state >> 33) as usize) % n
+        }
+
+        /// `usual`, or now and then any int, which often ends in an error.
+        fn mostly(&mut self, usual: &str, depth: usize) -> String {
+            match self.below(25) {
+                0 => self.int(depth),
+                _ => usual.to_string(),
+            }
+        }
+
+        /// An index: mostly one that exists, whatever its value is.
+        fn index(&mut self, depth: usize) -> String {
+            let usual = format!("({} * 0)", self.int(depth));
+            self.mostly(&usual, depth)
+        }
+
+        /// The body of a lambda.
+        fn body(&mut self, depth: usize) -> String {
+            let outer = std::mem::replace(&mut self.lambda, true);
+            let e = self.int(depth);
+            self.lambda = outer;
+            e
+        }
+
+        fn pick(&mut self, options: &[&str]) -> String {
+            options[self.below(options.len())].to_string()
+        }
+
+        /// An int expression. `x` and `y` are int variables, `xs` an
+        /// `[int]`, `p` a struct, `m` a map and `o` an `Option[int]`.
+        fn int(&mut self, depth: usize) -> String {
+            if depth == 0 {
+                return self.pick(&["x", "y", "0", "1", "3", "-2", "len(xs)", "p.a", "K"]);
+            }
+            let d = depth - 1;
+            match self.below(17) {
+                16 if self.in_loop && !self.lambda => format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.bool(d),
+                    self.pick(&["continue", "break"]),
+                    self.int(d)
+                ),
+                0 => format!("({} + {})", self.int(d), self.int(d)),
+                1 => format!("({} - {})", self.int(d), self.int(d)),
+                2 => format!("({} * {})", self.int(d), self.int(d)),
+                3 => format!("({} % {})", self.int(d), self.mostly("7", d)),
+                4 => format!("xs[{}]", self.index(d)),
+                5 => format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.bool(d),
+                    self.int(d),
+                    self.int(d)
+                ),
+                6 if !self.lambda => format!("{{ {}\n {} }}", self.change(d), self.int(d)),
+                7 => format!("helper({}, {})", self.int(d), self.ints(d)),
+                8 => format!(
+                    "match {} {{ 0 => {}, 1..9 => x, n if n > 20 => n, _ => {} }}",
+                    self.int(d),
+                    self.int(d),
+                    self.int(d)
+                ),
+                9 => format!(
+                    "match {} {{ Some(v) => v + {}, None => {} }}",
+                    self.option(d),
+                    self.int(d),
+                    self.int(d)
+                ),
+                10 => format!(
+                    "fold({}, {}, (a, b) => a + b * {})",
+                    self.ints(d),
+                    self.int(d),
+                    self.body(d)
+                ),
+                11 => format!("(P {{ b: {}, a: {} }}).a", self.ints(d), self.int(d)),
+                12 => format!("({}, {}).1", self.bool(d), self.int(d)),
+                13 => format!(
+                    "(await pod[thread] helper({}, xs) else {})",
+                    self.int(d),
+                    self.int(d)
+                ),
+                14 => format!("m[{}]", self.index(d)),
+                _ => format!("p.b[{}]", self.index(d)),
+            }
+        }
+
+        fn bool(&mut self, depth: usize) -> String {
+            if depth == 0 {
+                return self.pick(&["true", "false", "x > y", "x == 1"]);
+            }
+            let d = depth - 1;
+            match self.below(5) {
+                0 => format!("({} < {})", self.int(d), self.int(d)),
+                1 => format!("({} == {})", self.ints(d), self.ints(d)),
+                2 => format!("({} and {})", self.bool(d), self.bool(d)),
+                3 => format!("({} or {})", self.bool(d), self.bool(d)),
+                _ => format!("not {}", self.bool(d)),
+            }
+        }
+
+        fn ints(&mut self, depth: usize) -> String {
+            if depth == 0 {
+                return self.pick(&["xs", "p.b", "[1, 2]"]);
+            }
+            let d = depth - 1;
+            match self.below(5) {
+                0 => format!("[{}, {}]", self.int(d), self.int(d)),
+                1 => format!("map({}, (e) => e + {})", self.ints(d), self.body(d)),
+                2 => format!("filter({}, (e) => e > {})", self.ints(d), self.body(d)),
+                3 => format!("({} + {})", self.ints(d), self.ints(d)),
+                _ => format!("push({}, {})", self.ints(d), self.int(d)),
+            }
+        }
+
+        fn option(&mut self, depth: usize) -> String {
+            match self.below(3) {
+                0 => "o".into(),
+                1 => format!("Some({})", self.int(depth.saturating_sub(1))),
+                _ => format!("half({})", self.int(depth.saturating_sub(1))),
+            }
+        }
+
+        /// A statement that changes a variable.
+        fn change(&mut self, d: usize) -> String {
+            match self.below(13) {
+                0 => format!("x = {}", self.int(d)),
+                1 => format!("y = {}", self.int(d)),
+                2 => format!("xs = push(xs, {})", self.int(d)),
+                3 => format!("xs = xs + {} + {}", self.ints(d), self.ints(d)),
+                4 => format!("xs[{}] = {}", self.index(d), self.int(d)),
+                5 => format!("p.b = push(p.b, {})", self.int(d)),
+                6 => format!("p.b[{}] = {}", self.index(d), self.int(d)),
+                7 => format!("p.a = {}", self.int(d)),
+                8 => format!("m[{}] = {}", self.int(d), self.int(d)),
+                9 => format!("o = {}", self.option(d)),
+                10 => format!("xs = {}", self.ints(d)),
+                11 => format!("g[0] = g[0] + {}", self.ints(d)),
+                _ => format!("p = P {{ a: {}, b: {} }}", self.int(d), self.ints(d)),
+            }
+        }
+
+        /// The body of a loop. It keeps the arrays small: `xs = xs + xs`
+        /// in nested loops would fill the memory.
+        fn loop_body(&mut self, depth: usize) -> String {
+            let outer = std::mem::replace(&mut self.in_loop, true);
+            let body = self.statement(depth);
+            self.in_loop = outer;
+            format!(
+                "if len(xs) + len(p.b) + len(g[0]) > 500 {{ xs = [1]\n p.b = [2]\n g[0] = [3] }}\n {body}"
+            )
+        }
+
+        fn statement(&mut self, depth: usize) -> String {
+            if depth == 0 {
+                return self.change(2);
+            }
+            let d = depth - 1;
+            match self.below(9) {
+                0 => format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.bool(2),
+                    self.statement(d),
+                    self.statement(d)
+                ),
+                1 => format!(
+                    "for i in 0..3 {{ if i == {} {{ {} }}\n x = x + i\n {} }}",
+                    self.int(1),
+                    self.pick(&["continue", "break"]),
+                    self.loop_body(d)
+                ),
+                2 => format!(
+                    "for e in {} {{ y = y + e\n {} }}",
+                    self.ints(1),
+                    self.loop_body(d)
+                ),
+                3 => format!(
+                    "show(\"{{{}}} {{{}}}\")",
+                    self.pick(&["x", "len(xs)", "p", "o", "m"]),
+                    self.pick(&["y", "xs", "g"])
+                ),
+                4 => format!("let old = p\n {}\n show(old == p)", self.statement(d)),
+                5 => format!(
+                    "let (s, t) = ({}, {})\n show(s, t)",
+                    self.int(2),
+                    self.ints(1)
+                ),
+                _ => self.change(3),
+            }
+        }
+
+        fn program(&mut self) -> String {
+            let body: Vec<String> = (0..6).map(|_| self.statement(2)).collect();
+            let body = body.join("\n  ");
+            let top: Vec<String> = (0..2).map(|_| self.statement(1)).collect();
+            let top = top.join("\n");
+            let vars = "var x = 1\n var y = 2\n var xs = [3, 1, 2]\n var g = [[1], xs]\n var m = {0: 5, 1: 6, 2: 7}\n var o = Some(4)";
+            format!(
+                "struct P {{ a: int, b: [int] }}
+let K = 2
+fn half(n: int) -> Option[int] {{ if n % 2 == 0 {{ return Some(n - 1) }}
+  return None }}
+fn helper(n: int, xs: [int]) -> int {{ if n > 5 or len(xs) == 0 {{ return n }}
+  return xs[0] + helper(n + 1, xs) }}
+fn work() -> Option[int] {{
+  {vars}
+  var p = P {{ a: 1, b: xs }}
+  {body}
+  show(x, y, xs, g, m, o, p)
+  return Some(half(x)? + 1)
+}}
+{vars}
+var p = P {{ a: 1, b: xs }}
+show(work())
+{top}
+show(x, y, xs, g, m, o, p)
+"
+            )
+        }
+    }
+
+    /// Where `show` writes, kept for comparing.
+    #[derive(Clone, Default)]
+    struct Shown(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shown {
+        fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(text)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Random programs print the same and stop with the same error at the
+    /// same place on both engines.
+    #[test]
+    fn random_programs_run_the_same_on_both_engines() {
+        // The tree-walker needs a large native stack for nested calls.
+        std::thread::Builder::new()
+            .stack_size(crate::STACK_SIZE)
+            .spawn(compare_random_programs)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn compare_random_programs() {
+        // More of them: `FLOCK_RANDOM_PROGRAMS=100000 cargo test --release random`.
+        let n = std::env::var("FLOCK_RANDOM_PROGRAMS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(400);
+        let (mut ran, mut failed) = (0, 0);
+        for seed in 0..n {
+            let source = Random {
+                state: seed,
+                lambda: false,
+                in_loop: false,
+            }
+            .program();
+            let on = |vm: bool| {
+                let shown = Shown::default();
+                let mut s = Session::new(Box::new(shown.clone()), false, false);
+                s.interp.vm_on = vm;
+                let end = s.run(&source).err();
+                let text = String::from_utf8(shown.0.lock().unwrap().clone()).unwrap();
+                (text, end)
+            };
+            let (tree, vm) = (on(false), on(true));
+            let text = |r: &(String, Option<FlockError>)| {
+                format!(
+                    "{}{}",
+                    r.0,
+                    r.1.as_ref()
+                        .map(|e| e.render("p.flk", &source))
+                        .unwrap_or_default()
+                )
+            };
+            assert_eq!(text(&tree), text(&vm), "seed {seed}:\n{source}");
+            match &tree.1 {
+                Some(e) if e.render("", &source).contains("runtime") => failed += 1,
+                Some(e) => panic!("seed {seed}: {}\n{source}", e.render("p.flk", &source)),
+                None => ran += 1,
+            }
+        }
+        eprintln!("{ran} programs ran to the end, {failed} stopped with an error");
+        assert!(
+            ran > n / 20 && failed > n / 20,
+            "{ran} ran, {failed} failed"
+        );
+    }
+
     /// A call clears all of its registers, so a long array literal must not
     /// need one for each element.
     #[test]
@@ -295,7 +739,7 @@ mod tests {
         assert_eq!(engine(&engines, "long"), "bytecode");
         let registers = s.interp.globals.iter().find_map(|v| match v {
             Value::Func(c) if c.def.name.as_deref() == Some("long") => {
-                Some(code_of(&c.def, &[])?.registers)
+                Some(code_of(&c.def, &[], &Variants::new())?.registers)
             }
             _ => None,
         });

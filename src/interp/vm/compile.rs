@@ -5,8 +5,8 @@
 
 use super::*;
 
-/// The function has something the VM doesn't do yet (or is too large for
-/// 16-bit registers): it runs on the tree-walker.
+/// The function is too large for 16-bit registers and jumps: it runs on the
+/// tree-walker.
 pub(super) struct Unsupported;
 
 type C<T> = Result<T, Unsupported>;
@@ -17,6 +17,7 @@ const ARRAY_PART: usize = 32;
 struct Compiler<'a> {
     code: Code,
     globals: &'a [Value],
+    variants: &'a Variants,
     /// The first free temporary.
     next: usize,
     loops: Vec<Loop>,
@@ -31,20 +32,11 @@ struct Loop {
     continues: Vec<usize>,
 }
 
-pub(super) fn function(def: &FnDef, globals: &[Value]) -> C<Code> {
+pub(super) fn function(def: &FnDef, globals: &[Value], variants: &Variants) -> C<Code> {
     if def.intrinsic {
         return Err(Unsupported); // written in Rust: it has no body
     }
-    let mut c = Compiler {
-        code: Code {
-            locals: reg(def.frame_size as usize)?,
-            registers: def.frame_size as usize,
-            ..Code::default()
-        },
-        globals,
-        next: def.frame_size as usize,
-        loops: Vec::new(),
-    };
+    let mut c = Compiler::new(def.frame_size, globals, variants)?;
     // Lambdas return their last expression; named functions only return
     // with `return`.
     let result = c.temp()?;
@@ -58,11 +50,41 @@ pub(super) fn function(def: &FnDef, globals: &[Value]) -> C<Code> {
     Ok(c.code)
 }
 
+/// The top-level statements. Their variables are the first registers, as in
+/// a function, and stay there when the code stops.
+pub(super) fn top_level(
+    program: &Program,
+    slots: u32,
+    globals: &[Value],
+    variants: &Variants,
+) -> C<Code> {
+    let mut c = Compiler::new(slots, globals, variants)?;
+    let span = program.stmts.last().ok_or(Unsupported)?.span;
+    let result = c.temp()?;
+    c.stmts(&program.stmts, Some(result), span)?;
+    c.emit(Op::Stop(result), span);
+    Ok(c.code)
+}
+
 fn reg(n: usize) -> C<Reg> {
     Reg::try_from(n).map_err(|_| Unsupported)
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
+    fn new(locals: u32, globals: &'a [Value], variants: &'a Variants) -> C<Self> {
+        Ok(Compiler {
+            code: Code {
+                locals: reg(locals as usize)?,
+                registers: locals as usize,
+                ..Code::default()
+            },
+            globals,
+            variants,
+            next: locals as usize,
+            loops: Vec::new(),
+        })
+    }
+
     fn emit(&mut self, op: Op, span: Span) -> usize {
         self.code.ops.push(op);
         self.code.spans.push(span);
@@ -95,11 +117,15 @@ impl Compiler<'_> {
     /// Runs a block. With `d`, its value goes there: that of the last
     /// statement if it's an expression, otherwise `()`.
     fn block(&mut self, b: &Block, d: Option<Reg>) -> C<()> {
-        let (last, rest) = match b.stmts.split_last() {
+        self.stmts(&b.stmts, d, b.span)
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt], d: Option<Reg>, span: Span) -> C<()> {
+        let (last, rest) = match stmts.split_last() {
             Some(x) => x,
             None => {
                 if let Some(d) = d {
-                    self.emit(Op::Unit(d), b.span);
+                    self.emit(Op::Unit(d), span);
                 }
                 return Ok(());
             }
@@ -135,7 +161,11 @@ impl Compiler<'_> {
                         self.move_out(place, slot)?;
                     }
                 }
-                Res::Global(_) => return Err(Unsupported),
+                Res::Global(g) => {
+                    let v = self.temp()?;
+                    self.expr(value, v)?;
+                    self.emit(Op::SetGlobal(index16(*g as usize)?, v), s.span);
+                }
                 _ => self.discard(value)?, // `let _ = ...`
             },
             StmtKind::Assign {
@@ -217,7 +247,13 @@ impl Compiler<'_> {
             | StmtKind::Enum(_)
             | StmtKind::Import(_)
             | StmtKind::Module { .. } => {}
-            StmtKind::LetTuple { .. } => return Err(Unsupported),
+            StmtKind::LetTuple { pattern, value, .. } => {
+                let v = self.temp()?;
+                self.expr(value, v)?;
+                self.code.let_patterns.push(pattern.clone());
+                let k = index16(self.code.let_patterns.len() - 1)?;
+                self.emit(Op::Unpack(v, k), s.span);
+            }
         }
         self.next = mark;
         Ok(())
@@ -413,6 +449,12 @@ impl Compiler<'_> {
         Ok(first)
     }
 
+    /// Evaluates keys and values into new temporaries.
+    fn entries(&mut self, entries: &[(Expr, Expr)]) -> C<Reg> {
+        let all: Vec<&Expr> = entries.iter().flat_map(|(k, v)| [k, v]).collect();
+        self.temps(&all)
+    }
+
     fn constant(&mut self, v: Value, d: Reg, span: Span) -> C<()> {
         self.code.consts.push(v);
         let k = index16(self.code.consts.len() - 1)?;
@@ -450,7 +492,14 @@ impl Compiler<'_> {
                     self.code.names.insert(at as u32, name.clone());
                 }
                 Res::Builtin(b) => self.constant(Value::Builtin(*b), d, span)?,
-                Res::Variant(..) | Res::Unresolved => return Err(Unsupported),
+                Res::Variant(e, v) => {
+                    let none = Value::Enum(Arc::new(EnumValue {
+                        layout: self.variants[&(*e, *v)].clone(),
+                        fields: Vec::new(),
+                    }));
+                    self.constant(none, d, span)?;
+                }
+                Res::Unresolved => return Err(Unsupported),
             },
             ExprKind::Array(items) => {
                 // A few at a time, so that a long one doesn't need as many
@@ -543,28 +592,168 @@ impl Compiler<'_> {
                 self.emit(Op::Lambda(d, k), span);
             }
             ExprKind::Call { callee, args } => self.call(callee, args, d, span)?,
-            ExprKind::Tuple(_)
-            | ExprKind::Interp(_)
-            | ExprKind::MapLit(_)
-            | ExprKind::Field { .. }
-            | ExprKind::StructLit { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Try(_)
-            | ExprKind::Pod { .. }
-            | ExprKind::PodWait(_)
-            | ExprKind::Await { .. }
-            | ExprKind::TypeOf { .. } => return Err(Unsupported),
+            ExprKind::Tuple(items) => {
+                let first = self.temps(items)?;
+                self.emit(Op::Tuple(d, first, index16(items.len())?), span);
+            }
+            ExprKind::Interp(pieces) => {
+                let first = self.temps(pieces)?;
+                self.emit(Op::Interp(d, first, index16(pieces.len())?), span);
+            }
+            ExprKind::MapLit(entries) => {
+                // In parts, like an array.
+                let mut parts = entries.chunks(ARRAY_PART);
+                let t = if entries.len() > ARRAY_PART {
+                    self.temp()?
+                } else {
+                    d
+                };
+                let first = self.entries(parts.next().unwrap_or_default())?;
+                let n = entries.len().min(ARRAY_PART) as u16;
+                self.emit(Op::Map(t, first, n), span);
+                for part in parts {
+                    self.next = first as usize;
+                    self.entries(part)?;
+                    self.emit(Op::Entries(t, first, part.len() as u16), span);
+                }
+                if t != d {
+                    self.emit(Op::Move(d, t), span);
+                }
+            }
+            ExprKind::Field { target, index, .. } => {
+                let t = self.operand(target)?;
+                self.emit(Op::Field(d, t, index16(*index as usize)?), span);
+            }
+            ExprKind::StructLit {
+                fields,
+                positions,
+                layout,
+                variant,
+                ..
+            } => {
+                // Evaluated in the order written, stored in declaration
+                // order.
+                let first = reg(self.next)?;
+                for _ in fields {
+                    self.temp()?;
+                }
+                for ((_, e, _), pos) in fields.iter().zip(positions) {
+                    self.expr(e, first + index16(*pos as usize)?)?;
+                }
+                if let Some(v) = variant {
+                    self.variant(v.clone(), fields.len(), first, d, span)?;
+                } else {
+                    let layout = layout.clone().ok_or(Unsupported)?;
+                    self.code.structs.push(layout);
+                    let k = index16(self.code.structs.len() - 1)?;
+                    self.emit(Op::Struct(d, first, k), span);
+                }
+            }
+            ExprKind::Match { value, arms } => self.match_(value, arms, d, span)?,
+            ExprKind::Try(a) => {
+                let a = self.operand(a)?;
+                self.emit(Op::Try(d, a), span);
+            }
+            ExprKind::TypeOf { arg, id } => {
+                self.discard(arg)?;
+                self.emit(Op::TypeName(d, *id), span);
+            }
+            ExprKind::Pod { kind, callee, args } => {
+                let f = self.temp()?;
+                self.expr(callee, f)?;
+                self.temps(args)?;
+                self.code.pods.push(PodCall {
+                    kind: *kind,
+                    waits: args
+                        .iter()
+                        .map(|a| matches!(a.kind, ExprKind::PodWait(_)))
+                        .collect(),
+                });
+                let k = index16(self.code.pods.len() - 1)?;
+                self.emit(Op::Pod(d, f, k), span);
+            }
+            // The future itself: the pod waits for it (see `spawn`).
+            ExprKind::PodWait(a) => self.expr(a, d)?,
+            ExprKind::Await { future, fallback } => {
+                let f = self.operand(future)?;
+                match fallback {
+                    None => {
+                        self.emit(Op::Await(d, f), span);
+                    }
+                    Some(fallback) => {
+                        self.emit(Op::AwaitElse(d, f), span);
+                        let done = self.emit(Op::Jump(0), span);
+                        self.expr(fallback, d)?;
+                        self.land(done);
+                    }
+                }
+            }
         }
         self.next = mark;
         Ok(())
     }
 
+    fn variant(
+        &mut self,
+        layout: Arc<VariantLayout>,
+        n: usize,
+        first: Reg,
+        d: Reg,
+        span: Span,
+    ) -> C<()> {
+        self.code.variants.push((layout, n));
+        let k = index16(self.code.variants.len() - 1)?;
+        self.emit(Op::Variant(d, first, k), span);
+        Ok(())
+    }
+
+    /// Tries the arms in order: the first one whose pattern fits, and whose
+    /// guard holds, gives the value.
+    fn match_(&mut self, value: &Expr, arms: &[Arm], d: Reg, span: Span) -> C<()> {
+        // Later arms still look at the value after a guard has run.
+        let guard_assigns = arms.iter().any(|a| a.guard.as_ref().is_some_and(assigns));
+        let v = if guard_assigns {
+            let t = self.temp()?;
+            self.expr(value, t)?;
+            t
+        } else {
+            self.operand(value)?
+        };
+        let mut done = Vec::new();
+        for arm in arms {
+            self.code.patterns.push(arm.pattern.clone());
+            let k = index16(self.code.patterns.len() - 1)?;
+            self.emit(Op::Match(v, k), arm.span);
+            let mut next = vec![self.emit(Op::Jump(0), arm.span)];
+            if let Some(g) = &arm.guard {
+                let mark = self.next;
+                let c = self.operand(g)?;
+                next.push(self.emit(Op::JumpIfNot(c, 0), g.span));
+                self.next = mark;
+            }
+            self.expr(&arm.body, d)?;
+            done.push(self.emit(Op::Jump(0), arm.span));
+            next.into_iter().for_each(|j| self.land(j));
+        }
+        self.emit(Op::NoMatch, span);
+        done.into_iter().for_each(|j| self.land(j));
+        if v >= self.code.locals {
+            self.emit(Op::Clear(v), span);
+        }
+        Ok(())
+    }
+
     fn call(&mut self, callee: &Expr, args: &[Expr], d: Reg, span: Span) -> C<()> {
         match &callee.kind {
+            // `Circle(1.0)`: build an enum value.
             ExprKind::Var {
-                res: Res::Variant(..),
+                res: Res::Variant(e, v),
                 ..
-            } => Err(Unsupported),
+            } => {
+                let first = self.temps(args)?;
+                let layout = self.variants[&(*e, *v)].clone();
+                self.variant(layout, args.len(), first, d, span)
+            }
             ExprKind::Var {
                 res: Res::Builtin(b),
                 ..

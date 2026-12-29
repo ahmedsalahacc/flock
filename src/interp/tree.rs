@@ -31,7 +31,12 @@ impl Interpreter {
             }
             StmtKind::LetTuple { pattern, value, .. } => {
                 let v = self.eval(value)?;
-                self.unpack(pattern, v);
+                unpack(
+                    pattern,
+                    v,
+                    self.frames.last_mut().expect("frame"),
+                    &mut self.globals,
+                );
                 Ok(Value::Unit)
             }
             StmtKind::Assign {
@@ -154,69 +159,6 @@ impl Interpreter {
             }
         }
         Ok(last)
-    }
-
-    /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
-    pub(super) fn unpack(&mut self, pattern: &LetPattern, v: Value) {
-        match pattern {
-            LetPattern::Skip => {}
-            LetPattern::Name { target, .. } => match target {
-                Res::Local(s) => self.frame()[*s as usize] = v,
-                Res::Global(g) => self.globals[*g as usize] = v,
-                _ => {}
-            },
-            LetPattern::Tuple(parts, _) => {
-                let Value::Tuple(items) = v else {
-                    unreachable!("the checker only allows tuples here")
-                };
-                for (p, item) in parts.iter().zip(items.iter()) {
-                    self.unpack(p, item.clone());
-                }
-            }
-        }
-    }
-
-    /// Does `v` fit pattern `p`? Stores the names it binds in their slots.
-    pub(super) fn bind_pattern(&mut self, p: &Pattern, v: &Value) -> bool {
-        match (&p.kind, v) {
-            (PatternKind::Wildcard, _) => true,
-            (PatternKind::Bind { slot, .. }, v) => {
-                self.frame()[*slot as usize] = v.clone();
-                true
-            }
-            (PatternKind::Int(a), Value::Int(b)) => a == b,
-            (PatternKind::Range(a, b), Value::Int(n)) => a <= n && n < b,
-            (PatternKind::Str(a), Value::Str(b)) => **a == **b,
-            (PatternKind::Bool(a), Value::Bool(b)) => a == b,
-            (PatternKind::Or(alts), v) => alts.iter().any(|a| self.bind_pattern(a, v)),
-            (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
-                .iter()
-                .zip(items.iter())
-                .all(|(p, item)| self.bind_pattern(p, item)),
-            (
-                PatternKind::Variant {
-                    resolved: (_, idx),
-                    args,
-                    ..
-                },
-                Value::Enum(e),
-            ) => {
-                if e.layout.index != *idx {
-                    return false;
-                }
-                match args {
-                    VariantPats::Unit => true,
-                    VariantPats::Positional(ps) => ps
-                        .iter()
-                        .zip(e.fields.iter())
-                        .all(|(p, f)| self.bind_pattern(p, f)),
-                    VariantPats::Named { fields, .. } => fields
-                        .iter()
-                        .all(|(_, p, i)| self.bind_pattern(p, &e.fields[*i as usize])),
-                }
-            }
-            _ => false,
-        }
     }
 
     /// `xs = push(xs, item)` or `xs = xs + ys`, where `xs` is a local
@@ -370,23 +312,16 @@ impl Interpreter {
                 }
                 self.spawn(*kind, f, values, waits, span)
             }
-            ExprKind::Await { future, fallback } => match self.eval(future)? {
-                Value::Future(cell) => match (self.await_future(&cell, span), fallback) {
-                    // The pod failed or crashed: use the fallback instead.
-                    (Err(Ctrl::Err(e)), Some(f)) => {
-                        let id = cell.id;
-                        self.rt.trace(|| {
-                            format!("pod #{id} failed ({}); using the `else` value", e.message)
-                        });
+            ExprKind::Await { future, fallback } => {
+                let cell = super::pods::future(self.eval(future)?, span)?;
+                match (self.await_future(&cell, span), fallback) {
+                    (Err(e), Some(f)) => {
+                        self.using_fallback(&cell, e)?;
                         self.eval(f)
                     }
                     (r, _) => r,
-                },
-                other => Err(rt(
-                    format!("`await` needs a future, found a {}", other.type_name()),
-                    span,
-                )),
-            },
+                }
+            }
             ExprKind::TypeOf { arg, id } => {
                 self.eval(arg)?; // still runs any side effects in the argument
                 Ok(Value::Str(FStr::new(self.type_names[*id as usize].clone())))
@@ -516,7 +451,7 @@ impl Interpreter {
             ExprKind::Match { value, arms } => {
                 let v = self.eval(value)?;
                 for arm in arms {
-                    if !self.bind_pattern(&arm.pattern, &v) {
+                    if !bind_pattern(&arm.pattern, &v, self.frame()) {
                         continue;
                     }
                     if let Some(g) = &arm.guard {
@@ -562,6 +497,69 @@ impl Interpreter {
             }
             ExprKind::Block(b) => self.block(b),
         }
+    }
+}
+
+/// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
+pub(super) fn unpack(pattern: &LetPattern, v: Value, frame: &mut [Value], globals: &mut [Value]) {
+    match pattern {
+        LetPattern::Skip => {}
+        LetPattern::Name { target, .. } => match target {
+            Res::Local(s) => frame[*s as usize] = v,
+            Res::Global(g) => globals[*g as usize] = v,
+            _ => {}
+        },
+        LetPattern::Tuple(parts, _) => {
+            let Value::Tuple(items) = v else {
+                unreachable!("the checker only allows tuples here")
+            };
+            for (p, item) in parts.iter().zip(items.iter()) {
+                unpack(p, item.clone(), frame, globals);
+            }
+        }
+    }
+}
+
+/// Does `v` fit pattern `p`? Stores the names it binds in their slots.
+pub(super) fn bind_pattern(p: &Pattern, v: &Value, frame: &mut [Value]) -> bool {
+    match (&p.kind, v) {
+        (PatternKind::Wildcard, _) => true,
+        (PatternKind::Bind { slot, .. }, v) => {
+            frame[*slot as usize] = v.clone();
+            true
+        }
+        (PatternKind::Int(a), Value::Int(b)) => a == b,
+        (PatternKind::Range(a, b), Value::Int(n)) => a <= n && n < b,
+        (PatternKind::Str(a), Value::Str(b)) => **a == **b,
+        (PatternKind::Bool(a), Value::Bool(b)) => a == b,
+        (PatternKind::Or(alts), v) => alts.iter().any(|a| bind_pattern(a, v, frame)),
+        (PatternKind::Tuple(ps), Value::Tuple(items)) => ps
+            .iter()
+            .zip(items.iter())
+            .all(|(p, item)| bind_pattern(p, item, frame)),
+        (
+            PatternKind::Variant {
+                resolved: (_, idx),
+                args,
+                ..
+            },
+            Value::Enum(e),
+        ) => {
+            if e.layout.index != *idx {
+                return false;
+            }
+            match args {
+                VariantPats::Unit => true,
+                VariantPats::Positional(ps) => ps
+                    .iter()
+                    .zip(e.fields.iter())
+                    .all(|(p, f)| bind_pattern(p, f, frame)),
+                VariantPats::Named { fields, .. } => fields
+                    .iter()
+                    .all(|(_, p, i)| bind_pattern(p, &e.fields[*i as usize], frame)),
+            }
+        }
+        _ => false,
     }
 }
 
