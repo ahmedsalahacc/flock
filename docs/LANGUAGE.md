@@ -1265,7 +1265,7 @@ pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
 - Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels. An `f32` result is computed on the GPU too (by one GPU thread), so it can be chained like an array.
 - A `pod[gpu]` future is complete as soon as its work is submitted; `await` then waits for the GPU and copies the result back (once, however many times it's awaited).
 - A function's shaders are generated the first time it runs and their GPU pipelines are cached, so calling it again only uploads data and runs the kernels.
-- GPU buffers are used again by later calls instead of being made for each one. At most 128 MB of them are kept while nothing uses them.
+- GPU buffers are used again by later calls instead of being made for each one. At most 128 MB of them are kept while nothing uses them, in each process: a waiting `pod[isolated]` process that used the GPU has its own.
 
 ---
 
