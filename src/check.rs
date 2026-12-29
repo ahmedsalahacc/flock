@@ -1235,6 +1235,7 @@ impl Checker {
             bounds: Vec::new(),
             intrinsic: false,
             native: None,
+            code: Default::default(),
             params: vec![Param {
                 name: "#xs".into(),
                 ty: None,

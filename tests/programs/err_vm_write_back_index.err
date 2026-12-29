@@ -1,0 +1,5 @@
+error[runtime]: index 3 is out of bounds (length is 1)
+  --> tests/programs/err_vm_write_back_index.flk:11:7
+   |
+11 |   m[ks[3]] = s
+   |       ^

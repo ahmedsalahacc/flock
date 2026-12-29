@@ -199,7 +199,7 @@ src/
   value.rs     runtime values (copy-on-write arrays, strings and structs; futures)
   builtins.rs  every function written in Rust, by number: its name and effect
   interp.rs    runs a checked program; one interpreter per thread
-  interp/      the tree-walker (tree.rs), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
+  interp/      the tree-walker (tree.rs), the bytecode VM (vm.rs, vm/), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
   bench.rs     flock bench: one run per placement, and the report
@@ -224,3 +224,6 @@ error text. Then `cargo test`.
 The golden tests also run with every array stored as general values instead of plain
 numbers. If only that run fails, reproduce it with `FLOCK_ARRAYS=boxed cargo test --test golden`,
 or `FLOCK_ARRAYS=boxed flock run my_test.flk` for one program.
+
+They run on both engines too. The tree-walking interpreter is the default for now, and
+`FLOCK_ENGINE=vm` picks the bytecode VM. Both must print exactly the same.

@@ -1,0 +1,23 @@
+// limit: 20s
+// #80 review: a `for` loop over a string, map or set that ends early cost as
+// much as going through all of it.
+import std.string
+
+fn first(s: str) -> str { for c in s { return c }
+  return "" }
+fn key(m: {int: int}) -> int { for (k, v) in m { return k + v }
+  return -1 }
+let KEYS = set(0..50_000)
+fn least() -> int { for v in KEYS { return v }
+  return -1 }
+
+fn main() {
+  let s = string.repeat("héllo", 40_000)
+  var m = {0: 5}
+  for i in 0..50_000 { m[i] = 5 }
+  var t = 0
+  for i in 0..5_000 {
+    if first(s) == "h" { t = t + key(m) + least() }
+  }
+  show(t)
+}

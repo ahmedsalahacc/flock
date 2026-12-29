@@ -26,6 +26,17 @@ fn golden_programs_with_boxed_arrays() {
     run_golden_programs(&[("FLOCK_ARRAYS", "boxed")]);
 }
 
+// The bytecode VM must do exactly what the tree-walker does.
+#[test]
+fn golden_programs_on_the_vm() {
+    run_golden_programs(&[("FLOCK_ENGINE", "vm")]);
+}
+
+#[test]
+fn golden_programs_on_the_vm_with_boxed_arrays() {
+    run_golden_programs(&[("FLOCK_ENGINE", "vm"), ("FLOCK_ARRAYS", "boxed")]);
+}
+
 fn run_golden_programs(env: &[(&str, &str)]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let mut names: Vec<String> = fs::read_dir(&dir)
@@ -294,11 +305,20 @@ fn unawaited_pod_failure_is_a_warning() {
 
 /// Run `flock` with arguments and stdin, returning (success, stdout, stderr).
 fn flock_with_input(args: &[&str], stdin: &str) -> (bool, String, String) {
+    flock_with_input_env(args, stdin, &[])
+}
+
+fn flock_with_input_env(
+    args: &[&str],
+    stdin: &str,
+    env: &[(&str, &str)],
+) -> (bool, String, String) {
     use std::io::Write;
     use std::process::Stdio;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
         .args(args)
+        .envs(env.iter().copied())
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -536,6 +556,45 @@ show(await pod[isolated] small(ready_later))
     assert!(sent[4] > 8_000_000 && sent[5] < 9_001_000, "{sent:?}");
 }
 
+// The REPL on both engines: functions used in later entries (after they've
+// been compiled), an entry that fails, lambdas in constants, and pods.
+#[test]
+fn repl_on_both_engines() {
+    let input = "fn twice(n: int) -> int { return n * 2 }
+twice(4)
+let k = 10
+fn plus(n: int) -> int { return twice(n) + k }
+plus(1)
+fn bad(xs: [int]) -> int { return xs[7] }
+let broken = bad([1])
+plus(2)
+fn later(n: int) -> int { return plus(n) + 100 }
+later(3)
+let f = (x) => later(x) * k
+map([1, 2], f)
+var total = 0
+for i in 0..4 { total = total + twice(i) }
+total
+await pod[thread] later(1) + await pod[isolated] later(2)
+f(1)
+exit
+";
+    let mut outputs = Vec::new();
+    for engine in ["tree", "vm"] {
+        let (_, out, err) = flock_with_input_env(&["repl"], input, &[("FLOCK_ENGINE", engine)]);
+        assert!(err.contains("index 7 is out of bounds"), "{engine}: {err}");
+        for shown in ["8", "12", "14", "116", "[1120, 1140]", "226", "1120"] {
+            assert!(
+                out.lines()
+                    .any(|l| l.trim_start_matches("> ").trim_start_matches(". ") == shown),
+                "{engine}: no {shown} in:\n{out}\n{err}"
+            );
+        }
+        outputs.push((out, err));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
 // A variable can still hold a lambda from an entry that failed. Its constant
 // is gone, and sending the lambda to an isolated pod must not end the REPL.
 #[test]
@@ -709,6 +768,11 @@ fn gpu_programs() {
 #[test]
 fn gpu_programs_with_boxed_arrays() {
     run_gpu_programs(&[("FLOCK_ARRAYS", "boxed")]);
+}
+
+#[test]
+fn gpu_programs_on_the_vm() {
+    run_gpu_programs(&[("FLOCK_ENGINE", "vm")]);
 }
 
 fn run_gpu_programs(env: &[(&str, &str)]) {

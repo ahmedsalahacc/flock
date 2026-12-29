@@ -52,17 +52,7 @@ impl Interpreter {
             }
             Builtin::ThreadId => Ok(Value::Int(self.thread_id as i64)),
             Builtin::Clock => Ok(Value::Float(self.rt.start.elapsed().as_secs_f64())),
-            Builtin::Len => match &args[0] {
-                Value::Array(a) => Ok(Value::Int(a.len() as i64)),
-                Value::Str(s) => Ok(Value::Int(s.char_len() as i64)),
-                Value::Range(a, b) => Ok(Value::Int(range_len(*a, *b).map_err(|e| rt(e, span))?)),
-                Value::Map(m) => Ok(Value::Int(m.len() as i64)),
-                Value::Set(s) => Ok(Value::Int(s.len() as i64)),
-                other => Err(rt(
-                    format!("`len` doesn't work on a {}", other.type_name()),
-                    span,
-                )),
-            },
+            Builtin::Len => length(&args[0], span),
             Builtin::Map => {
                 let items = elements(&args[0], span)?;
                 let mut out = Builder::new(items.len());
