@@ -76,6 +76,21 @@ static SOURCES: Mutex<Vec<(String, Arc<str>)>> = Mutex::new(Vec::new());
 /// The main program's file, so a folder module can't include it.
 static MAIN_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// How many files are loaded.
+pub fn file_count() -> usize {
+    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// Forgets the files loaded after the first `n`: those of a REPL entry that
+/// didn't pass the checks, once its error has been shown. An isolated pod's
+/// process never loads them, and the files' numbers must be the same there.
+pub fn forget_files_after(n: usize) {
+    SOURCES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .truncate(n);
+}
+
 /// Reads a program file and remembers its folder, where the search for the
 /// project root starts.
 pub fn read_program_file(path: &str) -> std::io::Result<String> {
