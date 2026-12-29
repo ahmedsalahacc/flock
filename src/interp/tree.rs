@@ -47,7 +47,8 @@ impl Interpreter {
                 grows,
             } => {
                 if *grows {
-                    if let Some((xs, added)) = growth(target, value) {
+                    let is_concat = |_: &str, g| is_concat(&self.globals[g as usize]);
+                    if let Some((xs, added)) = growth(target, value, is_concat) {
                         return self.grow(target, xs, added);
                     }
                 }
@@ -176,6 +177,10 @@ impl Interpreter {
         let before = self.eval(xs)?;
         let added = match added {
             Growth::Item(e) => Added::Item(self.eval(e)?),
+            Growth::Arrays(es) if es.len() == 1 => {
+                let v = self.eval(es[0])?;
+                Added::Array(items(&v, xs.span)?)
+            }
             Growth::Arrays(es) => {
                 let mut arrays = Vec::with_capacity(es.len());
                 for e in es {
@@ -651,6 +656,7 @@ pub(super) fn grow_at(
 /// What `Interpreter::grow` adds to an array.
 pub(super) enum Added {
     Item(Value),
+    Array(Array),
     Arrays(Vec<Array>),
 }
 
@@ -663,6 +669,7 @@ impl Added {
     pub(super) fn add_to(self, xs: &mut Array) {
         match self {
             Added::Item(v) => xs.push(v),
+            Added::Array(a) => xs.extend(&a),
             Added::Arrays(arrays) => arrays.iter().for_each(|a| xs.extend(a)),
         }
     }

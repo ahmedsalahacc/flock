@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use crate::array::{Array, Builder};
 use crate::ast::*;
-use crate::builtins::Builtin;
+use crate::builtins::{Builtin, Extern};
 use crate::error::{FlockError, Span};
 use crate::place::{growth, Growth};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};

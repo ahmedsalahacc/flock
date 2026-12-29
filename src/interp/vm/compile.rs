@@ -259,7 +259,12 @@ impl<'a> Compiler<'a> {
                 value,
                 grows,
             } => {
-                let growth = if *grows { growth(target, value) } else { None };
+                let growth = if *grows {
+                    let is_concat = |_: &str, g| is_concat(&self.globals[g as usize]);
+                    growth(target, value, is_concat)
+                } else {
+                    None
+                };
                 match growth {
                     Some((xs, added)) => self.grow(target, xs, added)?,
                     None => self.assign(target, value)?,

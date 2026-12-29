@@ -1402,7 +1402,7 @@ You don't have to know this to use arrays, but it helps when they get large:
 
 - `start..end` with `int`s; `end` is excluded. `5..2` is empty.
 - Ranges work with `for`, `len`, indexing, and every array built-in (`map(0..5, f)`).
-- `for`, `len` and indexing take a range of any length. The other built-ins go through at most 100,000,000 numbers; a longer range is a runtime error, so a mistake like `map(0..1_000_000_000_000, f)` stops at once instead of running for hours or filling the memory.
+- `for`, `len` and indexing take a range of any length that fits in an `int`. The other built-ins go through at most 100,000,000 numbers; a longer range is a runtime error, so a mistake like `map(0..1_000_000_000_000, f)` stops at once instead of running for hours or filling the memory.
 
 ---
 

@@ -2,6 +2,7 @@
 // #72: growing an array with `+` or `list.concat` copied the whole array on
 // every step, so these loops took quadratic time.
 import std.list
+import std.list.{concat}
 
 struct Log { lines: [int] }
 
@@ -19,5 +20,11 @@ fn main() {
   for i in 0..n { e["k"] = e["k"] + [i] }
   var f = [0]
   for i in 0..n { f.concat([i]) }
+  // `concat` imported by name, and mixed with `+` (#76 review).
+  var g = [0]
+  for i in 0..n { g = concat(g, [i]) }
+  var h = [0]
+  for i in 0..n { h = list.concat(concat(h, [i]) + [i], [i]) }
+  show(len(g), len(h))
   show(len(a), len(b), len(c), len(d.lines), len(e["k"]), len(f))
 }

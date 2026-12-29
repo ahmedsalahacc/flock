@@ -89,40 +89,53 @@ pub enum Growth<'a> {
 
 /// `xs = push(xs, item)`, `xs = xs + a + b` or `xs = list.concat(xs, a)`,
 /// where both sides name the same place: a local variable, or a field,
-/// index or map value of one. Returns the right side's `xs` and what is
-/// added to it. (`+` also adds numbers and joins strings: the checker only
-/// asks about arrays.)
-pub fn growth<'a>(target: &Expr, value: &'a Expr) -> Option<(&'a Expr, Growth<'a>)> {
-    match &value.kind {
-        ExprKind::Call { callee, args } => {
-            let ExprKind::Var { res, name } = &callee.kind else {
-                return None;
-            };
-            let [xs, added] = &args[..] else { return None };
-            if !same_place(target, xs) {
-                return None;
+/// index or map value of one. `+` and `concat` can be nested in any way, as
+/// long as `xs` is the first array. Returns the right side's `xs` and what
+/// is added to it. (`+` also adds numbers and joins strings: the checker
+/// only asks about arrays.)
+///
+/// `is_concat`: is the global with this name in the source, and this slot,
+/// `list.concat`? (It may be imported under its own name.)
+pub fn growth<'a>(
+    target: &Expr,
+    value: &'a Expr,
+    is_concat: impl Fn(&str, u32) -> bool,
+) -> Option<(&'a Expr, Growth<'a>)> {
+    if let ExprKind::Call { callee, args } = &value.kind {
+        let push = matches!(
+            callee.kind,
+            ExprKind::Var {
+                res: Res::Builtin(Builtin::Push),
+                ..
             }
-            match res {
-                Res::Builtin(Builtin::Push) => Some((xs, Growth::Item(added))),
-                Res::Global(_) if name == "std.list.concat" => {
-                    Some((xs, Growth::Arrays(vec![added])))
-                }
-                _ => None,
-            }
+        );
+        if let (true, [xs, item]) = (push, &args[..]) {
+            return same_place(target, xs).then_some((xs, Growth::Item(item)));
         }
-        ExprKind::Binary(BinOp::Add, ..) => {
-            // `xs + a + b` is `(xs + a) + b`: walk down to `xs`.
-            let mut added = Vec::new();
-            let mut e = value;
-            while let ExprKind::Binary(BinOp::Add, left, right) = &e.kind {
-                added.push(&**right);
-                e = left;
-            }
-            added.reverse();
-            same_place(target, e).then_some((e, Growth::Arrays(added)))
-        }
-        _ => None,
     }
+    // `concat(xs + a, b)` adds `a`, then `b`: walk down to `xs`.
+    let mut added = Vec::new();
+    let mut e = value;
+    loop {
+        let (left, right) = match &e.kind {
+            ExprKind::Binary(BinOp::Add, left, right) => (&**left, &**right),
+            ExprKind::Call { callee, args } => match (&callee.kind, &args[..]) {
+                (
+                    ExprKind::Var {
+                        res: Res::Global(g),
+                        name,
+                    },
+                    [left, right],
+                ) if is_concat(name, *g) => (left, right),
+                _ => return None,
+            },
+            _ => break,
+        };
+        added.push(right);
+        e = left;
+    }
+    added.reverse();
+    (!added.is_empty() && same_place(target, e)).then_some((e, Growth::Arrays(added)))
 }
 
 /// Do `a` and `b` name the same place, rooted in a local variable? An index

@@ -593,11 +593,18 @@ impl Interpreter {
                     }
                 }
                 Op::Join(xs, first, n) => {
-                    let added = drain(st, base + first as usize, n as usize);
-                    let xs = &mut reg!(xs);
-                    let before = xs.clone();
-                    let added = check!(Added::arrays(added, span!()));
-                    check!(grow_at(xs, &[], before, added, span!(), span!()));
+                    for r in first..first + n {
+                        let more = take!(r);
+                        let more = check!(items(&more, span!()));
+                        match &mut reg!(xs) {
+                            Value::Array(xs) => xs.extend(&more),
+                            xs => {
+                                let mut all = check!(items(xs, span!()));
+                                all.extend(&more);
+                                *xs = Value::Array(all);
+                            }
+                        }
+                    }
                 }
                 Op::PushAt(p, before) => {
                     let path = &code.paths[p as usize];
