@@ -1,0 +1,639 @@
+//! The threads that run pods (`src/interp/pool.rs`): every program here must
+//! end with the right answer, with one thread as well as with several. Each
+//! has a time limit, so one that hangs fails instead of hanging the tests.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How each program runs: `FLOCK_POD_THREADS` (empty: as many threads as
+/// cores) and `FLOCK_ENGINE` (`vm` is the default).
+const RUNS: [(&str, &str); 6] = [
+    ("1", "vm"),
+    ("3", "vm"),
+    ("", "vm"),
+    ("1", "tree"),
+    ("3", "tree"),
+    ("", "tree"),
+];
+
+struct Program {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    errors: std::thread::JoinHandle<String>,
+    file: std::path::PathBuf,
+    until: Instant,
+}
+
+impl Program {
+    fn start(name: &str, src: &str, run: (&str, &str), secs: u64) -> Program {
+        let (threads, engine) = run;
+        let file = std::env::temp_dir().join(format!(
+            "flock-pods-{name}-{threads}-{engine}-{}.flk",
+            std::process::id()
+        ));
+        std::fs::write(&file, src).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flock"))
+            .arg("run")
+            .arg(&file)
+            .env("FLOCK_POD_THREADS", threads)
+            .env("FLOCK_ENGINE", engine)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, lines) = mpsc::channel();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let mut stderr = child.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        Program {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            errors,
+            file,
+            until: Instant::now() + Duration::from_secs(secs),
+        }
+    }
+
+    /// The next line it prints; `None` when it has ended.
+    fn line(&mut self) -> Option<String> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(line) => Some(line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill();
+                panic!("{}: still running at its time limit", self.file.display());
+            }
+        }
+    }
+
+    /// The rest of its output, and its error output. It must succeed.
+    fn end(mut self) -> (String, String) {
+        self.stdin = None;
+        let mut out = Vec::new();
+        while let Some(line) = self.line() {
+            out.push(line);
+        }
+        let ok = self.child.wait().unwrap().success();
+        let errors = self.errors.join().unwrap();
+        let _ = std::fs::remove_file(&self.file);
+        assert!(ok, "{}: {errors}", self.file.display());
+        (out.join("\n"), errors)
+    }
+}
+
+/// Runs `src` in each way: it must print `expected`.
+fn check(name: &str, src: &str, expected: &str) {
+    for run in RUNS {
+        let (out, errors) = Program::start(name, src, run, 60).end();
+        assert_eq!(out, expected, "{name} with {run:?}: {errors}");
+    }
+}
+
+// `await` must run only the pod it waits for. `a` waits for `leaf`; if its
+// thread ran `b` meanwhile, `b` would wait for `a`, which is paused under it.
+#[test]
+fn await_never_runs_another_pod() {
+    check(
+        "a-leaf-b",
+        "import std.time
+fn leaf() -> int { time.sleep(0.01)
+return 1 }
+fn a() -> int { return 1 + await pod[thread] leaf() }
+fn b(fs: [Future[int]]) -> int { return 1 + await fs[0] }
+var total = 0
+for i in 0..20 {
+  let x = pod[thread] a()
+  let y = pod[thread] b([x])
+  let z = pod[thread] b([y])
+  total = total + await z + await y + await x
+}
+show(total)
+",
+        "180",
+    );
+}
+
+#[test]
+fn pods_that_start_and_await_pods() {
+    check(
+        "fib",
+        "fn fib(n: int) -> int {
+  if n < 2 { return n }
+  let a = pod[thread] fib(n - 1)
+  let b = pod[thread] fib(n - 2)
+  return await a + await b
+}
+show(fib(16), await pod[thread] fib(12))
+",
+        "987 144",
+    );
+}
+
+// Pods that wait for something else than a pod don't keep others from
+// running: with a thread each, or 5 s one after the other.
+#[test]
+fn sleeping_pods_dont_hold_up_others() {
+    check(
+        "sleep",
+        "import std.time
+fn nap(i: int) -> int { time.sleep(0.2)
+return i }
+let start = clock()
+let pods = map(0..50, (i) => pod[thread] nap(i))
+show(fold(pods, 0, (n, p) => n + await p), clock() - start < 2.5)
+",
+        "1225 true",
+    );
+}
+
+// Each pod runs on the stack of the one that awaits it, until too much of
+// it is used; then another thread goes on. (In a debug build, about every
+// 6,000 pods.)
+#[test]
+fn a_deep_chain_of_pods() {
+    check(
+        "chain",
+        "fn down(n: int) -> int {
+  if n == 0 { return 0 }
+  return 1 + await pod[thread] down(n - 1)
+}
+show(down(15000))
+fn inc(x: int) -> int { return x + 1 }
+var f = pod[thread] inc(0)
+for i in 0..3000 { f = pod[thread] inc(f) }
+show(await f)
+// Awaited near the bottom of its own recursion, a pod can still recurse as
+// deep as it could on a thread of its own.
+fn rec(n: int, last: int) -> int {
+  if n > 0 { return 1 + rec(n - 1, last) }
+  if last == 0 { return 0 }
+  return await pod[thread] rec(9000, last - 1)
+}
+show(rec(9000, 4))
+",
+        "15000\n3001\n45000",
+    );
+}
+
+// They only wait: with every thread busy, the pods they wait for still get
+// one, and a slow pod isn't run in place of waiting for the first.
+#[test]
+fn await_any_and_await_timeout_with_a_full_pool() {
+    check(
+        "any",
+        "import std.time
+import std.pods
+fn busy(seconds: float) -> int {
+  let end = clock() + seconds
+  while clock() < end { }
+  return 0
+}
+fn quick(x: int) -> int { return x }
+fn nap(x: int) -> int { time.sleep(3.0)
+return x }
+fn first(fs: [Future[int]]) -> int { let (i, v) = pods.await_any(fs)
+return v }
+// Every thread is busy for a moment.
+let full = map(0..20, (i) => pod[thread] busy(0.01))
+show(pods.await_timeout(pod[thread] quick(1), 30.0))
+let start = clock()
+let slow = pod[thread] nap(2)
+show(pods.await_timeout(slow, 0.05))
+show(pods.await_any([slow, pod[thread] quick(3)]))
+// The same inside pods.
+show(await pod[thread] first([slow, pod[thread] quick(4)]))
+show(clock() - start < 2.5, await slow)
+",
+        "Some(1)\nNone\n(1, 3)\n4\ntrue 2",
+    );
+}
+
+// Pods that compute for long, or without end, don't keep others from
+// starting: every pod had a thread of its own before the pool. (Review of
+// #87: these hung, or gave the result of a slow pod.)
+#[test]
+fn busy_pods_dont_keep_others_from_starting() {
+    check(
+        "endless",
+        "import std.time
+import std.pods
+fn endless() -> int { while true { }
+return 0 }
+fn quick(x: int) -> int { return x }
+fn begin(n: int) -> int { for i in 0..n { let _ = pod[thread] endless() }
+return n }
+// More of them than threads, and started by a pod too.
+let a = begin(max(4, pods.cores() + 1))
+let b = await pod[thread] begin(3)
+time.sleep(0.2)
+show(await pod[thread] quick(7))
+// Also once the main program computes itself.
+let later = pod[thread] quick(8)
+let end = clock() + 0.5
+while clock() < end { }
+show(pods.await_timeout(later, 20.0)) // the system may take a while
+let start = clock()
+show(fold(map(0..200, (i) => pod[thread] quick(i)), 0, (n, p) => n + await p), clock() - start < 5.0)
+exit(0)
+",
+        "7\nSome(8)\n19900 true",
+    );
+    // These run pods all the time, but always the ones they await.
+    check(
+        "busy-inline",
+        "import std.pods
+fn quick(x: int) -> int { return x }
+fn spin() -> int { var n = 0
+while true { n = await pod[thread] quick(n) }
+return 0 }
+for i in 0..4 { let _ = pod[thread] spin() }
+show(pods.await_timeout(pod[thread] quick(5), 20.0))
+exit(0)
+",
+        "Some(5)",
+    );
+    check(
+        "busy-any",
+        "import std.pods
+fn busy(seconds: float) -> float {
+  let end = clock() + seconds
+  while clock() < end { }
+  return seconds
+}
+let all = [pod[thread] busy(3.0), pod[thread] busy(3.0), pod[thread] busy(3.0), pod[thread] busy(0.0)]
+show(pods.await_any(all))
+",
+        "(3, 0.0)",
+    );
+    check(
+        "busy-timeout",
+        "import std.pods
+fn busy(seconds: float, x: int) -> int {
+  let end = clock() + seconds
+  while clock() < end { }
+  return x
+}
+for i in 0..3 { show(pods.await_timeout(pod[thread] busy(3.0, i), 0.05)) }
+show(pods.await_timeout(pod[thread] busy(0.0, 42), 1.0))
+",
+        "None\nNone\nNone\nSome(42)",
+    );
+}
+
+#[test]
+fn a_pod_that_reads_input_doesnt_hold_up_others() {
+    for run in RUNS {
+        let src = "import std.io
+fn ask() -> str { return match io.read_line() { Some(s) => s, None => \"nothing\" } }
+fn inc(x: int) -> int { return x + 1 }
+let line = pod[thread] ask()
+let other = pod[thread] ask()
+fn sum() -> int { return fold(map(0..100, (i) => pod[thread] inc(i)), 0, (n, p) => n + await p) }
+show(await pod[thread] sum())
+show(await line != await other)
+";
+        let mut p = Program::start("input", src, run, 60);
+        assert_eq!(p.line().as_deref(), Some("5050"));
+        p.stdin.as_mut().unwrap().write_all(b"a\nb\n").unwrap();
+        assert_eq!(p.line().as_deref(), Some("true"));
+        p.end();
+    }
+}
+
+#[test]
+fn pods_that_start_isolated_pods() {
+    check(
+        "isolated",
+        "fn sq(x: int) -> int { return x * x }
+fn both(x: int) -> int {
+  let a = pod[isolated] sq(x)
+  let b = pod[thread] sq(x)
+  return await a + await b
+}
+// Pods inside the isolated pod too.
+fn inside(x: int) -> int { return fold(map(0..x, (i) => pod[thread] both(i)), 0, (n, p) => n + await p) }
+show(fold(map(0..12, (i) => pod[thread] both(i)), 0, (n, p) => n + await p))
+show(await pod[isolated] inside(4))
+",
+        "1012\n28",
+    );
+}
+
+// Failures arrive as before, also from a pod that runs on the stack of the
+// one that awaits it, and nobody else is hurt.
+#[test]
+fn failed_pods_in_the_pool() {
+    let src = "fn bad(x: int) -> int { return x % 0 }
+fn endless(n: int) -> int { return endless(n + 1) }
+fn ok(x: int) -> int { return x }
+fn pass(x: int) -> int { return x }
+let fs = map(0..50, (i) => pod[thread] ok(i))
+show(await pod[thread] bad(1) else 0 - 1, await pod[thread] endless(0) else 0 - 2)
+show(await pod[thread] pass(pod[thread] bad(1)) else 0 - 3)
+show(fold(fs, 0, (n, p) => n + await p))
+let _ = pod[thread] bad(7)
+";
+    for run in RUNS {
+        let (out, errors) = Program::start("failed", src, run, 60).end();
+        assert_eq!(out, "-1 -2\n-3\n1225");
+        assert_eq!(errors.matches("never awaited").count(), 1, "{errors}");
+    }
+}
+
+// Pods made at random, which take each other's futures as arguments, in
+// arrays and in lambdas, start pods, sleep, and wait in every way. The same
+// graph without pods gives the numbers to expect.
+#[test]
+fn random_graphs_of_pods() {
+    let src = "import std.env
+import std.list
+import std.pods
+import std.random
+import std.string
+import std.time
+
+let M = 1000003
+fn mix(a: int, b: int) -> int { return (a * 31 + b) % M }
+fn leaf(x: int) -> int { return mix(x, 7) }
+
+fn slow(x: int) -> int { if x % 3 == 0 { time.sleep(0.001) }
+return leaf(x) }
+
+// What each kind of pod computes, from the values of the pods it depends on.
+fn plain(kind: int, seed: int, xs: [int]) -> int {
+  let n = fold(xs, seed, mix)
+  if kind == 1 { return leaf(n) + leaf(n + 1) }
+  if kind == 2 { return leaf(leaf(leaf(n))) }
+  return n
+}
+
+fn three(x: int) -> int { return await pod[thread] two(x) }
+fn two(x: int) -> int { return leaf(await pod[thread] slow(x)) }
+fn sum(seed: int, get: fn() -> [int]) -> int { return fold(get(), seed, mix) }
+
+fn with_futures(kind: int, seed: int, fs: [Future[int]]) -> int {
+  if kind == 1 {
+    let a = pod[thread] with_futures(0, seed, fs)
+    let n = await a
+    let l = pod[thread] slow(n)
+    let r = pod[thread] leaf(n + 1)
+    return await r + await l
+  }
+  if kind == 2 { return leaf(await pod[thread] three_of(pod[thread] with_futures(0, seed, fs))) }
+  if kind == 3 {
+    // The first that is done, or none in time: only waits.
+    let (i, v) = pods.await_any(fs)
+    let same = match pods.await_timeout(fs[i], 0.0) { Some(w) => w == v, None => false }
+    if not same { return 0 - 1 }
+  }
+  return fold(fs, seed, (n, f) => mix(n, await f))
+}
+fn three_of(x: int) -> int { return leaf(await pod[thread] slow(x)) }
+fn with_values(kind: int, seed: int, a: int, b: int) -> int { return plain(kind, seed, [a, b]) }
+
+// Pods that wait for their arguments: a chain of them, awaited at once, and
+// some that take a pod that fails.
+fn broken(x: int) -> int { if x % 2 == 0 { time.sleep(0.001) }
+return x % 0 }
+fn pick(a: int, b: int, c: int) -> int { return a }
+fn chained(seed: int, f: Future[int], g: Future[int]) -> int {
+  let a = pod[thread] with_values(0, seed, f, g)
+  let b = pod[thread] with_values(0, seed, a, f)
+  let c = pod[thread] with_values(0, seed, pod[thread] slow(b), a)
+  let bad = await pod[thread] pick(a, pod[thread] broken(seed), c) else 0 - 7
+  if bad != 0 - 7 { return bad }
+  return await c
+}
+fn chained_plain(seed: int, f: int, g: int) -> int {
+  let a = plain(0, seed, [f, g])
+  let b = plain(0, seed, [a, f])
+  return plain(0, seed, [leaf(b), a])
+}
+
+fn graph(seed: int, size: int) -> int {
+  var rng = random.new(seed)
+  var fs = [pod[thread] leaf(seed)]
+  var values = [leaf(seed)]
+  for i in 1..size {
+    let (kind, r1) = random.next_int(rng, 0, 4)
+    let (n, r2) = random.next_int(r1, 1, 4)
+    // Mostly recent ones, for long chains.
+    let (spread, r3) = random.next_int(r2, 1, 12)
+    rng = r3
+    var deps: [int] = []
+    for k in 0..n {
+      let (d, r) = random.next_int(rng, max(0, i - spread), i - 1)
+      rng = r
+      deps = push(deps, d)
+    }
+    let mine = map(deps, (d) => fs[d])
+    let known = map(deps, (d) => values[d])
+    if i % 7 == 0 {
+      let (f, g) = (mine[0], mine[len(mine) - 1])
+      fs = push(fs, pod[thread] chained(i, f, g))
+      values = push(values, chained_plain(i, known[0], known[len(known) - 1]))
+    } else if kind == 4 {
+      let two = [known[0], known[len(known) - 1]]
+      fs = push(fs, pod[thread] with_values(i % 3, i, mine[0], mine[len(mine) - 1]))
+      values = push(values, plain(i % 3, i, two))
+    } else if i % 9 == 0 {
+      fs = push(fs, pod[thread] sum(i, () => map(mine, (f) => await f)))
+      values = push(values, plain(0, i, known))
+    } else {
+      fs = push(fs, pod[thread] with_futures(kind, i, mine))
+      values = push(values, plain(kind, i, known))
+    }
+  }
+  // Await them in another order than they were started.
+  var wrong = 0
+  let (order, _) = random.shuffle(rng, list.concat(map(0..size, (i) => i), []))
+  for i in order { if await fs[i] != values[i] { wrong = wrong + 1 } }
+  return wrong
+}
+
+for seed in 0..15 {
+  show(seed, graph(seed, 150), await pod[thread] graph(seed + 100, 400))
+}
+";
+    let expected: Vec<String> = (0..15).map(|seed| format!("{seed} 0 0")).collect();
+    check("graphs", src, &expected.join("\n"));
+}
+
+// Whoever starts many pods goes on after waiting for some of them, and is
+// never stuck under one that it doesn't await. (Review of #90: the main
+// program ran one itself, and a pod ran the new one, so these could hang.)
+#[test]
+fn starting_many_pods_never_gets_stuck() {
+    check(
+        "heartbeat",
+        "import std.time
+fn work(i: int) -> int { return i * 2 }
+fn heartbeat() -> int { while true { time.sleep(0.01) }
+return 0 }
+let hb = pod[thread] heartbeat()
+for i in 0..1000 { let _ = pod[thread] work(i) }
+show(\"main done\")
+exit(0)
+",
+        "main done",
+    );
+    check(
+        "many-timeout",
+        "import std.pods
+import std.time
+fn quick(i: int) -> int { return i }
+fn nap(x: int) -> int { time.sleep(5.0)
+return x }
+let long = pod[thread] nap(42)
+let start = clock()
+for i in 0..400 { let _ = pod[thread] quick(i) }
+show(pods.await_timeout(long, 0.1), clock() - start < 4.0)
+exit(0)
+",
+        "None true",
+    );
+    // 10,000 pods wait for the slow one, and the last for a file that the
+    // parent writes after it has started them all.
+    for run in RUNS {
+        let file = std::env::temp_dir().join(format!(
+            "flock-pods-written-{}-{}-{}",
+            run.0,
+            run.1,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        let src = "import std.fs
+import std.time
+fn nap(x: int) -> int { time.sleep(0.5)
+return x }
+fn inc(s: int, i: int) -> int { return s + i }
+fn poll(path: str) -> int { while not fs.exists(path) { time.sleep(0.005) }
+return 7 }
+fn parent(path: str) -> int {
+  let s = pod[thread] nap(1)
+  time.sleep(0.1)
+  for i in 0..10000 { let _ = pod[thread] inc(s, i) }
+  let p = pod[thread] poll(path)
+  let w = fs.write_file(path, \"x\")
+  return await p
+}
+show(await pod[thread] parent(\"PATH\"))
+"
+        .replace("PATH", &file.to_string_lossy().replace('\\', "/"));
+        let (out, errors) = Program::start("parent-poll", &src, run, 60).end();
+        assert_eq!(out, "7", "{run:?}: {errors}");
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
+// The error of a pod that others take as an argument reaches all of them,
+// in the order of the arguments, with the same notes as ever. A pod with an
+// argument that failed doesn't wait for those after it.
+#[test]
+fn errors_go_through_arguments() {
+    let src = "import std.time
+fn bad(x: int) -> int { return x % 0 }
+fn nap(x: int) -> int { time.sleep(3.0)
+return x }
+fn inc(x: int) -> int { return x + 1 }
+fn first(a: int, b: int) -> int { return a }
+var f = pod[thread] bad(1)
+for i in 0..200 { f = pod[thread] inc(f) }
+show(await f else 0 - 1)
+let start = clock()
+show(await pod[thread] first(pod[thread] bad(1), pod[thread] nap(1)) else 0 - 2, clock() - start < 2.0)
+let g = pod[thread] inc(pod[thread] bad(2))
+show(await pod[thread] inc(g))
+";
+    for run in RUNS {
+        let mut p = Program::start("arg-errors", src, run, 60);
+        assert_eq!(p.line().as_deref(), Some("-1"));
+        assert_eq!(p.line().as_deref(), Some("-2 true"));
+        assert_eq!(p.line(), None);
+        assert!(!p.child.wait().unwrap().success());
+        let errors = p.errors.join().unwrap();
+        let _ = std::fs::remove_file(&p.file);
+        assert!(errors.contains("division by zero"), "{errors}");
+        let waited = errors.matches("whose result this pod (line 13)").count();
+        let waited = waited + errors.matches("whose result this pod (line 12)").count();
+        assert_eq!(waited, 2, "{errors}");
+        assert!(
+            errors.contains("started at line 13 and awaited at line 13"),
+            "{errors}"
+        );
+        assert!(!errors.contains("never awaited"), "{errors}");
+    }
+}
+
+/// How many threads a program starts for its pods. Not in a process of its
+/// own, to be able to ask.
+fn threads_started(src: &'static str) -> usize {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(flock::STACK_SIZE)
+        .spawn(move || {
+            flock::interp::pool::has_big_stack();
+            let mut session = flock::Session::new(Box::new(std::io::sink()), false, false);
+            session.run(src).map_err(|e| e.message).expect("runs");
+            let _ = tx.send(session.pod_threads_started());
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(60)).expect("in time")
+}
+
+// Each pod had a thread of its own: 5,000, 5,000 and 1,973.
+#[test]
+fn pods_share_a_few_threads() {
+    let cores = std::thread::available_parallelism().unwrap().get();
+    let one_by_one = "fn inc(x: int) -> int { return x + 1 }
+var n = 0
+while n < 5000 { n = await pod[thread] inc(n) }";
+    // (And one that watches the queue.)
+    assert!(threads_started(one_by_one) <= cores + 1);
+    let all_at_once = "fn inc(x: int) -> int { return x + 1 }
+let pods = map(0..5000, (i) => pod[thread] inc(i))
+let n = fold(pods, 0, (n, p) => n + await p)";
+    assert!(threads_started(all_at_once) <= cores + 1);
+    let recursive = "fn fib(n: int) -> int {
+  if n < 2 { return n }
+  let a = pod[thread] fib(n - 1)
+  let b = pod[thread] fib(n - 2)
+  return await a + await b
+}
+let n = fib(15)";
+    let started = threads_started(recursive);
+    assert!(started < 200, "{started} threads");
+    // A thread for each that waits, and no more the second time.
+    let naps = "import std.time
+fn nap(i: int) -> int { time.sleep(0.05)
+return i }
+for i in 0..20 { let _ = map(map(0..4, (i) => pod[thread] nap(i)), (p) => await p) }";
+    let started = threads_started(naps);
+    assert!(started <= 5 + cores, "{started} threads");
+
+    // Each pod that waited for its argument held a thread: 252 here.
+    let chain = "import std.time
+fn slow() -> int { time.sleep(0.2)
+return 0 }
+fn inc(x: int) -> int { return x + 1 }
+var f = pod[thread] slow()
+for i in 0..1000 { f = pod[thread] inc(f) }
+let n = await f";
+    let started = threads_started(chain);
+    assert!(started <= cores + 2, "{started} threads");
+}

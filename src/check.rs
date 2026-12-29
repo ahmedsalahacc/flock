@@ -1478,6 +1478,27 @@ impl Checker {
         }
     }
 
+    /// For a REPL entry that failed while running: back to `before` it, so
+    /// its names can't be used. Its numbers (of functions, lambdas, types)
+    /// stay used up: a value it made can still be in a variable, and is sent
+    /// to isolated pods by number (#77).
+    pub fn forget_names(&mut self, before: Checker) {
+        let failed = std::mem::replace(self, before);
+        let known = self.type_of_types.len();
+        self.type_of_hidden = failed.type_of_hidden;
+        // Checked already.
+        self.type_of_hidden
+            .extend(known..failed.type_of_types.len());
+        self.type_of_types = failed.type_of_types;
+        self.type_of_spans = failed.type_of_spans;
+        self.global_count = failed.global_count;
+        self.next_lambda = failed.next_lambda;
+        self.gpu_fns = failed.gpu_fns;
+        // Also what it found out about the types of older variables: it may
+        // have changed their values already (`var xs = []`, then `xs = [1]`).
+        self.tt = failed.tt;
+    }
+
     /// Number of slots the top-level frame needs.
     pub fn top_slots(&self) -> u32 {
         self.ctxs[0].next_slot

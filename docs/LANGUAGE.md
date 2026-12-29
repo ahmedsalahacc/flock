@@ -967,7 +967,7 @@ Any function call can run somewhere else. You choose where **at the call site**;
 
 ```
 let r = work(x)                  // a normal call: runs here, on this thread
-let f = pod[thread] work(x)      // runs on a new thread; `f` is a Future[int]
+let f = pod[thread] work(x)      // runs on another thread; `f` is a Future[int]
 let g = pod[isolated] work(x)    // runs in a separate process
 show(await f, await g)           // wait for them and get the ints
 ```
@@ -975,8 +975,8 @@ show(await f, await g)           // wait for them and get the ints
 | Placement | Runs | Cost to start | If it crashes |
 |---|---|---|---|
 | `f(x)` | here | none | the program stops |
-| `pod[thread] f(x)` | on a new thread, same process | ~0.1 ms | the program stops (`exit()` ends the whole process) |
-| `pod[isolated] f(x)` | in a new process | a few ms, plus copying the arguments | only the pod stops; `await` gets an error |
+| `pod[thread] f(x)` | on another thread, same process | ~0.01 ms | the program stops (`exit()` ends the whole process) |
+| `pod[isolated] f(x)` | in another process | a few ms for the first, well under 1 ms after that, plus copying the arguments | only the pod stops; `await` gets an error |
 | `pod[gpu] f(x)` | on the GPU | kernels are compiled once per program; data is copied to and from the GPU (an `[f32]` as plain numbers, without converting each element) | `await` gets an error |
 
 - `pod[thread] callee(args)` / `pod[isolated] callee(args)` start the call and immediately return a **future** (`Future[T]`, where `T` is what the call returns). The current code keeps running.
@@ -998,6 +998,14 @@ let total = fold(jobs, 0, (acc, job) => acc + await job)
 ```
 
 All four pods run at the same time, so on a machine with 4+ cores this is up to ~4× faster than `work(0, n)`. See `examples/phase3/parallel_sum.flk`.
+
+How to split:
+
+- For an array, `pods.pmap(xs, f)` from [`std.pods`](STDLIB.md) does it for you, with one part per core.
+- When some parts take longer than others, use more parts than cores: a thread that is done takes the next one.
+- Starting and awaiting a pod costs a few µs, so thousands of pods are fine if each does more work than that. For tiny pieces of work, put many in one pod.
+
+`flock bench examples/phase8/pods.flk` compares some of these.
 
 ### Pods get snapshots
 
@@ -1038,7 +1046,7 @@ The program waits for all background pods to finish before it exits, even when t
 
 ### Isolated pods: a separate process
 
-`pod[isolated]` runs the call in a new process of the `flock` program. Use it for work that might crash or misbehave (a flaky device driver, untrusted input, code that calls `exit`) without risking the rest of the program:
+`pod[isolated]` runs the call in another process of the `flock` program. Use it for work that might crash or misbehave (a flaky device driver, untrusted input, code that calls `exit`) without risking the rest of the program:
 
 ```
 fn flaky_sensor(reading: int) -> int {
@@ -1052,15 +1060,16 @@ for r in [4, -1, 7] {
 ```
 
 - **Everything is copied** into the new process and the result is copied back: numbers, strings, arrays, structs, ranges, and functions. An array of numbers is sent as one block, so even a large one is quick. A lambda travels with the values it captured. Top-level `let` constants are copied too, but only those the call can use: the ones named in the function, in the functions it calls, and in any function inside its arguments, inside a lambda's captured values or inside those constants. So a big constant slows down only the pods that use it. The rules are the same as for `pod[thread]`, so the result is the same; only where it runs differs.
+- **Processes are used again:** when a call ends, its process waits for the next one, so only the first call pays for starting it and checking the program. It runs one call at a time; calls at the same time each get a process of their own. Nothing of a call is left for the next one, and a constant is copied to each process once. At most one waiting process per core is kept, with at most 64 MB of constants in all of them together (a single one can keep more), and none after a call with more than 64 MB of arguments and result. Processes started by an isolated pod for its own isolated pods end with that call.
 - **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This is checked in two ways:
   - **By type, before the program runs**, for the arguments and the result of a call to a function: if the type can hold a future anywhere inside (in an array, tuple, struct field, enum variant or type argument), it's a check error, even when the value holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`, and a `[Future[int]]` can't be sent even when it's empty.
   - **By value, while it runs**, for everything else: the arguments of a built-in like `len`, the values a lambda captured, and top-level constants. These fail only if a future is really there, with a runtime error that says so. So `await pod[isolated] len(fs)` with an empty `fs: [Future[int]]` runs.
 - **Size:** the arguments of one call can take up to 4 GB, and so can the constants it uses, what the function captured, and the result. More is an error that says which one is too big.
 - **Output** from `show` inside the pod appears in the program's output as usual.
-- **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. With `pod[thread]`, the same `exit` would end the whole program.
+- **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. The next call gets another process. With `pod[thread]`, the same `exit` would end the whole program.
 - Isolated pods can start their own pods (threads or more processes). They also work in the REPL.
 - If the program itself is killed or crashes, its isolated pods notice and stop too; they don't keep running in the background.
-- `pod_id()` returns the process id: different inside an isolated pod, the same as the main program inside a thread pod.
+- `pod_id()` returns the process id: different inside an isolated pod, the same as the main program inside a thread pod. Two isolated pods, one after the other, can have the same one.
 
 See `examples/phase4/`: `two_pods.flk`, `crash.flk` and `heavy.flk` (4 thread pods vs 4 isolated pods).
 
@@ -1083,7 +1092,7 @@ A pod call can take a future where the function takes a value. The pod waits for
 ```
 let a = pod[thread] load(1)
 let b = pod[thread] load(2)
-let c = pod[thread] combine(a, b)     // starts now; waits inside the pod for a and b
+let c = pod[thread] combine(a, b)     // doesn't wait here: runs once a and b are ready
 show(await c)
 ```
 
@@ -1104,9 +1113,9 @@ This lets you queue a whole chain of work and wait once, at the end. Rules:
 
 ### Under the hood
 
-**Thread pods:** each pod gets its own operating-system thread (with the same stack size as the main program, so the same recursion depth works in a pod), so even a pod that waits for another pod never blocks the rest. A pod's thread is cleaned up as soon as it's awaited or has finished, so loops that start many pods one after another are fine; starting thousands at the *same time* works but isn't efficient (the main program runs at most 256 pods at once), and a thread pool is planned for Phase 8. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. Neither does one that computes for a long time: when no pod could start for about 10 ms, more threads join in (up to 1,000 that compute like that). One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop that starts pods faster than they run waits for them: the main program while 256 haven't finished, a pod for a moment while 10,000 haven't. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods, before others join in for pods that wait or take long. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
-**Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
+**Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. For the next call, it only sends what that process doesn't have yet. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
 ---
 
@@ -1242,7 +1251,7 @@ for i in 0..1000 {
 }
 ```
 
-Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and the main program runs at most 256 pods at once (starting another waits for one to finish; pods started by pods don't wait). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another. Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
 ### Fused kernels
 
@@ -1263,7 +1272,8 @@ pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
 - Each `map`/`zip_with` becomes a compute kernel with one GPU thread per element (256 per workgroup). Each `reduce` becomes a tree reduction in workgroup shared memory, repeated until one value is left.
 - Scalars (parameters, reduction results, array lengths) live in one small buffer that every kernel can read, so reductions never travel back to the CPU between kernels. An `f32` result is computed on the GPU too (by one GPU thread), so it can be chained like an array.
 - A `pod[gpu]` future is complete as soon as its work is submitted; `await` then waits for the GPU and copies the result back (once, however many times it's awaited).
-- Shaders are generated once per program and their GPU pipelines are cached, so calling the same function again only uploads data and runs the kernels.
+- A function's shaders are generated the first time it runs and their GPU pipelines are cached, so calling it again only uploads data and runs the kernels.
+- GPU buffers are used again by later calls instead of being made for each one. At most 128 MB of them are kept while nothing uses them, in each process: a waiting `pod[isolated]` process that used the GPU has its own.
 
 ---
 
@@ -1497,7 +1507,6 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| A pod thread pool, warm isolated workers | Phase 8 |
 | Messages between running pods (mailboxes), and an opt-in shared value (`Shared[T]`) for thread pods | Phase 9 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |

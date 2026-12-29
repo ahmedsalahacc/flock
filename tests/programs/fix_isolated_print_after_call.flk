@@ -1,0 +1,14 @@
+// Text without the end of its line, printed by a pod that was still running
+// when the isolated pod that started it returned, was lost.
+import std.io
+import std.time
+fn late() {
+  time.sleep(0.05)
+  io.print("late, ")
+}
+fn f(x: int) -> int {
+  let _ = pod[thread] late()
+  return x
+}
+show(await pod[isolated] f(1))
+show(await pod[isolated] f(2))

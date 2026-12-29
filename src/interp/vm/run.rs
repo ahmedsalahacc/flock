@@ -17,6 +17,7 @@ impl Interpreter {
         span: Span,
     ) -> R<Value> {
         self.enter(span)?;
+        self.note_deep_stack();
         let depth = self.depth;
         let base = self.vm.top;
         let waiting = self.vm.callers.len();
@@ -462,7 +463,7 @@ impl Interpreter {
                         }
                     }
                 }
-                Op::SetGlobal(g, v) => self.globals[g as usize] = take!(v),
+                Op::SetGlobal(g, v) => self.set_global(g.into(), take!(v)),
                 Op::Stop(a) => return Ok(std::mem::replace(&mut reg!(a), Value::Unit)),
                 Op::Extend(a, first, n) => {
                     let more = drain(st, base + first as usize, n as usize);

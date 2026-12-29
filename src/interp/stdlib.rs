@@ -5,11 +5,12 @@
 
 use std::sync::Arc;
 
+use super::pool::blocking;
 use super::{items, rt, Interpreter, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
-use crate::value::{Key, Value};
+use crate::value::{FutureCell, Key, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
 static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -22,8 +23,8 @@ pub fn program_args() -> Vec<String> {
     ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Set in `flock __worker`: this process runs one isolated pod, and its
-/// stdin is the pipe its request came in on, not the program's input.
+/// Set in `flock __worker`: this process runs isolated pods, and its stdin
+/// is the pipe their requests come in on, not the program's input.
 static IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_in_worker() {
@@ -622,7 +623,7 @@ impl Interpreter {
                 }
                 self.rt.flush();
                 let mut line = String::new();
-                match std::io::stdin().read_line(&mut line) {
+                match blocking(|| std::io::stdin().read_line(&mut line)) {
                     Ok(0) | Err(_) => self.none(),
                     Ok(_) => {
                         let line = line.strip_suffix('\n').unwrap_or(&line);
@@ -633,34 +634,41 @@ impl Interpreter {
             }
 
             // ---------- std.fs ----------
-            Extern::FsReadFile => match std::fs::read_to_string(text(&a[0])) {
+            Extern::FsReadFile => match blocking(|| std::fs::read_to_string(text(&a[0]))) {
                 Ok(t) => self.ok(Value::str(&t)),
                 Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
             },
             Extern::FsWriteFile | Extern::FsAppendFile => {
                 use std::io::Write;
                 let path = text(&a[0]);
-                let r = if name == Extern::FsWriteFile {
-                    std::fs::write(path, text(&a[1]))
-                } else {
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| f.write_all(text(&a[1]).as_bytes()))
-                };
+                let r = blocking(|| {
+                    if name == Extern::FsWriteFile {
+                        std::fs::write(path, text(&a[1]))
+                    } else {
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .and_then(|mut f| f.write_all(text(&a[1]).as_bytes()))
+                    }
+                });
                 match r {
                     Ok(()) => self.ok(Value::Unit),
                     Err(e) => self.err(Value::str(&io_error(e, path))),
                 }
             }
-            Extern::FsExists => Value::Bool(std::path::Path::new(text(&a[0])).exists()),
-            Extern::FsListDir => match std::fs::read_dir(text(&a[0])) {
-                Ok(entries) => {
-                    let mut names: Vec<String> = entries
+            Extern::FsExists => {
+                Value::Bool(blocking(|| std::path::Path::new(text(&a[0])).exists()))
+            }
+            Extern::FsListDir => match blocking(|| {
+                std::fs::read_dir(text(&a[0])).map(|entries| {
+                    entries
                         .filter_map(|e| e.ok())
                         .map(|e| e.file_name().to_string_lossy().to_string())
-                        .collect();
+                        .collect::<Vec<String>>()
+                })
+            }) {
+                Ok(mut names) => {
                     names.sort();
                     self.ok(strs(names.iter().map(String::as_str)))
                 }
@@ -670,12 +678,13 @@ impl Interpreter {
                 let path = std::path::Path::new(text(&a[0]));
                 // `symlink_metadata`: a link to a folder is removed as a
                 // link (the folder stays), not as a folder.
-                let is_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
-                let r = if is_dir {
-                    std::fs::remove_dir(path)
-                } else {
-                    std::fs::remove_file(path)
-                };
+                let r = blocking(|| {
+                    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                        std::fs::remove_dir(path)
+                    } else {
+                        std::fs::remove_file(path)
+                    }
+                });
                 match r {
                     Ok(()) => self.ok(Value::Unit),
                     Err(e) => self.err(Value::str(&io_error(e, text(&a[0])))),
@@ -705,7 +714,7 @@ impl Interpreter {
                 if !(0.0..=1e9).contains(&s) {
                     return Err(rt(format!("can't sleep for {s} seconds"), span));
                 }
-                std::thread::sleep(std::time::Duration::from_secs_f64(s));
+                blocking(|| std::thread::sleep(std::time::Duration::from_secs_f64(s)));
                 Value::Unit
             }
 
@@ -721,22 +730,23 @@ impl Interpreter {
                 if cells.is_empty() {
                     return Err(rt("`await_any` needs at least one future", span));
                 }
-                // Check them all, then wait a little; most pods take far
-                // longer than this loop.
-                loop {
-                    if let Some(i) = cells.iter().position(|c| c.is_done()) {
-                        let v = self.await_future(&cells[i], span)?;
-                        return Ok(pair(Value::Int(i as i64), v));
-                    }
-                    cells[0].wait_done_for(std::time::Duration::from_millis(1));
-                }
+                // This never runs one of them here, as `await` does:
+                // another could be done first.
+                let i = match cells.iter().position(|c| c.is_done()) {
+                    Some(i) => i,
+                    None => blocking(|| FutureCell::wait_any(&cells)),
+                };
+                let v = self.await_future(&cells[i], span)?;
+                pair(Value::Int(i as i64), v)
             }
             Extern::PodsAwaitTimeout => {
                 let Value::Future(cell) = &a[0] else {
                     return Err(rt("`await_timeout` needs a future", span));
                 };
                 let s = float(&a[1]).max(0.0);
-                if cell.wait_done_for(std::time::Duration::from_secs_f64(s.min(1e9))) {
+                // Doesn't run the pod here, which could take longer.
+                let limit = std::time::Duration::from_secs_f64(s.min(1e9));
+                if cell.is_done() || blocking(|| cell.wait_done_for(limit)) {
                     let v = self.await_future(cell, span)?;
                     self.some(v)
                 } else {

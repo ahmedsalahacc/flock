@@ -1,0 +1,9 @@
+// limit: 10s
+// Tiny pods: awaited one at a time, started all at once, and started by
+// pods. With a thread for each, about 23 s in a debug build instead of 1.
+fn inc(x: int) -> int { return x + 1 }
+fn sum(n: int) -> int { return fold(map(0..n, (i) => pod[thread] inc(i)), 0, (t, p) => t + await p) }
+var n = 0
+while n < 100000 { n = await pod[thread] inc(n) }
+show(n, sum(100000))
+show(fold(map(0..1000, (i) => pod[thread] sum(100)), 0, (t, p) => t + await p))

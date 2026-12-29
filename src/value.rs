@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::ast::{FnDef, PodKind, StructLayout};
 use crate::error::{FlockError, Span};
+use crate::interp::pool::Task;
 
 /// A string value: shared text, plus whether it's all ASCII, so `len(s)`
 /// and `s[i]` are O(1) for ASCII text instead of walking the characters.
@@ -139,6 +140,26 @@ pub struct FutureCell {
     on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
     awaited: AtomicBool,
+    /// The pod, until it runs; then this stays, but is empty. (Freeing it when
+    /// the pod is done, on another thread than the one that made it, costs
+    /// 2 µs for each pod.)
+    task: Mutex<Option<Arc<Task>>>,
+    /// Who wants to know when the pod is done.
+    waiters: Mutex<Vec<Waiter>>,
+}
+
+/// Told once when a pod is done.
+enum Waiter {
+    /// An `await_any`.
+    Thread(Arc<Signal>),
+    /// A pod that has the future as an argument.
+    Pod(Arc<Task>),
+}
+
+#[derive(Default)]
+struct Signal {
+    given: Mutex<bool>,
+    changed: Condvar,
 }
 
 /// What a future holds once its pod is done.
@@ -160,7 +181,88 @@ impl FutureCell {
             on_gpu: Mutex::new(None),
             ready: Condvar::new(),
             awaited: AtomicBool::new(false),
+            task: Mutex::new(None),
+            waiters: Mutex::default(),
         }
+    }
+
+    /// The pod exists now.
+    pub fn set_task(&self, task: Arc<Task>) {
+        *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+    }
+
+    pub fn task(&self) -> Option<Arc<Task>> {
+        self.task.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Tells `task`, which has this future as an argument, when it's done.
+    /// False if it's done already.
+    pub fn tell_pod(&self, task: &Arc<Task>) -> bool {
+        self.add_waiter(|| Waiter::Pod(task.clone()))
+    }
+
+    /// How many are waiting to be told.
+    #[cfg(test)]
+    pub fn waiters(&self) -> usize {
+        self.waiters.lock().unwrap().len()
+    }
+
+    /// Someone passes on what this pod returns, or its error.
+    pub fn set_awaited(&self) {
+        self.awaited.store(true, Ordering::Relaxed);
+    }
+
+    /// False if the pod is done already. No signal gets lost: the result is
+    /// stored before `done` looks at the waiters.
+    fn add_waiter(&self, waiter: impl FnOnce() -> Waiter) -> bool {
+        let mut waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_done() {
+            return false;
+        }
+        waiters.push(waiter());
+        true
+    }
+
+    /// The result is there: tells everyone who waits for it.
+    fn done(&self) {
+        self.ready.notify_all();
+        let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|e| e.into_inner()));
+        for waiter in waiters {
+            match waiter {
+                Waiter::Thread(signal) => {
+                    *signal.given.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    signal.changed.notify_one();
+                }
+                // Only queues it, so a long chain of pods doesn't nest.
+                Waiter::Pod(task) => crate::interp::pool::argument_done(&task),
+            }
+        }
+    }
+
+    /// Waits until one of `cells` is done: the first of those that are.
+    pub fn wait_any(cells: &[Arc<FutureCell>]) -> usize {
+        let first = || cells.iter().position(|c| c.is_done());
+        let signal = Arc::new(Signal::default());
+        let all_wait = cells
+            .iter()
+            .all(|c| c.add_waiter(|| Waiter::Thread(signal.clone())));
+        if all_wait {
+            let given = signal.given.lock().unwrap_or_else(|e| e.into_inner());
+            drop(
+                signal
+                    .changed
+                    .wait_while(given, |given| !*given)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+        }
+        // The others may take long, and be waited for many times.
+        for c in cells {
+            c.waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|w| !matches!(w, Waiter::Thread(s) if Arc::ptr_eq(s, &signal)));
+        }
+        first().expect("one is done")
     }
 
     /// Called by the pod when it finishes. Only the first result counts.
@@ -174,7 +276,8 @@ impl FutureCell {
         if slot.is_none() && !on_gpu {
             *slot = Some(r);
         }
-        self.ready.notify_all();
+        drop(slot);
+        self.done();
     }
 
     /// Called by a `pod[gpu]` once its work is submitted.
@@ -183,20 +286,32 @@ impl FutureCell {
         if slot.is_none() {
             *self.on_gpu.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
         }
-        self.ready.notify_all();
+        drop(slot);
+        self.done();
     }
 
     /// Has the pod finished (its result, or its GPU work, is in)?
     pub fn is_done(&self) -> bool {
-        self.result
+        // In this order: while the result is read back from the GPU,
+        // `result` stays locked.
+        self.on_gpu
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
             || self
-                .on_gpu
+                .result
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some()
+    }
+
+    /// For an `await` that doesn't have to wait: the result, if it's there.
+    pub fn value_now(&self) -> Option<Result<Value, FlockError>> {
+        let r = self.result.try_lock().ok()?.clone();
+        if r.is_some() {
+            self.awaited.store(true, Ordering::Relaxed);
+        }
+        r
     }
 
     /// Waits up to `limit` for the pod to finish; true if it has.
@@ -266,6 +381,14 @@ impl FutureCell {
 
     pub fn was_awaited(&self) -> bool {
         self.awaited.load(Ordering::Relaxed)
+    }
+
+    /// Did the pod fail? Doesn't wait, also not for a result that is being
+    /// read back from the GPU.
+    pub fn has_failed(&self) -> bool {
+        // Not both locks at once: see `complete_if_empty`.
+        let on_gpu = self.on_gpu.lock().is_ok_and(|g| g.is_some());
+        !on_gpu && self.error().is_some()
     }
 
     /// The error, if the pod finished with one.
@@ -1082,6 +1205,48 @@ impl fmt::Debug for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A future that takes long can be in many `await_any` calls: none leaves
+    // anything behind in it.
+    #[test]
+    fn wait_any_cleans_up() {
+        let new = |id| {
+            let span = Span::new(1, 1, 1);
+            Arc::new(FutureCell::new(id, PodKind::Thread, span, "f".into()))
+        };
+        let long = new(0);
+        for i in 0..100 {
+            let cells = [long.clone(), new(1), new(2)];
+            std::thread::scope(|s| {
+                s.spawn(|| cells[1 + i % 2].complete_if_empty(Ok(Value::Unit)));
+                assert_eq!(FutureCell::wait_any(&cells), 1 + i % 2);
+            });
+        }
+        assert_eq!(long.waiters.lock().unwrap().len(), 0);
+        // The first of those that are done.
+        let done = [long, new(1), new(2)];
+        done[2].complete_if_empty(Ok(Value::Unit));
+        done[1].complete_if_empty(Ok(Value::Unit));
+        assert_eq!(FutureCell::wait_any(&done), 1);
+    }
+
+    // Finishing a pod takes both of its locks. Whoever asks takes them in
+    // the other order, so must not hold the first while taking the second.
+    #[test]
+    fn asking_a_future_while_it_finishes_doesnt_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cell = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
+            std::thread::scope(|s| {
+                s.spawn(|| (0..300_000).for_each(|_| cell.complete_if_empty(Ok(Value::Unit))));
+                s.spawn(|| {
+                    (0..300_000).for_each(|_| assert!(!cell.is_done() || !cell.has_failed()))
+                });
+            });
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok());
+    }
 
     #[test]
     fn format_spec_parts() {
