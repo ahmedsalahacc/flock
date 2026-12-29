@@ -301,6 +301,12 @@ impl Interpreter {
         self.thread_id = pod_id;
         self.frames.truncate(1);
         for (slot, v) in globals {
+            if slot as usize >= self.globals.len() {
+                return Err(FlockError::runtime(
+                    format!("bad isolated pod request: there is no constant {slot}"),
+                    span,
+                ));
+            }
             self.set_global(slot, v);
         }
         self.call_value(f, args, span)

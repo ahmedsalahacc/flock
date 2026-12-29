@@ -154,16 +154,6 @@ impl TypeTable {
         Ty::Var(self.vars.len() as u32 - 1)
     }
 
-    /// Adds what `later`, a changed copy of this table, has more, at the same
-    /// numbers. What this table already knew stays as it was.
-    pub fn keep_numbers(&mut self, later: TypeTable) {
-        self.vars
-            .extend(later.vars.into_iter().skip(self.vars.len()));
-        self.structs = later.structs;
-        self.enums = later.enums;
-        self.params = later.params;
-    }
-
     /// A new type parameter called `name`.
     pub fn new_param(&mut self, name: &str) -> u32 {
         self.params.push(name.to_string());

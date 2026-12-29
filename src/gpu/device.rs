@@ -837,7 +837,13 @@ impl std::fmt::Debug for Kernels {
 pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
     let gpu = gpu()?;
     // Any GPU error while setting up becomes an error at `await`.
-    let (resident, call) = gpu.guarded(|| submit(gpu, gf, args))?;
+    let (resident, call) = gpu.guarded(|| {
+        submit(gpu, gf, args).inspect_err(|_| {
+            // The arguments may have been uploaded already. The queue keeps
+            // them until the next submission, which can be a long time.
+            gpu.queue.submit([]);
+        })
+    })?;
     let moved = call.moved;
     gpu.keep(Some(gf), call);
     Ok((resident, moved))

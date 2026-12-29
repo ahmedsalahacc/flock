@@ -223,6 +223,78 @@ show(clock() - start < 2.5, await slow)
     );
 }
 
+// Pods that compute for long, or without end, don't keep others from
+// starting: every pod had a thread of its own before the pool. (Review of
+// #87: these hung, or gave the result of a slow pod.)
+#[test]
+fn busy_pods_dont_keep_others_from_starting() {
+    check(
+        "endless",
+        "import std.time
+import std.pods
+fn endless() -> int { while true { }
+return 0 }
+fn quick(x: int) -> int { return x }
+fn begin(n: int) -> int { for i in 0..n { let _ = pod[thread] endless() }
+return n }
+// More of them than threads, and started by a pod too.
+let a = begin(max(4, pods.cores() + 1))
+let b = await pod[thread] begin(3)
+time.sleep(0.2)
+show(await pod[thread] quick(7))
+// Also once the main program computes itself.
+let later = pod[thread] quick(8)
+let end = clock() + 0.5
+while clock() < end { }
+show(pods.await_timeout(later, 0.0))
+let start = clock()
+show(fold(map(0..200, (i) => pod[thread] quick(i)), 0, (n, p) => n + await p), clock() - start < 5.0)
+exit(0)
+",
+        "7\nSome(8)\n19900 true",
+    );
+    // These run pods all the time, but always the ones they await.
+    check(
+        "busy-inline",
+        "import std.pods
+fn quick(x: int) -> int { return x }
+fn spin() -> int { var n = 0
+while true { n = await pod[thread] quick(n) }
+return 0 }
+for i in 0..4 { let _ = pod[thread] spin() }
+show(pods.await_timeout(pod[thread] quick(5), 20.0))
+exit(0)
+",
+        "Some(5)",
+    );
+    check(
+        "busy-any",
+        "import std.pods
+fn busy(seconds: float) -> float {
+  let end = clock() + seconds
+  while clock() < end { }
+  return seconds
+}
+let all = [pod[thread] busy(3.0), pod[thread] busy(3.0), pod[thread] busy(3.0), pod[thread] busy(0.0)]
+show(pods.await_any(all))
+",
+        "(3, 0.0)",
+    );
+    check(
+        "busy-timeout",
+        "import std.pods
+fn busy(seconds: float, x: int) -> int {
+  let end = clock() + seconds
+  while clock() < end { }
+  return x
+}
+for i in 0..3 { show(pods.await_timeout(pod[thread] busy(3.0, i), 0.05)) }
+show(pods.await_timeout(pod[thread] busy(0.0, 42), 1.0))
+",
+        "None\nNone\nNone\nSome(42)",
+    );
+}
+
 #[test]
 fn a_pod_that_reads_input_doesnt_hold_up_others() {
     for run in RUNS {
@@ -464,11 +536,12 @@ fn pods_share_a_few_threads() {
     let one_by_one = "fn inc(x: int) -> int { return x + 1 }
 var n = 0
 while n < 5000 { n = await pod[thread] inc(n) }";
-    assert!(threads_started(one_by_one) <= cores);
+    // (And one that watches the queue.)
+    assert!(threads_started(one_by_one) <= cores + 1);
     let all_at_once = "fn inc(x: int) -> int { return x + 1 }
 let pods = map(0..5000, (i) => pod[thread] inc(i))
 let n = fold(pods, 0, (n, p) => n + await p)";
-    assert!(threads_started(all_at_once) <= cores);
+    assert!(threads_started(all_at_once) <= cores + 1);
     let recursive = "fn fib(n: int) -> int {
   if n < 2 { return n }
   let a = pod[thread] fib(n - 1)
@@ -484,7 +557,7 @@ fn nap(i: int) -> int { time.sleep(0.05)
 return i }
 for i in 0..20 { let _ = map(map(0..4, (i) => pod[thread] nap(i)), (p) => await p) }";
     let started = threads_started(naps);
-    assert!(started <= 4 + cores, "{started} threads");
+    assert!(started <= 5 + cores, "{started} threads");
 
     // Each pod that waited for its argument held a thread: 252 here.
     let chain = "import std.time
@@ -495,5 +568,5 @@ var f = pod[thread] slow()
 for i in 0..1000 { f = pod[thread] inc(f) }
 let n = await f";
     let started = threads_started(chain);
-    assert!(started <= cores + 1, "{started} threads");
+    assert!(started <= cores + 2, "{started} threads");
 }

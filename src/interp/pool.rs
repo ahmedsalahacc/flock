@@ -8,20 +8,29 @@
 //!   waiting thread's stack (`run_here`).
 //! - A thread that has to wait for anything else says so ([`blocking`]), and
 //!   the pool lets another thread run in its place.
+//! - Pods that compute for a long time don't keep others from starting:
+//!   when nothing has left the queue for a moment (`PATIENCE`), other
+//!   threads take the places of those that run, again and again while that
+//!   lasts (`Shared::watch`).
 //!
 //! # Why nothing can hang
 //!
 //! 1. *A pod in the queue gets a thread.* While the queue isn't empty,
-//!    either `max` threads are running (not [`blocking`]), or one is being
-//!    woken or started: `staff` is called wherever that could stop being
-//!    true, when a pod is added and when a thread stops running pods.
-//!    Every wait in a pod is inside `blocking`: for a pod, a slot, the GPU,
-//!    a file, input, a process, the clock. Running threads take pods until
-//!    the queue is empty. If a thread can't be started and none is running,
-//!    the pods in the queue fail with that error.
+//!    either `max` threads have a place (they run, and aren't in
+//!    `blocking`), or one is being woken or started: `staff` is called
+//!    wherever that could stop being true, when a pod is added and when a
+//!    thread gives up its place. A thread with a place gives it up when its
+//!    pod waits, or takes the next pod when it ends. If its pod does
+//!    neither, because it computes for long or without end, the watching
+//!    thread takes the place away. So the front of the queue always moves,
+//!    until `MAX_LONG` threads compute without a place; from then on, pods
+//!    wait until one of those ends. If a thread can't be started and none
+//!    is running, the pods in the queue fail with that error.
+//!    Every wait in a pod is inside `blocking`: for a pod, the GPU, a file,
+//!    input, a process, the clock.
 //! 2. *A pod can start, and go on.* If it isn't in the queue, it waits for
 //!    its arguments, and the last one that is done puts it there. Once it
-//!    runs, its thread goes on or waits for a pod. What's left is a
+//!    runs, it computes, or waits for a pod. What's left is a
 //!    circle: pods that wait for each other. A pod can only wait for a
 //!    future it was given or made itself. One it was given was made before
 //!    the pod was, and no pod can get hold of its own future, so waiting
@@ -38,6 +47,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use super::pods::Pod;
 use crate::value::FutureCell;
@@ -49,6 +59,18 @@ pub const POD_STACK_SIZE: usize = crate::STACK_SIZE;
 /// A thread that has used more stack than this ends when its pod is done,
 /// which gives the memory back.
 const KEEP_STACK: usize = 4 << 20;
+
+/// When nothing has left the queue for this long, the pods that run now
+/// don't count any more, and others start.
+const PATIENCE: Duration = Duration::from_millis(10);
+
+/// The same while `await`s still run pods that they took from the queue.
+/// Those pods end, so it's no hurry, but the front of the queue has to move
+/// too.
+const PATIENCE_INLINE: u32 = 10; // times `PATIENCE`
+
+/// The most threads that compute without a place (see `PATIENCE`).
+const MAX_LONG: usize = 1000;
 
 /// A pod that may still be waiting for a thread: whoever takes it out runs
 /// it. Held by the queue and by the pod's future.
@@ -88,6 +110,8 @@ struct Shared {
     max: usize,
     state: Mutex<State>,
     wake: Condvar,
+    /// Ends the watching thread's wait when the pool is closed.
+    closing: Condvar,
 }
 
 #[derive(Default)]
@@ -97,9 +121,23 @@ struct State {
     queue: VecDeque<Arc<Task>>,
     /// About how many tasks in `queue` are empty.
     taken: usize,
-    /// Threads that run or look for a pod, and aren't in `blocking`. Also
-    /// the main program's while it runs a pod (see `run_here`).
+    /// Threads that have a place: they run or look for a pod, and aren't in
+    /// `blocking`. Also the main program's while it runs a pod (see
+    /// `run_here`).
     running: usize,
+    /// Goes up when the watching thread takes all places away. A thread that
+    /// got its place before that doesn't have it any more.
+    round: u64,
+    /// Threads that lost their place that way, and still run the same pod.
+    long: usize,
+    /// How many tasks were taken from the front of the queue so far.
+    left: u64,
+    /// How many pods an `await` took out of their tasks.
+    inline: u64,
+    /// Is a thread watching the queue, or asked to?
+    watching: bool,
+    /// An idle thread should start watching.
+    watch_wanted: bool,
     /// Threads with nothing to do.
     idle: usize,
     /// Idle threads that were told to run (counted in `running` already),
@@ -124,6 +162,8 @@ struct ThisThread {
     stack: Cell<Option<usize>>,
     /// For a pool thread, its pool.
     pool: RefCell<Option<Arc<Shared>>>,
+    /// The round in which it got its place (see `State`).
+    round: Cell<u64>,
     /// Is it inside `blocking`?
     blocked: Cell<bool>,
     /// Did it use a lot of stack?
@@ -135,6 +175,7 @@ thread_local! {
         ThisThread {
             stack: Cell::new(None),
             pool: RefCell::new(None),
+            round: Cell::new(0),
             blocked: Cell::new(false),
             deep: Cell::new(false),
         }
@@ -181,7 +222,7 @@ pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
     impl Drop for Back {
         fn drop(&mut self) {
             THREAD.with(|t| t.blocked.set(false));
-            self.0.state().running += 1;
+            self.0.state().take_place();
         }
     }
     let pool = THREAD.with(|t| {
@@ -193,7 +234,7 @@ pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
     let _back = pool.map(|p| {
         THREAD.with(|t| t.blocked.set(true));
         let mut state = p.state();
-        state.running -= 1;
+        state.give_up_place();
         p.staff(state);
         Back(p)
     });
@@ -266,7 +307,7 @@ fn run_task(task: &Task) -> bool {
     // The main program's thread is one of the `max` that run pods while it
     // runs one. If as many are at work already, it leaves the pod to them.
     // (With one more than there are cores, they'd slow each other down.)
-    if !on_pool_thread && state.running - state.called - state.starting >= pool.max {
+    if !on_pool_thread && state.computing() >= pool.max {
         return false;
     }
     let Some(pod) = task.take() else { return false };
@@ -278,13 +319,13 @@ fn run_task(task: &Task) -> bool {
         pod.run();
         return true;
     }
-    state.running += 1;
+    state.take_place();
     drop(state);
     THREAD.with(|t| *t.pool.borrow_mut() = Some(pool.clone()));
     pod.run();
     THREAD.with(|t| *t.pool.borrow_mut() = None);
     let mut state = pool.state();
-    state.running -= 1;
+    state.give_up_place();
     pool.staff(state);
     true
 }
@@ -313,6 +354,7 @@ impl Pool {
             max,
             state: Mutex::default(),
             wake: Condvar::new(),
+            closing: Condvar::new(),
         }))
     }
 
@@ -332,12 +374,42 @@ impl Drop for Pool {
     fn drop(&mut self) {
         self.0.state().closed = true;
         self.0.wake.notify_all();
+        self.0.closing.notify_all();
     }
 }
 
 impl State {
+    /// The threads that have a place, without those that haven't woken up.
+    fn computing(&self) -> usize {
+        self.running - self.called - self.starting
+    }
+
+    /// This thread runs pods now, or goes on after a wait.
+    fn take_place(&mut self) {
+        self.running += 1;
+        THREAD.with(|t| t.round.set(self.round));
+    }
+
+    /// This thread waits, or stops. (It may have lost its place already.)
+    fn give_up_place(&mut self) {
+        if THREAD.with(|t| t.round.get()) == self.round {
+            self.running -= 1;
+        } else {
+            self.long -= 1;
+        }
+    }
+
+    /// This thread's pod is done. If it took long, it needs a new place.
+    fn renew_place(&mut self) {
+        if THREAD.with(|t| t.round.get()) != self.round {
+            self.long -= 1;
+            self.take_place();
+        }
+    }
+
     /// An `await` took the pod out of `task`.
     fn forget(&mut self, task: &Task) {
+        self.inline += 1;
         if self.queue.back().is_some_and(|t| std::ptr::eq(&**t, task)) {
             self.queue.pop_back();
             return;
@@ -356,40 +428,39 @@ impl Shared {
     }
 
     /// Makes sure that the queue is being worked on: calls or starts a
-    /// thread if fewer than `max` are running. One is enough, because it's
-    /// called for each pod added and each thread that stops running.
+    /// thread if there's a free place. One is enough, because it's called
+    /// for each pod added and each place given up. If there's none, a thread
+    /// has to watch how long that lasts.
     fn staff<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) {
-        if state.queue.is_empty() || state.running >= self.max || state.giving_up {
+        if state.queue.is_empty() || state.giving_up {
+            return;
+        }
+        if state.running >= self.max {
+            if !state.watching {
+                state.watching = true;
+                if state.idle > state.called {
+                    state.watch_wanted = true;
+                    self.wake.notify_one();
+                } else if self.start_thread(&mut state, true).is_err() {
+                    state.watching = false; // the next call tries again
+                }
+            }
             return;
         }
         state.running += 1;
-        if state.idle > state.called {
+        if state.idle > state.called + state.watch_wanted as usize {
             state.called += 1;
             drop(state);
             self.wake.notify_one();
             return;
         }
-        let pool = self.clone();
-        let thread = std::thread::Builder::new()
-            .name("flock-pods".into())
-            .stack_size(POD_STACK_SIZE);
-        #[cfg(test)]
-        let thread = match state.no_threads {
-            true => thread.stack_size(usize::MAX / 4),
-            false => thread,
-        };
-        let thread = thread.spawn(move || pool.work());
-        let error = match thread {
-            Ok(_) => {
-                state.started += 1;
-                state.starting += 1;
-                return;
-            }
-            Err(e) => e,
+        let Err(error) = self.start_thread(&mut state, false) else {
+            state.starting += 1;
+            return;
         };
         state.running -= 1;
-        if state.running > 0 {
-            return; // the others will get to it
+        if state.running + state.long > 0 {
+            return; // others will get to it when their pods end
         }
         // Every thread waits, maybe for one of these pods. A pod that fails
         // can put others in the queue (it's their argument), which comes
@@ -406,51 +477,140 @@ impl Shared {
         state.giving_up = false;
     }
 
-    /// What a pool thread does (it's counted in `running` from the start).
-    fn work(self: Arc<Self>) {
+    fn start_thread(self: &Arc<Self>, state: &mut State, watches: bool) -> std::io::Result<()> {
+        let pool = self.clone();
+        let thread = std::thread::Builder::new()
+            .name("flock-pods".into())
+            .stack_size(POD_STACK_SIZE);
+        #[cfg(test)]
+        let thread = match state.no_threads {
+            true => thread.stack_size(usize::MAX / 4),
+            false => thread,
+        };
+        thread.spawn(move || pool.work(watches))?;
+        state.started += 1;
+        Ok(())
+    }
+
+    /// Watches the queue until it's empty. If nothing leaves it for a
+    /// moment, though all places are taken, the pods that have them compute
+    /// for long. Other threads then get their places: as many pods can
+    /// start again as there are places.
+    ///
+    /// Only one thread does this, and only while pods are in the queue. It
+    /// looks once more before it stops, so a program that fills and empties
+    /// the queue all the time doesn't wake it each time.
+    fn watch<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        let mut was_empty = false;
+        let mut waited = 0;
+        while !state.closed {
+            let (left, inline) = (state.left, state.inline);
+            state = self
+                .closing
+                .wait_timeout_while(state, PATIENCE, |s| !s.closed)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            if state.queue.is_empty() {
+                if was_empty {
+                    break;
+                }
+                was_empty = true;
+                continue;
+            }
+            was_empty = false;
+            if state.left != left || state.long >= MAX_LONG {
+                waited = 0;
+                continue;
+            }
+            waited += 1;
+            if state.inline != inline && waited < PATIENCE_INLINE {
+                continue;
+            }
+            waited = 0;
+            // The threads being woken or started keep their places.
+            let computing = state.computing();
+            state.long += computing;
+            state.running -= computing;
+            state.round += 1;
+            for _ in 0..self.max.min(state.queue.len()) {
+                self.staff(state);
+                state = self.state();
+            }
+        }
+        state.watching = false;
+        state
+    }
+
+    /// What a pool thread does. A new one watches the queue first, or has a
+    /// place already.
+    fn work(self: Arc<Self>, mut watches: bool) {
         has_big_stack();
         THREAD.with(|t| *t.pool.borrow_mut() = Some(self.clone()));
         let mut state = self.state();
-        state.starting -= 1;
+        if !watches {
+            state.starting -= 1;
+        }
         loop {
-            // After a wait there can be more than `max`: some stop here.
-            if state.running <= self.max {
-                if let Some(task) = state.queue.pop_front() {
-                    drop(state);
-                    match task.take() {
-                        Some(pod) => {
-                            drop(task);
-                            pod.run();
-                            state = self.state();
-                        }
-                        None => {
-                            state = self.state();
-                            state.taken = state.taken.saturating_sub(1);
-                        }
-                    }
-                    if THREAD.with(|t| t.deep.get()) {
-                        state.running -= 1;
-                        self.staff(state);
-                        return;
-                    }
-                    continue;
+            if watches {
+                state = self.watch(state);
+            } else {
+                // Its place was taken when it was called or started.
+                THREAD.with(|t| t.round.set(state.round));
+                state = self.run_pods(state);
+                state.give_up_place();
+                if THREAD.with(|t| t.deep.get()) {
+                    self.staff(state);
+                    return;
                 }
             }
-            state.running -= 1;
             // Keep some more than `max`, for programs that wait a lot.
             if state.closed || state.idle >= self.max * 4 {
                 return;
             }
             state.idle += 1;
-            while state.called == 0 {
+            while state.called == 0 && !state.watch_wanted {
                 if state.closed {
                     return;
                 }
                 state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
-            state.called -= 1;
             state.idle -= 1;
+            watches = state.called == 0;
+            if watches {
+                state.watch_wanted = false;
+            } else {
+                state.called -= 1;
+            }
         }
+    }
+
+    /// Runs pods until there are none, or too many threads run them (which
+    /// happens after a wait), or a pod has used a lot of stack.
+    fn run_pods<'a>(
+        self: &'a Arc<Self>,
+        mut state: MutexGuard<'a, State>,
+    ) -> MutexGuard<'a, State> {
+        while state.running <= self.max && !THREAD.with(|t| t.deep.get()) {
+            let Some(task) = state.queue.pop_front() else {
+                break;
+            };
+            state.left += 1;
+            drop(state);
+            match task.take() {
+                Some(pod) => {
+                    drop(task);
+                    pod.run();
+                    state = self.state();
+                    state.renew_place();
+                }
+                None => {
+                    state = self.state();
+                    state.taken = state.taken.saturating_sub(1);
+                    state.renew_place();
+                }
+            }
+        }
+        state
     }
 }
 

@@ -1,0 +1,46 @@
+// limit: 20s
+// #85 review: as in loop_exit_in_expression.flk, for `match` arms, structs
+// and tuples, and for loops at the top level.
+
+struct P { xs: [int], n: int }
+
+fn use(xs: [int], v: int) -> int { return v + len(xs) }
+
+fn in_match(n: int) -> int {
+  var xs: [int] = []
+  var t = 0
+  for i in 0..n {
+    xs = push(xs, i)
+    t = t + use(xs, match get({1: 1}, i) { Some(v) => v, None => continue })
+  }
+  return t + len(xs)
+}
+
+fn subject(n: int) -> int {
+  var xs: [int] = []
+  for i in 0..n {
+    xs = push(xs, i)
+    match (xs, i) { (_, 0) => {}, _ => { continue } }
+  }
+  return len(xs)
+}
+
+fn in_struct(n: int) -> int {
+  var xs: [int] = []
+  for i in 0..n {
+    xs = push(xs, i)
+    let p = P { xs: xs, n: if i >= 0 { continue } else { 1 } }
+    let q = (xs, if i >= 0 { continue } else { 1 })
+  }
+  return len(xs)
+}
+
+show(in_match(200_000), subject(200_000), in_struct(200_000))
+
+var top = [0]
+var t = 0
+for i in 0..200_000 {
+  top = push(top, i)
+  t = t + use(top, if i > 0 { continue } else { 1 })
+}
+show(len(top), t)

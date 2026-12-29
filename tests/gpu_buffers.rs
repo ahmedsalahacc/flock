@@ -93,3 +93,45 @@ for i in 0..60 {
     assert!(after.unused_bytes <= 128 << 20, "{after:?}");
     assert!(after.unused <= 256, "{after:?}");
 }
+
+/// The memory this process uses now, in MB.
+#[cfg(target_os = "linux")]
+fn memory_mb() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap()
+        / 1024
+}
+
+/// Calls that fail after their arguments were uploaded kept all of it in
+/// memory until a later call succeeded (review of #83).
+#[cfg(target_os = "linux")]
+#[test]
+fn failing_calls_take_bounded_memory() {
+    let Some((gpu, _turn)) = take_gpu() else {
+        return;
+    };
+    let failing = |n: usize| {
+        let source = format!(
+            "fn dot(xs: [f32], ys: [f32]) -> f32 {{ return reduce(zip_with(xs, ys, (x, y) => x * y), (a, b) => a + b) }}
+let short: [f32] = [1, 2]
+let base = map(0..200_000, (i) => f32(i))
+for i in 0..{n} {{
+  let xs = push(base, f32(i))   // a new array each time
+  let r = await pod[gpu] dot(xs, short) else f32(-1.0)
+  assert(r == f32(-1.0))
+}}"
+        );
+        run(gpu, &source);
+    };
+    failing(20);
+    let before = memory_mb();
+    failing(300);
+    let grown = memory_mb().saturating_sub(before);
+    eprintln!("300 failing calls: {grown} MB more");
+    assert!(grown < 100, "300 failing calls left {grown} MB");
+}
