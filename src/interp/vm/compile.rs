@@ -11,6 +11,9 @@ pub(super) struct Unsupported;
 
 type C<T> = Result<T, Unsupported>;
 
+/// How many elements of an array literal are put together at once.
+const ARRAY_PART: usize = 32;
+
 struct Compiler<'a> {
     code: Code,
     globals: &'a [Value],
@@ -21,8 +24,10 @@ struct Compiler<'a> {
 }
 
 /// Jumps to patch when the loop's end is known.
-#[derive(Default)]
 struct Loop {
+    /// The first temporary free in its body. Those from here on belong to
+    /// expressions that `break` and `continue` leave unfinished.
+    temporaries: usize,
     breaks: Vec<usize>,
     continues: Vec<usize>,
 }
@@ -190,7 +195,7 @@ impl<'a> Compiler<'a> {
                 let c = self.operand(cond)?;
                 let done = self.emit(Op::JumpIfNot(c, 0), cond.span);
                 self.next = mark;
-                self.loops.push(Loop::default());
+                self.start_loop();
                 self.block(body, None)?;
                 self.emit(Op::Jump(start as u32), s.span);
                 self.land(done);
@@ -211,7 +216,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Iter(t), iter.span);
                 let enter = self.emit(Op::Jump(0), s.span);
                 let start = self.here();
-                self.loops.push(Loop::default());
+                self.start_loop();
                 self.block(body, None)?;
                 let l = self.loops.pop().expect("this loop");
                 self.land(enter);
@@ -220,8 +225,16 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Next(t, reg(*slot as usize)?, back), s.span);
                 l.breaks.iter().for_each(|&j| self.land(j));
                 self.emit(Op::Clear(t), s.span);
+                self.emit(Op::Clear(t + 1), s.span);
             }
             StmtKind::Break | StmtKind::Continue => {
+                // `f(xs, if done { break } else { 1 })`: `xs` is already in
+                // a temporary. Left there, the next change to it would copy
+                // the whole array.
+                let first = self.loops.last().ok_or(Unsupported)?.temporaries;
+                for t in first..self.next {
+                    self.emit(Op::Clear(reg(t)?), s.span);
+                }
                 let j = self.emit(Op::Jump(0), s.span);
                 let l = self.loops.last_mut().ok_or(Unsupported)?;
                 match s.kind {
@@ -244,6 +257,14 @@ impl<'a> Compiler<'a> {
         }
         self.next = mark;
         Ok(())
+    }
+
+    fn start_loop(&mut self) {
+        self.loops.push(Loop {
+            temporaries: self.next,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
     }
 
     fn assign(&mut self, target: &Expr, value: &Expr) -> C<()> {
@@ -428,6 +449,12 @@ impl<'a> Compiler<'a> {
         Ok(first)
     }
 
+    /// Evaluates keys and values into new temporaries.
+    fn entries(&mut self, entries: &[(Expr, Expr)]) -> C<Reg> {
+        let all: Vec<&Expr> = entries.iter().flat_map(|(k, v)| [k, v]).collect();
+        self.temps(&all)
+    }
+
     fn constant(&mut self, v: Value, d: Reg, span: Span) -> C<()> {
         self.code.consts.push(v);
         let k = index16(self.code.consts.len() - 1)?;
@@ -475,8 +502,25 @@ impl<'a> Compiler<'a> {
                 Res::Unresolved => return Err(Unsupported),
             },
             ExprKind::Array(items) => {
-                let first = self.temps(items)?;
-                self.emit(Op::Array(d, first, index16(items.len())?), span);
+                // A few at a time, so that a long one doesn't need as many
+                // registers: a call clears all of its registers.
+                let mut parts = items.chunks(ARRAY_PART);
+                let t = if items.len() > ARRAY_PART {
+                    self.temp()?
+                } else {
+                    d
+                };
+                let first = self.temps(parts.next().unwrap_or_default())?;
+                let n = items.len().min(ARRAY_PART) as u16;
+                self.emit(Op::Array(t, first, n), span);
+                for part in parts {
+                    self.next = first as usize;
+                    self.temps(part)?;
+                    self.emit(Op::Extend(t, first, part.len() as u16), span);
+                }
+                if t != d {
+                    self.emit(Op::Move(d, t), span);
+                }
             }
             ExprKind::Unary(op, a) => {
                 let a = self.operand(a)?;
@@ -557,9 +601,24 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Interp(d, first, index16(pieces.len())?), span);
             }
             ExprKind::MapLit(entries) => {
-                let all: Vec<&Expr> = entries.iter().flat_map(|(k, v)| [k, v]).collect();
-                let first = self.temps(&all)?;
-                self.emit(Op::Map(d, first, index16(entries.len())?), span);
+                // In parts, like an array.
+                let mut parts = entries.chunks(ARRAY_PART);
+                let t = if entries.len() > ARRAY_PART {
+                    self.temp()?
+                } else {
+                    d
+                };
+                let first = self.entries(parts.next().unwrap_or_default())?;
+                let n = entries.len().min(ARRAY_PART) as u16;
+                self.emit(Op::Map(t, first, n), span);
+                for part in parts {
+                    self.next = first as usize;
+                    self.entries(part)?;
+                    self.emit(Op::Entries(t, first, part.len() as u16), span);
+                }
+                if t != d {
+                    self.emit(Op::Move(d, t), span);
+                }
             }
             ExprKind::Field { target, index, .. } => {
                 let t = self.operand(target)?;
