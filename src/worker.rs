@@ -74,7 +74,10 @@ pub fn run_worker() -> ExitCode {
     // Something is wrong with the messages, not with the call: this process
     // can't be used any more.
     let give_up = |e: FlockError| {
-        send(wire::F_RESULT, &wire::encode_result(&Err(e)));
+        send(
+            wire::F_RESULT,
+            &wire::encode_result(&Err(e), Span::new(1, 1, 1)),
+        );
         ExitCode::FAILURE
     };
     let fail = |msg: String| FlockError::runtime(msg, Span::new(1, 1, 1));
@@ -125,15 +128,15 @@ pub fn run_worker() -> ExitCode {
         // leave a line without its end too (`io.print`).
         rt.wait_for_pods();
         rt.flush();
-        send_result(&send, result);
+        send_result(&send, result, span);
         // Waiting for the next call, hold on to nothing of this one.
         rt.end_workers();
         crate::gpu::device::free_unused_uploads();
     }
 }
 
-fn send_result(send: &impl Fn(u8, &[u8]), result: Result<Value, FlockError>) {
-    let message = wire::encode_result(&result);
+fn send_result(send: &impl Fn(u8, &[u8]), result: Result<Value, FlockError>, span: Span) {
+    let message = wire::encode_result(&result, span);
     drop(result);
     send(wire::F_RESULT, &message);
 }
