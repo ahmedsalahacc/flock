@@ -69,6 +69,8 @@ pub(super) enum Op {
     Interp(Reg, Reg, u16),
     /// `d` = a map of `n` entries, each a key and its value: `(d, first, n)`
     Map(Reg, Reg, u16),
+    /// Adds the `n` entries from `first` to the map in `a`: `(a, first, n)`
+    Entries(Reg, Reg, u16),
     /// `d` = a struct of kind `k`: `(d, first, k)`
     Struct(Reg, Reg, u16),
     /// `d` = an enum value of variant `k`: `(d, first, k)`
@@ -99,6 +101,9 @@ pub(super) enum Op {
     SetGlobal(u16, Reg),
     /// The end of the top-level code: its value, leaving its variables.
     Stop(Reg),
+    /// Adds the `n` registers from `first` to the array in `a`:
+    /// `(a, first, n)`
+    Extend(Reg, Reg, u16),
     /// `d` = lambda `k` with the values it captures now.
     Lambda(Reg, u16),
     Jump(u32),
@@ -121,7 +126,8 @@ pub(super) enum Op {
     UnlessGtK(Reg, u16, u16),
     UnlessGeK(Reg, u16, u16),
     /// Gets register `t` ready for `Next`: a `for` loop goes through its
-    /// value. `t + 1` counts elements.
+    /// value. `t + 1` is where it is: the next element's index, the next
+    /// character's byte, or the last key.
     Iter(Reg),
     /// The next element of `t` goes to `var` and the loop's body, `back`
     /// instructions before the next one, runs again: `(t, var, back)`.
@@ -249,6 +255,17 @@ pub(super) struct Vm {
     /// Where the next call from outside the VM's loop starts.
     top: usize,
     callers: Vec<Caller>,
+}
+
+/// Checks `FLOCK_ENGINE`: a typo like `TREE` would run the other engine
+/// without a word.
+pub fn check_setting() -> Result<(), String> {
+    match std::env::var("FLOCK_ENGINE").as_deref() {
+        Ok("vm" | "tree" | "") | Err(_) => Ok(()),
+        Ok(other) => Err(format!(
+            "FLOCK_ENGINE is `{other}`: it can be `vm` (the default) or `tree`"
+        )),
+    }
 }
 
 /// The VM runs programs, unless `FLOCK_ENGINE=tree` asks for the reference
@@ -422,10 +439,10 @@ mod tests {
         assert!(compiled > 1000, "only {compiled} functions");
     }
 
-    /// A function too large for the VM's registers still runs.
+    /// A function with too many constants for the VM still runs.
     #[test]
     fn a_huge_function_runs_on_the_tree_walker() {
-        let items = vec!["1"; 70_000].join(", ");
+        let items = vec!["1.5"; 70_000].join(", ");
         let (_, engines) = run(&format!(
             "fn huge() -> int {{ return len([{items}]) }}
              fn main() {{ assert_eq(huge(), 70_000) }}"
@@ -438,6 +455,8 @@ mod tests {
         state: u64,
         /// Inside a lambda, which can't assign to the variables.
         lambda: bool,
+        /// Inside a loop.
+        in_loop: bool,
     }
 
     impl Random {
@@ -482,7 +501,13 @@ mod tests {
                 return self.pick(&["x", "y", "0", "1", "3", "-2", "len(xs)", "p.a", "K"]);
             }
             let d = depth - 1;
-            match self.below(16) {
+            match self.below(17) {
+                16 if self.in_loop && !self.lambda => format!(
+                    "if {} {{ {} }} else {{ {} }}",
+                    self.bool(d),
+                    self.pick(&["continue", "break"]),
+                    self.int(d)
+                ),
                 0 => format!("({} + {})", self.int(d), self.int(d)),
                 1 => format!("({} - {})", self.int(d), self.int(d)),
                 2 => format!("({} * {})", self.int(d), self.int(d)),
@@ -584,9 +609,11 @@ mod tests {
         /// The body of a loop. It keeps the arrays small: `xs = xs + xs`
         /// in nested loops would fill the memory.
         fn loop_body(&mut self, depth: usize) -> String {
+            let outer = std::mem::replace(&mut self.in_loop, true);
+            let body = self.statement(depth);
+            self.in_loop = outer;
             format!(
-                "if len(xs) + len(p.b) + len(g[0]) > 500 {{ xs = [1]\n p.b = [2]\n g[0] = [3] }}\n {}",
-                self.statement(depth)
+                "if len(xs) + len(p.b) + len(g[0]) > 500 {{ xs = [1]\n p.b = [2]\n g[0] = [3] }}\n {body}"
             )
         }
 
@@ -695,6 +722,7 @@ show(x, y, xs, g, m, o, p)
             let source = Random {
                 state: seed,
                 lambda: false,
+                in_loop: false,
             }
             .program();
             let on = |vm: bool| {
@@ -727,5 +755,84 @@ show(x, y, xs, g, m, o, p)
             ran > n / 20 && failed > n / 20,
             "{ran} ran, {failed} failed"
         );
+    }
+
+    /// A call clears all of its registers, so a long array literal must not
+    /// need one for each element.
+    #[test]
+    fn a_long_array_literal_needs_few_registers() {
+        let items: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        let (s, engines) = run(&format!(
+            "fn long() -> [int] {{ return [{}] }}
+             fn main() {{ let xs = long()
+               assert_eq(len(xs), 1000)
+               for i in 0..1000 {{ assert_eq(xs[i], i) }} }}",
+            items.join(", ")
+        ));
+        assert_eq!(engine(&engines, "long"), "bytecode");
+        let registers = s.interp.globals.iter().find_map(|v| match v {
+            Value::Func(c) if c.def.name.as_deref() == Some("long") => {
+                Some(code_of(&c.def, &[], &Variants::new())?.registers)
+            }
+            _ => None,
+        });
+        assert!(registers.unwrap() < 50, "{registers:?}");
+    }
+
+    /// The instructions of a function in `source`, as text.
+    fn instructions(source: &str, name: &str) -> String {
+        let (s, _) = run(source);
+        let code = s.interp.globals.iter().find_map(|v| match v {
+            Value::Func(c) if c.def.name.as_deref() == Some(name) => {
+                code_of(&c.def, &[], &Variants::new())
+            }
+            _ => None,
+        });
+        format!("{:?}", code.expect("called").ops)
+    }
+
+    /// `if n < 2` and `n - 1` are one instruction each.
+    #[test]
+    fn comparing_and_jumping_is_one_instruction() {
+        let ops = instructions(
+            "fn f(n: int, m: int) -> int {
+               var i = 0
+               while i < n and m != 3 { i = i + 1 }
+               if n >= m { return n - 1 }
+               return i * 2 % 7 }
+             fn main() { let _ = f(3, 4) }",
+            "f",
+        );
+        for op in [
+            "UnlessLt(",
+            "UnlessNeK(",
+            "UnlessGe(",
+            "AddK(",
+            "SubK(",
+            "MulK(",
+            "RemK(",
+        ] {
+            assert!(ops.contains(op), "no {op} in {ops}");
+        }
+        for op in ["JumpIfNot(", "Lt(", "Ge(", "Ne(", "Int(1"] {
+            assert!(
+                !ops.replace("Unless", "#").contains(&format!(" {op}")),
+                "{op} in {ops}"
+            );
+        }
+    }
+
+    /// A body too long for the 16-bit jump of `UnlessLt` still runs here.
+    #[test]
+    fn a_long_if_body_runs_on_the_vm() {
+        let lines = "x = x + 1\n".repeat(70_000);
+        let (_, engines) = run(&format!(
+            "fn long(n: int) -> int {{ var x = 0
+               if n < 5 {{ {lines} }}
+               return x }}
+             fn main() {{ assert_eq(long(1), 70_000)
+               assert_eq(long(9), 0) }}"
+        ));
+        assert_eq!(engine(&engines, "long"), "bytecode");
     }
 }

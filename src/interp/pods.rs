@@ -3,8 +3,9 @@
 use super::*;
 
 impl Interpreter {
-    /// Start `f(args)` as a pod and return its future. `waits[i]`: argument `i` is a future whose value the
-    /// function takes; the pod waits for it (the caller doesn't).
+    /// Start `f(args)` as a pod and return its future. `waits[i]`: argument
+    /// `i` is a future whose value the function takes; the pod waits for it
+    /// (the caller doesn't).
     pub(super) fn spawn(
         &mut self,
         kind: PodKind,
