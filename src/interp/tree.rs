@@ -26,7 +26,7 @@ impl Interpreter {
                 }
                 match target {
                     Res::Local(s) => self.frame()[*s as usize] = v,
-                    Res::Global(g) => self.globals[*g as usize] = v,
+                    Res::Global(g) => self.set_global(*g, v),
                     _ => {} // `let _ = ...`
                 }
                 Ok(Value::Unit)
@@ -503,12 +503,17 @@ impl Interpreter {
 }
 
 /// `let (a, (b, _)) = v`: the checker has made sure `v` has this shape.
-pub(super) fn unpack(pattern: &LetPattern, v: Value, frame: &mut [Value], globals: &mut [Value]) {
+pub(super) fn unpack(
+    pattern: &LetPattern,
+    v: Value,
+    frame: &mut [Value],
+    globals: &mut Arc<Vec<Value>>,
+) {
     match pattern {
         LetPattern::Skip => {}
         LetPattern::Name { target, .. } => match target {
             Res::Local(s) => frame[*s as usize] = v,
-            Res::Global(g) => globals[*g as usize] = v,
+            Res::Global(g) => Arc::make_mut(globals)[*g as usize] = v,
             _ => {}
         },
         LetPattern::Tuple(parts, _) => {

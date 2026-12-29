@@ -39,6 +39,7 @@ fn main() -> ExitCode {
 }
 
 fn cli() -> ExitCode {
+    flock::interp::pool::has_big_stack();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // `--trace` is an option of `flock run` only, before the file: after
     // the file, every word is the program's (`env.args()`).

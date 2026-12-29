@@ -63,19 +63,6 @@ impl Interpreter {
             }
         }
         let cell = Arc::new(FutureCell::new(id, kind, span, what.clone()));
-        let mut worker = Interpreter {
-            rt: self.rt.clone(),
-            globals: self.globals.clone(),
-            frames: vec![Vec::new()],
-            type_names: self.type_names.clone(),
-            gpu_fns: self.gpu_fns.clone(),
-            variants: self.variants.clone(),
-            option: self.option.clone(),
-            thread_id: id,
-            depth: 1,
-            vm_on: self.vm_on,
-            vm: vm::Vm::default(),
-        };
         let parent = self.thread_id;
         self.rt.trace(|| {
             format!(
@@ -84,118 +71,62 @@ impl Interpreter {
                 crate::modules::line_text(span)
             )
         });
-        // Free the threads of pods that have already finished.
-        self.rt.reap();
-        let guard = CompleteOnDrop {
+        self.rt.report_lost_failures();
+        let done = CompleteOnDrop {
             cell: cell.clone(),
             span,
         };
         // An isolated pod gets its values as bytes, encoded here so one that
         // can't be sent (a future) is reported right away. With future
         // arguments, the arguments are encoded once they're ready.
-        let isolated = if kind == PodKind::Isolated {
-            let mut call = crate::wire::Call::new(id, span, &f).map_err(|m| rt(m, span))?;
-            if !waits.contains(&true) {
-                call.set_args(&args).map_err(|m| rt(m, span))?;
-            }
-            Some((call, self.rt.program()))
-        } else {
-            None
-        };
-        // A GPU pod runs the function's compiled kernels.
-        let gpu_fn = if kind == PodKind::Gpu {
-            let Value::Func(c) = &f else {
-                return Err(rt("pod[gpu] needs a function", span));
-            };
-            Some(
-                self.gpu_fns
-                    .get(&c.def.global)
-                    .cloned()
-                    .ok_or_else(|| rt("this function wasn't compiled for the GPU", span))?,
-            )
-        } else {
-            None
-        };
-        let what_for_bench = what.clone();
-        let live = self.rt.start_pod(self.thread_id == 0);
-        let handle = std::thread::Builder::new()
-            .name(format!("flock-pod-{id}"))
-            .stack_size(POD_STACK_SIZE)
-            .spawn(move || {
-                let _live = live;
-                let start = Instant::now();
-                // `flock bench` times the pod from when its arguments are ready.
-                let mut running_since = start;
-                let r = catch_unwind(AssertUnwindSafe(|| {
-                    // Wait for future arguments; a pod[gpu] result stays on
-                    // the GPU when it goes to another pod[gpu].
-                    let mut ready = Vec::with_capacity(args.len());
-                    for (v, wait) in args.into_iter().zip(&waits) {
-                        ready.push(match (v, wait) {
-                            (Value::Future(cell), true) => {
-                                let arg = wait_argument(&cell, gpu_fn.is_some(), span);
-                                // Like `await`: stop tracking it, so its result
-                                // is freed once nothing else uses it.
-                                worker.rt.forget(cell.id);
-                                match arg {
-                                    Ok(a) => a,
-                                    Err(e) => return Err(e),
-                                }
-                            }
-                            (v, _) => crate::gpu::device::GpuArg::Value(v),
-                        });
-                    }
-                    running_since = Instant::now();
-                    match (isolated, &gpu_fn) {
-                        (Some((mut call, program)), _) => {
-                            if waits.contains(&true) {
-                                let values: Vec<Value> = ready.into_iter().map(cpu_value).collect();
-                                call.set_args(&values)
-                                    .map_err(|m| FlockError::runtime(m, span))?;
-                            }
-                            worker.rt.workers.run(&worker.rt, &program, &worker.globals, call)
-                        }
-                        (None, Some(gf)) => {
-                            let (r, moved) = crate::gpu::device::run(gf, &ready)
-                                .map_err(|m| FlockError::runtime(m, span))?;
-                            worker.rt.trace(|| {
-                                format!(
-                                    "pod #{id} submitted to the GPU: {} array(s) uploaded, {} already on the GPU, {} result(s) of earlier pod[gpu]s used on the GPU",
-                                    moved.uploaded, moved.reused, moved.chained
-                                )
-                            });
-                            guard.cell.complete_on_gpu(Arc::new(r));
-                            Ok(Value::Unit) // ignored: the cell has its result
-                        }
-                        (None, None) => {
-                            let values = ready.into_iter().map(cpu_value).collect();
-                            match worker.call_value(f, values, span) {
-                                Ok(v) => Ok(v),
-                                Err(c) => Err(worker.top_level(c)),
-                            }
-                        }
-                    }
-                }));
-                let r = r.unwrap_or_else(|_| {
-                    Err(FlockError::runtime("internal error: the pod crashed", span))
-                });
-                if let Some(b) = worker.rt.bench() {
-                    b.record(&what_for_bench, 1, running_since.elapsed());
+        let run = match kind {
+            PodKind::Thread => How::Thread,
+            PodKind::Isolated => {
+                let mut call = crate::wire::Call::new(id, span, &f).map_err(|m| rt(m, span))?;
+                if !waits.contains(&true) {
+                    call.set_args(&args).map_err(|m| rt(m, span))?;
                 }
-                worker.rt.trace(|| {
-                    let how = if r.is_ok() { "finished" } else { "failed" };
-                    format!(
-                        "pod #{id} {how} after {:.1} ms",
-                        start.elapsed().as_secs_f64() * 1000.0
-                    )
-                });
-                guard.cell.complete_if_empty(r);
-            })
-            .map_err(|e| rt(format!("could not start a thread for the pod: {e}"), span))?;
-        self.rt.pods().push(PodEntry {
-            cell: cell.clone(),
-            handle: Some(handle),
-        });
+                How::Isolated(Box::new((call, self.rt.program())))
+            }
+            // A GPU pod runs the function's compiled kernels.
+            PodKind::Gpu => {
+                let Value::Func(c) = &f else {
+                    return Err(rt("pod[gpu] needs a function", span));
+                };
+                How::Gpu(
+                    self.gpu_fns
+                        .get(&c.def.global)
+                        .cloned()
+                        .ok_or_else(|| rt("this function wasn't compiled for the GPU", span))?,
+                )
+            }
+        };
+        let live = self.rt.start_pod(self.thread_id == 0);
+        let pod = Pod {
+            interp: Interpreter {
+                rt: self.rt.clone(),
+                globals: self.globals.clone(),
+                frames: vec![Vec::new()],
+                type_names: self.type_names.clone(),
+                gpu_fns: self.gpu_fns.clone(),
+                variants: self.variants.clone(),
+                option: self.option.clone(),
+                thread_id: id,
+                // Its own, also when it runs on the stack of another pod.
+                depth: 1,
+                vm_on: self.vm_on,
+                vm: vm::Vm::default(),
+            },
+            f,
+            args,
+            waits,
+            run,
+            what,
+            done,
+            queued: Instant::now(),
+            live,
+        };
+        self.rt.pool.add(pod, |task| cell.set_task(task));
         Ok(Value::Future(cell))
     }
 
@@ -213,7 +144,7 @@ impl Interpreter {
         let mut failed = None;
         for (v, wait) in args.into_iter().zip(waits) {
             match v {
-                Value::Future(c) if *wait => match c.wait() {
+                Value::Future(c) if *wait => match wait_value(&c) {
                     Ok(v) => values.push(v),
                     Err(e) => {
                         failed = Some(e);
@@ -250,19 +181,18 @@ impl Interpreter {
 
     pub(super) fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
         let start = Instant::now();
-        // `flock bench`: once a pod[gpu] has submitted its work (its own
-        // thread times that), waiting for the GPU and reading back is GPU time.
+        // `flock bench`: once a pod[gpu] has submitted its work (which is
+        // timed there), waiting for the GPU and reading back is GPU time.
         let r = match self.rt.bench() {
             Some(b) if cell.kind == PodKind::Gpu => {
-                let _ = cell.wait_ready();
+                let _ = wait_ready(cell);
                 let gpu_wait = Instant::now();
-                let r = cell.wait();
+                let r = wait_value(cell);
                 b.record(&cell.what, 0, gpu_wait.elapsed());
                 r
             }
-            _ => cell.wait(),
+            _ => wait_value(cell),
         };
-        self.rt.forget(cell.id);
         let me = self.thread_id;
         self.rt.trace(|| {
             format!(
@@ -286,6 +216,153 @@ impl Interpreter {
     }
 }
 
+/// Everything a pod needs to run, until it does.
+pub struct Pod {
+    interp: Interpreter,
+    f: Value,
+    args: Vec<Value>,
+    /// See [`Interpreter::spawn`].
+    waits: Vec<bool>,
+    run: How,
+    what: String,
+    done: CompleteOnDrop,
+    queued: Instant,
+    live: LivePod,
+}
+
+/// Where a pod runs, with what it takes there.
+enum How {
+    Thread,
+    Isolated(Box<(crate::wire::Call, SentProgram)>),
+    Gpu(Arc<crate::gpu::GpuFn>),
+}
+
+impl Pod {
+    pub(super) fn pool(&self) -> &Pool {
+        &self.interp.rt.pool
+    }
+
+    /// It can't run: whoever awaits it gets this error.
+    pub(super) fn fail(self, message: String) {
+        let e = FlockError::runtime(message, self.done.span);
+        self.finish(Err(e));
+    }
+
+    /// Runs the pod on this thread and completes its future.
+    pub(super) fn run(mut self) {
+        // `flock bench` times the pod from when its arguments are ready.
+        let mut running_since = Instant::now();
+        let r = catch_unwind(AssertUnwindSafe(|| self.call(&mut running_since)));
+        let r = r.unwrap_or_else(|_| {
+            Err(FlockError::runtime(
+                "internal error: the pod crashed",
+                self.done.span,
+            ))
+        });
+        if let Some(b) = self.interp.rt.bench() {
+            b.record(&self.what, 1, running_since.elapsed());
+        }
+        self.finish(r);
+    }
+
+    fn finish(self, r: Result<Value, FlockError>) {
+        let Pod {
+            interp,
+            f,
+            args,
+            run,
+            done,
+            queued,
+            live,
+            ..
+        } = self;
+        // Whoever awaits the pod can count on its memory being free.
+        drop((interp, f, args, run));
+        let rt = &live.0;
+        rt.trace(|| {
+            let how = if r.is_ok() { "finished" } else { "failed" };
+            format!(
+                "pod #{} {how} after {:.1} ms",
+                done.cell.id,
+                queued.elapsed().as_secs_f64() * 1000.0
+            )
+        });
+        let failed = r.is_err();
+        done.cell.complete_if_empty(r);
+        let cell = done.cell.clone();
+        drop(done);
+        if failed && !cell.was_awaited() {
+            rt.failed().push(cell);
+        }
+        // Only now: the program can end once no pod is live.
+        drop(live);
+    }
+
+    fn call(&mut self, running_since: &mut Instant) -> Result<Value, FlockError> {
+        let span = self.done.span;
+        // Wait for future arguments; a pod[gpu] result stays on the GPU when
+        // it goes to another pod[gpu].
+        let to_gpu = matches!(self.run, How::Gpu(_));
+        let mut args = Vec::with_capacity(self.args.len());
+        for (v, wait) in std::mem::take(&mut self.args).into_iter().zip(&self.waits) {
+            args.push(match (v, wait) {
+                (Value::Future(cell), true) => wait_argument(&cell, to_gpu, span)?,
+                (v, _) => crate::gpu::device::GpuArg::Value(v),
+            });
+        }
+        *running_since = Instant::now();
+        let rt = self.interp.rt.clone();
+        let error = |m| FlockError::runtime(m, span);
+        match std::mem::replace(&mut self.run, How::Thread) {
+            How::Thread => {
+                let args = args.into_iter().map(cpu_value).collect();
+                let f = std::mem::replace(&mut self.f, Value::Unit);
+                match self.interp.call_value(f, args, span) {
+                    Ok(v) => Ok(v),
+                    Err(c) => Err(self.interp.top_level(c)),
+                }
+            }
+            How::Isolated(isolated) => {
+                let (mut call, program) = *isolated;
+                if self.waits.contains(&true) {
+                    let args: Vec<Value> = args.into_iter().map(cpu_value).collect();
+                    call.set_args(&args).map_err(error)?;
+                }
+                pool::blocking(|| rt.workers.run(&rt, &program, &self.interp.globals, call))
+            }
+            How::Gpu(gf) => {
+                let (r, moved) = crate::gpu::device::run(&gf, &args).map_err(error)?;
+                rt.trace(|| {
+                    format!(
+                        "pod #{} submitted to the GPU: {} array(s) uploaded, {} already on the GPU, {} result(s) of earlier pod[gpu]s used on the GPU",
+                        self.done.cell.id, moved.uploaded, moved.reused, moved.chained
+                    )
+                });
+                self.done.cell.complete_on_gpu(Arc::new(r));
+                Ok(Value::Unit) // ignored: the cell has its result
+            }
+        }
+    }
+}
+
+/// Waits for a pod, running it here if nobody has started it. A pod[gpu]'s
+/// result stays on the GPU.
+fn wait_ready(cell: &FutureCell) -> crate::value::Ready {
+    cell.run_here();
+    match cell.value_now() {
+        Some(r) => crate::value::Ready::Value(r),
+        None => pool::blocking(|| cell.wait_ready()),
+    }
+}
+
+/// The same, for the value: a pod[gpu]'s result is read back.
+fn wait_value(cell: &FutureCell) -> Result<Value, FlockError> {
+    match wait_ready(cell) {
+        crate::value::Ready::Value(r) => r,
+        crate::value::Ready::Gpu(_) => pool::blocking(|| cell.wait()),
+    }
+}
+
 /// A pod's future argument, once ready. For a pod[gpu], an earlier
 /// pod[gpu]'s result stays on the GPU; otherwise it's read back.
 pub(super) fn wait_argument(
@@ -294,9 +371,9 @@ pub(super) fn wait_argument(
     span: Span,
 ) -> Result<crate::gpu::device::GpuArg, FlockError> {
     use crate::gpu::device::GpuArg;
-    let r = match cell.wait_ready() {
+    let r = match wait_ready(cell) {
         crate::value::Ready::Gpu(g) if to_gpu => return Ok(GpuArg::Gpu(g)),
-        crate::value::Ready::Gpu(_) => cell.wait(),
+        crate::value::Ready::Gpu(_) => wait_value(cell),
         crate::value::Ready::Value(r) => r,
     };
     r.map(GpuArg::Value).map_err(|mut e| {

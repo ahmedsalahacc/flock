@@ -5,6 +5,7 @@
 //! - `ops.rs`: arithmetic, comparing, indexing
 //! - `pods.rs`: starting pods and waiting for them
 //! - `workers.rs`: the processes that run isolated pods
+//! - `pool.rs`: the threads that run pods
 //! - `runtime.rs`: what the main program and its pods share
 //!
 //! Calls go through `call_value`, which is all that the built-ins and the
@@ -20,7 +21,6 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
 use std::time::Instant;
 
 use crate::array::{Array, Builder};
@@ -36,6 +36,7 @@ pub const MAX_DEPTH: usize = 10_000;
 mod builtins;
 mod ops;
 mod pods;
+pub mod pool;
 mod runtime;
 pub mod stdlib;
 mod tree;
@@ -43,6 +44,7 @@ pub mod vm;
 mod workers;
 
 use ops::*;
+pub use pool::{Pool, POD_STACK_SIZE};
 pub use runtime::*;
 pub use workers::{SentProgram, Source, Workers};
 
@@ -70,8 +72,9 @@ fn rt(msg: impl Into<String>, span: Span) -> Ctrl {
 /// One interpreter runs on one thread: the main program, or one pod.
 pub struct Interpreter {
     rt: Arc<Runtime>,
-    /// Functions and top-level `let` constants. A pod gets a snapshot.
-    globals: Vec<Value>,
+    /// Functions and top-level `let` constants. A pod gets a snapshot, so
+    /// this is copied when it changes while a pod still has it.
+    globals: Arc<Vec<Value>>,
     /// One frame of local slots per active call; frames[0] is the top level.
     frames: Vec<Vec<Value>>,
     /// Exact type names for `type_of(...)` calls, from the checker.
@@ -96,7 +99,7 @@ impl Interpreter {
     pub fn new(rt: Arc<Runtime>) -> Self {
         Interpreter {
             rt,
-            globals: Vec::new(),
+            globals: Arc::default(),
             frames: vec![Vec::new()],
             type_names: Arc::new(Vec::new()),
             gpu_fns: Arc::new(HashMap::new()),
@@ -246,14 +249,15 @@ impl Interpreter {
     ) {
         self.type_names = Arc::new(type_names);
         // Top-level constants don't exist until their `let` runs.
-        self.globals.resize(global_count as usize, Value::Uninit);
+        let globals = Arc::make_mut(&mut self.globals);
+        globals.resize(global_count as usize, Value::Uninit);
         self.frames.truncate(1);
         self.frames[0].resize(top_slots as usize, Value::Unit);
         // Functions exist before any code runs, so they can be called early.
         for program in programs {
             for stmt in &program.stmts {
                 if let StmtKind::Fn(def) = &stmt.kind {
-                    self.globals[def.global as usize] = Value::Func(Arc::new(Closure {
+                    globals[def.global as usize] = Value::Func(Arc::new(Closure {
                         def: def.clone(),
                         captured: Vec::new(),
                     }));
@@ -273,7 +277,7 @@ impl Interpreter {
     ) {
         let known = self.globals.len();
         self.prepare(programs, global_count, top_slots, type_names);
-        for v in &mut self.globals[known..] {
+        for v in &mut Arc::make_mut(&mut self.globals)[known..] {
             if matches!(v, Value::Uninit) {
                 *v = Value::NotUsed;
             }
@@ -297,16 +301,20 @@ impl Interpreter {
         self.thread_id = pod_id;
         self.frames.truncate(1);
         for (slot, v) in globals {
-            let Some(global) = self.globals.get_mut(slot as usize) else {
+            if slot as usize >= self.globals.len() {
                 return Err(FlockError::runtime(
                     format!("bad isolated pod request: there is no constant {slot}"),
                     span,
                 ));
-            };
-            *global = v;
+            }
+            self.set_global(slot, v);
         }
         self.call_value(f, args, span)
             .map_err(|c| self.top_level(c))
+    }
+
+    fn set_global(&mut self, slot: u32, v: Value) {
+        Arc::make_mut(&mut self.globals)[slot as usize] = v;
     }
 
     fn top_level(&mut self, c: Ctrl) -> FlockError {
@@ -355,6 +363,15 @@ impl Interpreter {
         Ok(())
     }
 
+    /// For calls that use the native stack: a pool thread that used a lot of
+    /// it doesn't keep that memory.
+    #[inline]
+    fn note_deep_stack(&self) {
+        if self.depth > 256 {
+            pool::note_deep_stack();
+        }
+    }
+
     /// `frame` starts with the arguments; it's extended to the full frame size.
     fn call_with_frame(
         &mut self,
@@ -373,6 +390,7 @@ impl Interpreter {
             }
         }
         self.enter(span)?;
+        self.note_deep_stack();
         frame.resize(def.frame_size as usize, Value::Unit);
         for (dest, v) in &closure.captured {
             frame[*dest as usize] = v.clone();
@@ -475,7 +493,8 @@ mod tests {
         let rt = run_program(
             "fn sq(x: int) -> int { return x * x }\nvar t = 0\nfor i in 0..200 { t = t + await pod[thread] sq(i) }\n",
         );
-        assert_eq!(rt.pods().len(), 0, "awaited pods are still tracked");
+        assert_eq!(rt.pool.queued(), 0, "awaited pods are still tracked");
+        assert_eq!(rt.failed().len(), 0);
     }
 
     // Review of PR #10: a loop that queues pods much faster than they run
@@ -501,7 +520,7 @@ mod tests {
             "fn slow() -> int {\n  var s = 0\n  for i in 0..200_000 { s = s + 1 }\n  return s\n}\nfn inc(x: int) -> int { return x + 1 }\nvar w = pod[thread] slow()\nfor i in 0..100 { w = pod[thread] inc(w) }\nshow(await w)\n",
         );
         assert_eq!(
-            rt.pods().len(),
+            rt.pool.queued(),
             0,
             "pods used as arguments are still tracked"
         );

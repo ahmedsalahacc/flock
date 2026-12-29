@@ -148,7 +148,7 @@ let jobs = map(0..4, (p) => pod[thread] work(p * size, (p + 1) * size))   // 4 t
 let total = fold(jobs, 0, (acc, job) => acc + await job)                   // wait for each
 ```
 
-`pod[thread] f(x)` starts the call on a new thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod.
+`pod[thread] f(x)` starts the call on another thread and returns a `Future[T]`; `await` gives the result. Errors inside a pod are reported at the `await`, pointing at the failing line inside the pod.
 
 `pod[isolated] f(x)` does the same in a **separate process**: if it crashes (or calls `exit`), only the pod stops, and the caller can carry on:
 
@@ -189,7 +189,7 @@ Release build, Dec 2026, 2-core VM (CPython 3.13 for comparison):
 | `fib(30)` | 62 ms | 84 ms |
 | `s = s + i % 7`, 3 million steps | 77 ms | 94 ms |
 
-`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. A pod thread pool comes next in Phase 8, and native compilation is Phase 11 (see ROADMAP).
+`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. Native compilation is Phase 11 (see ROADMAP).
 
 Phase 3 made values thread-safe (atomic reference counts), which costs about 10% in single-threaded code; `pod[thread]` gives that back many times over on multi-core work (`examples/phase3/parallel_sum.flk`: 1.8× on a 2-core machine).
 

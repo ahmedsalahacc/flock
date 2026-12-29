@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use crate::ast::Defs;
 use crate::check::Checker;
 use crate::error::{FlockError, Span};
-use crate::interp::{stdlib, Interpreter, Runtime, SentProgram, Source};
+use crate::interp::{stdlib, Interpreter, Pool, Runtime, SentProgram, Source};
 use crate::value::Value;
 use crate::{modules, wire};
 
@@ -83,6 +83,7 @@ pub fn run_worker() -> ExitCode {
     let fail = |msg: String| FlockError::runtime(msg, Span::new(1, 1, 1));
 
     let requests = read_requests();
+    let pool = Arc::new(Pool::default());
     let mut worker: Option<Worker> = None;
     loop {
         let Ok(Some(input)) = requests.recv() else {
@@ -95,7 +96,7 @@ pub fn run_worker() -> ExitCode {
         // Nothing of an earlier call is left in a new `Runtime`: its pods,
         // the numbers it gave them, the start of `clock()`.
         let out = wire::LineFramer::new(stdout.clone());
-        let rt = Runtime::new(Box::new(out), req.trace);
+        let rt = Runtime::with_pool(Box::new(out), req.trace, pool.clone());
         let w = worker.get_or_insert_with(|| {
             stdlib::set_args(req.program_args.clone());
             Worker::new(req.repl)
