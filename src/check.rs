@@ -2630,7 +2630,9 @@ impl Checker {
 
     /// Can `target = value` grow an array in place? (`t`: its type)
     fn grows(&self, t: &Ty, target: &Expr, value: &Expr) -> bool {
-        matches!(self.tt.resolve(t), Ty::Array(_)) && crate::place::growth(target, value).is_some()
+        let is_concat = |name: &str, _| self.global_name(name) == "std.list.concat";
+        matches!(self.tt.resolve(t), Ty::Array(_))
+            && crate::place::growth(target, value, is_concat).is_some()
     }
 
     fn unused_error(&self, e: &Expr, t: &Ty, fn_name: Option<&str>) -> FlockError {

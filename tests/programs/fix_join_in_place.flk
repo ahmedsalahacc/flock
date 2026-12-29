@@ -1,5 +1,6 @@
 // #72: `xs = xs + ys` grows `xs` in place. Nothing else may notice.
 import std.list
+import std.list.{concat}
 
 struct Box { items: [int], total: int, name: str }
 
@@ -53,6 +54,15 @@ fn main() {
   var one = [1]
   one = [0] + one
   show(one)
+
+  // `concat` by its own name, nested, and with the array elsewhere.
+  var n = [1]
+  let kept = n
+  n = concat(n, [2]) + [3]
+  n = list.concat(concat(n, n), { n = [0]
+    [len(n)] })
+  n = concat([9], n)
+  show(n, kept)
 
   // A captured array is a snapshot.
   var s = [1]

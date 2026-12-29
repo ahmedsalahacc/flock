@@ -271,6 +271,11 @@ pub(super) fn length(v: &Value, span: Span) -> R<Value> {
     }
 }
 
+/// Is this global the standard library's `list.concat`?
+pub(super) fn is_concat(global: &Value) -> bool {
+    matches!(global, Value::Func(c) if c.def.native == Some(Extern::ListConcat))
+}
+
 /// `-v`
 pub(super) fn negate(v: &Value, span: Span) -> R<Value> {
     match v {
