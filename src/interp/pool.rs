@@ -69,6 +69,11 @@ const PATIENCE: Duration = Duration::from_millis(10);
 /// too.
 const PATIENCE_INLINE: u32 = 10; // times `PATIENCE`
 
+/// How many threads with nothing to do are kept, for programs whose pods
+/// wait a lot. An idle thread costs little, and wgpu never frees what it
+/// keeps for each thread that has used the GPU (#81).
+const KEEP_IDLE: usize = 64;
+
 /// The most threads that compute without a place (see `PATIENCE`).
 const MAX_LONG: usize = 1000;
 
@@ -597,8 +602,7 @@ impl Shared {
                     return;
                 }
             }
-            // Keep some more than `max`, for programs that wait a lot.
-            if state.closed || state.idle >= self.max * 4 {
+            if state.closed || state.idle >= KEEP_IDLE.max(self.max) {
                 return;
             }
             state.idle += 1;
