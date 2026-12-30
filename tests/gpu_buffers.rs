@@ -137,7 +137,12 @@ for i in 0..{n} {{
     };
     failing(20);
     let before = memory_mb();
-    failing(300);
+    for i in 0..20 { let t = std::time::Instant::now(); failing(50); eprintln!("TRY {} after {}: {} MB, {:?}", std::env::var("TRY").unwrap_or_default(), i * 50 + 50, memory_mb(), t.elapsed()); }
+    let base = memory_mb();
+    for i in 0..4 { run(gpu, "fn dbl(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
+let base = map(0..200_000, (i) => f32(i))
+for i in 0..50 { let xs = push(base, f32(i))
+  assert(len(await pod[gpu] dbl(xs)) == 200_001) }"); eprintln!("ok calls {i}: {} MB (from {base})", memory_mb()); }
     let grown = memory_mb().saturating_sub(before);
     eprintln!("300 failing calls: {grown} MB more");
     assert!(grown < 100, "300 failing calls left {grown} MB");
