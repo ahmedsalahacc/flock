@@ -321,25 +321,25 @@ pub(super) fn run_here(cell: &FutureCell) {
             continue;
         }
         let Some(task) = next.task() else { return }; // done just now
-        let argument = match &mut *task.pod() {
-            Some(pod) => {
-                let argument = pod.next_wait().cloned();
-                pod.claims += argument.is_some() as u32;
-                argument
-            }
-            // It's running somewhere else. Often it's tiny: this thread can
-            // then go on with the others sooner than it could sleep and wake.
-            None if done_soon(next) => continue,
-            None => return,
-        };
-        match argument {
-            Some(argument) => path.0.push((task, argument)),
-            None => {
+                                                      // `None` if it's running somewhere else.
+        let waits_for = task.pod().as_mut().map(|pod| {
+            let argument = pod.next_wait().cloned();
+            pod.claims += argument.is_some() as u32;
+            argument
+        });
+        match waits_for {
+            Some(Some(argument)) => path.0.push((task, argument)),
+            Some(None) => {
                 if !run_task(&task) {
                     task.move_on();
                     return;
                 }
             }
+            // Often it's tiny: this thread can then go on with the others
+            // sooner than it could sleep and wake. The task isn't locked
+            // meanwhile.
+            None if done_soon(next) => {}
+            None => return,
         }
     }
 }
