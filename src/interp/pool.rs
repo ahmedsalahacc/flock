@@ -18,8 +18,8 @@
 //! 1. *A pod in the queue gets a thread.* While the queue isn't empty,
 //!    either `max` threads have a place (they run, and aren't in
 //!    `blocking`), or one is being woken or started: `staff` is called
-//!    wherever that could stop being true, when a pod is added and when a
-//!    thread gives up its place. A thread with a place gives it up when its
+//!    wherever that could stop being true: when a pod is added, when the
+//!    thread that was woken takes one, and when a thread gives up its place. A thread with a place gives it up when its
 //!    pod waits, or takes the next pod when it ends. If its pod does
 //!    neither, because it computes for long or without end, the watching
 //!    thread takes the place away. So the front of the queue always moves,
@@ -42,13 +42,15 @@
 //!    picks up any other pod: with `a` paused under `b`, and `b` waiting for
 //!    `a`, both would hang.
 //!
-//! (3) needs futures to be the only way to wait for a pod. Mailboxes (Phase
-//! 9) would be another one.
+//! With messages between pods (Phase 9), (3) still holds, but (2) doesn't: a
+//! program can then make a circle itself. The pool must not add one: the main
+//! program waits without a limit while `MAX_LIVE_PODS` are unfinished, and
+//! they could all wait for a message that it sends later.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::pods::Pod;
 use crate::value::FutureCell;
@@ -64,6 +66,10 @@ const KEEP_STACK: usize = 4 << 20;
 /// When nothing has left the queue for this long, the pods that run now
 /// don't count any more, and others start.
 const PATIENCE: Duration = Duration::from_millis(10);
+
+/// How long an `await` looks whether a pod that runs elsewhere is done before
+/// it sleeps: about what sleeping and waking up take.
+const SOON: Duration = Duration::from_micros(20);
 
 /// The same while `await`s still run pods that they took from the queue.
 /// Those pods end, so it's no hurry, but the front of the queue has to move
@@ -316,24 +322,39 @@ pub(super) fn run_here(cell: &FutureCell) {
             continue;
         }
         let Some(task) = next.task() else { return }; // done just now
-        let argument = match &mut *task.pod() {
-            Some(pod) => {
-                let argument = pod.next_wait().cloned();
-                pod.claims += argument.is_some() as u32;
-                argument
-            }
-            None => return, // it's running
-        };
-        match argument {
-            Some(argument) => path.0.push((task, argument)),
-            None => {
+                                                      // `None` if it's running somewhere else.
+        let waits_for = task.pod().as_mut().map(|pod| {
+            let argument = pod.next_wait().cloned();
+            pod.claims += argument.is_some() as u32;
+            argument
+        });
+        match waits_for {
+            Some(Some(argument)) => path.0.push((task, argument)),
+            Some(None) => {
                 if !run_task(&task) {
                     task.move_on();
                     return;
                 }
             }
+            // Often it's tiny: this thread can then go on with the others
+            // sooner than it could sleep and wake. The task isn't locked
+            // meanwhile.
+            None if done_soon(next) => {}
+            None => return,
         }
     }
+}
+
+/// Waits a moment for a pod that runs on another thread, without sleeping.
+fn done_soon(cell: &FutureCell) -> bool {
+    let start = Instant::now();
+    while !cell.is_done() {
+        if start.elapsed() > SOON {
+            return false;
+        }
+        std::hint::spin_loop();
+    }
+    true
 }
 
 /// Runs the pod in `task` on this thread, or says that it can't.
@@ -469,8 +490,11 @@ impl Shared {
 
     /// Makes sure that the queue is being worked on: calls or starts a
     /// thread if there's a free place. One is enough, because it's called
-    /// for each pod added and each place given up. If there's none, a thread
-    /// has to watch how long that lasts.
+    /// for each pod added, each pod taken from the queue and each place given
+    /// up. If one is on its way already, that's enough too: it calls the next
+    /// one when it takes its pod. So a few tiny pods, which this thread may
+    /// run itself before the others wake up, don't wake a thread each. If
+    /// there's no free place, a thread has to watch how long that lasts.
     fn staff<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) {
         if state.queue.is_empty() || state.giving_up {
             return;
@@ -485,6 +509,9 @@ impl Shared {
                     state.watching = false; // the next call tries again
                 }
             }
+            return;
+        }
+        if state.called + state.starting > 0 {
             return;
         }
         state.running += 1;
@@ -634,7 +661,7 @@ impl Shared {
                 break;
             };
             state.left += 1;
-            drop(state);
+            self.staff(state); // the next pod may need a thread
             match task.take() {
                 Some(pod) => {
                     drop(task);
@@ -655,7 +682,57 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::ast::PodKind;
+    use crate::error::Span;
     use crate::interp::tests::run_program_with;
+    use crate::value::Value;
+
+    // Issue #94: an `await` went to sleep at once when a pod it needs ran on
+    // another thread, also when that one was about to end.
+    #[test]
+    fn await_looks_a_moment_before_it_sleeps() {
+        const ROUNDS: usize = 50;
+        let done_in_time = || {
+            let mut n = 0;
+            for _ in 0..ROUNDS {
+                let new = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
+                let cell = Arc::new(new);
+                // An empty task: the pod runs.
+                cell.set_task(Arc::new(Task(Mutex::new(None))));
+                let (ready, go) = (AtomicBool::new(false), AtomicBool::new(false));
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        ready.store(true, Ordering::SeqCst);
+                        while !go.load(Ordering::SeqCst) {
+                            std::hint::spin_loop();
+                        }
+                        let start = Instant::now();
+                        while start.elapsed() < SOON / 8 {}
+                        cell.complete_if_empty(Ok(Value::Unit));
+                    });
+                    while !ready.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    go.store(true, Ordering::SeqCst);
+                    run_here(&cell);
+                    n += cell.is_done() as usize;
+                });
+            }
+            n
+        };
+        // When other tests keep the machine busy, the two threads don't always
+        // run at once, so it gets many tries. Without the look, about one
+        // round in a hundred is in time.
+        let most_are = move || {
+            has_big_stack();
+            (0..400).any(|_| done_in_time() > ROUNDS / 2)
+        };
+        let thread = std::thread::Builder::new().stack_size(POD_STACK_SIZE);
+        assert!(thread.spawn(most_are).unwrap().join().unwrap());
+    }
 
     // The pods fail, also those that wait for them as arguments, without
     // nesting and without hanging.
@@ -671,5 +748,35 @@ show(await f else 0 - 1, await pod[thread] inc(1) else 0 - 2)
         );
         rt.wait_for_pods();
         assert_eq!(rt.pool.threads_started(), 0);
+    }
+
+    // Issue #94: each new pod woke a thread, although one was on its way.
+    #[test]
+    fn threads_are_called_one_at_a_time() {
+        let pool = super::Pool::new(8);
+        let task = || std::sync::Arc::new(super::Task(std::sync::Mutex::new(None)));
+        let add = || {
+            let mut state = pool.0.state();
+            state.queue.push_back(task());
+            pool.0.staff(state);
+        };
+        pool.0.state().idle = 5; // nobody wakes up in this test
+        (0..3).for_each(|_| add());
+        let counts = || {
+            let state = pool.0.state();
+            (state.called, state.running)
+        };
+        assert_eq!(counts(), (1, 1));
+
+        // Each one that wakes up takes a pod and calls the next one, so all
+        // three pods run at once.
+        for (called, running) in [(1, 2), (1, 3), (0, 3)] {
+            let mut state = pool.0.state();
+            state.called -= 1;
+            state.idle -= 1;
+            state.queue.pop_front();
+            pool.0.staff(state);
+            assert_eq!(counts(), (called, running));
+        }
     }
 }

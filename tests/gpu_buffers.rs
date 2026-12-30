@@ -2,6 +2,7 @@
 //! test binary of its own because it counts the buffers the whole process
 //! makes; its tests take turns for the same reason.
 
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
 use flock::gpu::device::{gpu, BufferStats, Gpu};
@@ -95,21 +96,27 @@ for i in 0..60 {
 }
 
 /// The memory this process uses now, in MB.
-#[cfg(target_os = "linux")]
 fn memory_mb() -> usize {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
-    line.split_whitespace()
-        .nth(1)
-        .unwrap()
-        .parse::<usize>()
-        .unwrap()
-        / 1024
+    let id = std::process::id().to_string();
+    let (output, unit) = if cfg!(windows) {
+        let get = format!("(Get-Process -Id {id}).PrivateMemorySize64");
+        (
+            Command::new("powershell")
+                .args(["-NoProfile", "-Command", &get])
+                .output(),
+            1 << 20,
+        )
+    } else {
+        let args = ["-o", "rss=", "-p", &id];
+        (Command::new("ps").args(args).output(), 1 << 10)
+    };
+    let output = output.expect("reads the memory use");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.trim().parse::<usize>().expect("a number") / unit
 }
 
 /// Calls that fail after their arguments were uploaded kept all of it in
 /// memory until a later call succeeded (review of #83).
-#[cfg(target_os = "linux")]
 #[test]
 fn failing_calls_take_bounded_memory() {
     let Some((gpu, _turn)) = take_gpu() else {
