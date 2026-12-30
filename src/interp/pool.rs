@@ -18,8 +18,8 @@
 //! 1. *A pod in the queue gets a thread.* While the queue isn't empty,
 //!    either `max` threads have a place (they run, and aren't in
 //!    `blocking`), or one is being woken or started: `staff` is called
-//!    wherever that could stop being true, when a pod is added and when a
-//!    thread gives up its place. A thread with a place gives it up when its
+//!    wherever that could stop being true: when a pod is added, when the
+//!    thread that was woken takes one, and when a thread gives up its place. A thread with a place gives it up when its
 //!    pod waits, or takes the next pod when it ends. If its pod does
 //!    neither, because it computes for long or without end, the watching
 //!    thread takes the place away. So the front of the queue always moves,
@@ -468,8 +468,11 @@ impl Shared {
 
     /// Makes sure that the queue is being worked on: calls or starts a
     /// thread if there's a free place. One is enough, because it's called
-    /// for each pod added and each place given up. If there's none, a thread
-    /// has to watch how long that lasts.
+    /// for each pod added, each pod taken from the queue and each place given
+    /// up. If one is on its way already, that's enough too: it calls the next
+    /// one when it takes its pod. So a few tiny pods, which this thread may
+    /// run itself before the others wake up, don't wake a thread each. If
+    /// there's no free place, a thread has to watch how long that lasts.
     fn staff<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) {
         if state.queue.is_empty() || state.giving_up {
             return;
@@ -484,6 +487,9 @@ impl Shared {
                     state.watching = false; // the next call tries again
                 }
             }
+            return;
+        }
+        if state.called + state.starting > 0 {
             return;
         }
         state.running += 1;
@@ -633,7 +639,7 @@ impl Shared {
                 break;
             };
             state.left += 1;
-            drop(state);
+            self.staff(state); // the next pod may need a thread
             match task.take() {
                 Some(pod) => {
                     drop(task);
@@ -670,5 +676,35 @@ show(await f else 0 - 1, await pod[thread] inc(1) else 0 - 2)
         );
         rt.wait_for_pods();
         assert_eq!(rt.pool.threads_started(), 0);
+    }
+
+    // Issue #94: each new pod woke a thread, although one was on its way.
+    #[test]
+    fn threads_are_called_one_at_a_time() {
+        let pool = super::Pool::new(8);
+        let task = || std::sync::Arc::new(super::Task(std::sync::Mutex::new(None)));
+        let add = || {
+            let mut state = pool.0.state();
+            state.queue.push_back(task());
+            pool.0.staff(state);
+        };
+        pool.0.state().idle = 5; // nobody wakes up in this test
+        (0..3).for_each(|_| add());
+        let counts = || {
+            let state = pool.0.state();
+            (state.called, state.running)
+        };
+        assert_eq!(counts(), (1, 1));
+
+        // Each one that wakes up takes a pod and calls the next one, so all
+        // three pods run at once.
+        for (called, running) in [(1, 2), (1, 3), (0, 3)] {
+            let mut state = pool.0.state();
+            state.called -= 1;
+            state.idle -= 1;
+            state.queue.pop_front();
+            pool.0.staff(state);
+            assert_eq!(counts(), (called, running));
+        }
     }
 }
