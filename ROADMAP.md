@@ -264,7 +264,7 @@ flock check examples/phase7/bad_effect.flk           # "read_file is not allowed
 flock test tests/std/                                 # the library's own tests
 ```
 
-### Phase 8 — Performance  *(~3–4 weekends, after Phase 7)*
+### Phase 8 — Performance  *(~3–4 weekends, after Phase 7)*  ✅ done
 Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code running on the interpreter, so the speed work happens here, once the language is complete, instead of at the end. Order matters: each step builds on the previous one. Background: the performance analysis in the Flock project (Dec 2026), bottlenecks #1, #2, #8, #10, #13.
 
 1. **Typed array storage** (first, so the VM is built on it): `[int]`, `[float]`, `[f32]` stored as `Vec<i64>`, `Vec<f64>`, `Vec<f32>` instead of 32-byte `Value`s. 4–8× less memory, whole-array built-ins become plain number loops, the VM can specialize array opcodes, and a GPU upload/readback becomes a memory copy (the cost Phase 6 still pays per `await`). In five PRs:
@@ -298,10 +298,10 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 
    Measured (2-core VM): 3.4 µs per pod when starting many (46 µs before; target 5), 6.7 µs one at a time (67 µs; target 25), `fib(16)` with a pod per call 5 ms (227 ms), 10,000 `await_any` calls with a slow pod in them 0.04 s (10.7 s).
 
-   Phase 9's mailboxes need a rule here: a pod could wait for a message from a pod paused underneath it.
-5. **GPU buffer pool**. PRs:
+   Phase 9's mailboxes need a rule here: the main program waits without a limit while 256 pods are unfinished, and all of them could be waiting for a message that it sends later.
+5. ✅ **GPU buffer pool**. PRs:
    - ✅ Reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now; OpenGL still takes turns). Measured on a software GPU: tiny calls 10–25% faster, 4 buffers made in 1,000 calls instead of 4,000. `train.flk` is about the same there: nearly all its time is the kernels.
-   - Submitting several chained steps together: only if a real GPU shows that submitting is the main cost (it's ~63 µs of a tiny call on a software GPU).
+   - Submitting several chained steps together moved to Phase 10. On an Apple M4, 250 chained steps on 100,000 numbers take 34–37 ms, against 107–122 ms with an `await` after each step.
 
 After step 1, steps 3–5 can be built alongside step 2.
 
@@ -391,6 +391,7 @@ FLOCK_HEADLESS=1 cargo test                  # frame golden tests
 - Portable approach (WebGPU can't launch kernels from the GPU): submit iterations in **batches** (e.g. 64) in one command buffer; after each step a tiny kernel evaluates the condition and writes a stop flag; remaining steps use **indirect dispatch** with 0 workgroups once stopped.
 - Result: one CPU sync per batch instead of per iteration, still on any GPU.
 - Batch size chosen automatically (start fixed, tune later).
+- Submit chained `pod[gpu]` calls together too (moved from Phase 8): `w = pod[gpu] step(w)` in a loop submits each step by itself today.
 
 **Done when / try it yourself**
 ```

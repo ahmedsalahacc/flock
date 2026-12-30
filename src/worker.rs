@@ -163,3 +163,31 @@ fn read_requests() -> mpsc::Receiver<Option<Vec<u8>>> {
     });
     rx
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Issue #96: a request with a constant that the program doesn't have was
+    // a panic (index out of bounds).
+    #[test]
+    fn a_constant_the_worker_does_not_have_is_an_error() {
+        let mut w = Worker::new(false);
+        let source = "let n = 1\nfn f() -> int { return n }\n";
+        w.add_sources(&[(false, source.into())]).unwrap();
+        let mut globals = wire::Enc::default();
+        globals.u32(1); // how many
+        globals.u32(99); // the slot
+        wire::encode_value(&mut globals, &Value::Int(5)).unwrap();
+        let globals = wire::decode_globals(&globals.buf, &w.defs).unwrap();
+        let rt = Runtime::new(Box::new(std::io::sink()), false);
+        let r = w
+            .interp
+            .call_as_pod(rt, 1, globals, Value::Unit, Vec::new(), Span::new(1, 1, 1));
+        let Err(e) = r else { panic!("an error") };
+        assert_eq!(
+            e.message,
+            "bad isolated pod request: there is no constant 99"
+        );
+    }
+}

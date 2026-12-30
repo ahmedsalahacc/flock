@@ -504,6 +504,33 @@ impl Gpu {
         }
     }
 
+    /// Queues a call's work on the GPU, or only its uploads if the call
+    /// failed. Results stay on the GPU and the future completes now, so a
+    /// loop can do this faster than the GPU runs it: past a limit, this waits
+    /// for the oldest submission to finish first. The lock on `queued` is
+    /// held until this one is submitted and counted, so threads can't pass
+    /// the limit together.
+    fn submit(&self, work: Option<wgpu::CommandBuffer>) -> Result<(), String> {
+        let mut queued = lock(&self.queued);
+        while queued.len() >= MAX_IN_FLIGHT {
+            let oldest = queued.pop_front().expect("not empty");
+            let done = wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            };
+            blocking(|| self.device.poll(done))
+                .map_err(|e| format!("the GPU stopped responding: {e}"))?;
+        }
+        // `None` only on the WebGPU backend, which can't wait for one
+        // submission: there's nothing to keep in flight then.
+        if let Some(index) = self.queue.submit(work) {
+            queued.push_back(index);
+        }
+        self.peak_in_flight
+            .fetch_max(queued.len(), Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Copy `n` values of `buf` into a buffer the CPU can read, and submit
     /// everything recorded in `enc`.
     fn submit_read(
@@ -841,7 +868,7 @@ pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
         submit(gpu, gf, args).inspect_err(|_| {
             // The arguments may have been uploaded already. The queue keeps
             // them until the next submission, which can be a long time.
-            gpu.queue.submit([]);
+            let _ = gpu.submit(None);
         })
     })?;
     let moved = call.moved;
@@ -1023,28 +1050,7 @@ fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Ca
             }
         }
     };
-    // Results stay on the GPU and the future completes now, so a loop can
-    // queue work faster than the GPU runs it: past a limit, wait for the
-    // oldest submission to finish first. The lock on `queued` is held until
-    // this one is submitted and counted, so threads can't pass the limit
-    // together.
-    let mut queued = lock(&gpu.queued);
-    while queued.len() >= MAX_IN_FLIGHT {
-        let oldest = queued.pop_front().expect("not empty");
-        let done = wgpu::PollType::Wait {
-            submission_index: Some(oldest),
-            timeout: None,
-        };
-        blocking(|| gpu.device.poll(done))
-            .map_err(|e| format!("the GPU stopped responding: {e}"))?;
-    }
-    // `None` only on the WebGPU backend, which can't wait for one
-    // submission: there's nothing to keep in flight then.
-    if let Some(index) = gpu.queue.submit([enc.finish()]) {
-        queued.push_back(index);
-    }
-    gpu.peak_in_flight
-        .fetch_max(queued.len(), Ordering::Relaxed);
+    gpu.submit(Some(enc.finish()))?;
     Ok((result, call))
 }
 
