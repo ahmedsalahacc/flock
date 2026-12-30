@@ -1,4 +1,4 @@
-// limit: 20s
+// limit: 5s
 // #85 review: as in loop_exit_in_expression.flk, for `match` arms, structs
 // and tuples, and for loops at the top level.
 

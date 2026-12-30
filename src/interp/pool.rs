@@ -41,13 +41,15 @@
 //!    for, so it would have waited for that anyway. This is why `await` never picks up any other pod: with
 //!    `a` paused under `b`, and `b` waiting for `a`, both would hang.
 //!
-//! (3) needs futures to be the only way to wait for a pod. Mailboxes (Phase
-//! 9) would be another one.
+//! With messages between pods (Phase 9), (3) still holds, but (2) doesn't: a
+//! program can then make a circle itself. The pool must not add one: the main
+//! program waits without a limit while `MAX_LIVE_PODS` are unfinished, and
+//! they could all wait for a message that it sends later.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::pods::Pod;
 use crate::value::FutureCell;
@@ -63,6 +65,10 @@ const KEEP_STACK: usize = 4 << 20;
 /// When nothing has left the queue for this long, the pods that run now
 /// don't count any more, and others start.
 const PATIENCE: Duration = Duration::from_millis(10);
+
+/// How long an `await` looks whether a pod that runs elsewhere is done before
+/// it sleeps: about what sleeping and waking up take.
+const SOON: Duration = Duration::from_micros(20);
 
 /// The same while `await`s still run pods that they took from the queue.
 /// Those pods end, so it's no hurry, but the front of the queue has to move
@@ -321,7 +327,10 @@ pub(super) fn run_here(cell: &FutureCell) {
                 pod.claims += argument.is_some() as u32;
                 argument
             }
-            None => return, // it's running
+            // It's running somewhere else. Often it's tiny: this thread can
+            // then go on with the others sooner than it could sleep and wake.
+            None if done_soon(next) => continue,
+            None => return,
         };
         match argument {
             Some(argument) => path.0.push((task, argument)),
@@ -333,6 +342,18 @@ pub(super) fn run_here(cell: &FutureCell) {
             }
         }
     }
+}
+
+/// Waits a moment for a pod that runs on another thread, without sleeping.
+fn done_soon(cell: &FutureCell) -> bool {
+    let start = Instant::now();
+    while !cell.is_done() {
+        if start.elapsed() > SOON {
+            return false;
+        }
+        std::hint::spin_loop();
+    }
+    true
 }
 
 /// Runs the pod in `task` on this thread, or says that it can't.
@@ -654,7 +675,57 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::ast::PodKind;
+    use crate::error::Span;
     use crate::interp::tests::run_program_with;
+    use crate::value::Value;
+
+    // Issue #94: an `await` went to sleep at once when a pod it needs ran on
+    // another thread, also when that one was about to end.
+    #[test]
+    fn await_looks_a_moment_before_it_sleeps() {
+        const ROUNDS: usize = 50;
+        let done_in_time = || {
+            let mut n = 0;
+            for _ in 0..ROUNDS {
+                let new = FutureCell::new(1, PodKind::Thread, Span::new(1, 1, 1), "f".into());
+                let cell = Arc::new(new);
+                // An empty task: the pod runs.
+                cell.set_task(Arc::new(Task(Mutex::new(None))));
+                let (ready, go) = (AtomicBool::new(false), AtomicBool::new(false));
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        ready.store(true, Ordering::SeqCst);
+                        while !go.load(Ordering::SeqCst) {
+                            std::hint::spin_loop();
+                        }
+                        let start = Instant::now();
+                        while start.elapsed() < SOON / 8 {}
+                        cell.complete_if_empty(Ok(Value::Unit));
+                    });
+                    while !ready.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    go.store(true, Ordering::SeqCst);
+                    run_here(&cell);
+                    n += cell.is_done() as usize;
+                });
+            }
+            n
+        };
+        // When other tests keep the machine busy, the two threads don't always
+        // run at once, so it gets many tries. Without the look, about one
+        // round in a hundred is in time.
+        let most_are = move || {
+            has_big_stack();
+            (0..400).any(|_| done_in_time() > ROUNDS / 2)
+        };
+        let thread = std::thread::Builder::new().stack_size(POD_STACK_SIZE);
+        assert!(thread.spawn(most_are).unwrap().join().unwrap());
+    }
 
     // The pods fail, also those that wait for them as arguments, without
     // nesting and without hanging.

@@ -1,4 +1,4 @@
-// limit: 20s
+// limit: 5s
 // #80 review: `break` and `continue` inside an expression left the values
 // evaluated so far in the VM's temporaries. The next change to such an array
 // copied all of it.
