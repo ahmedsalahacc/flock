@@ -1,0 +1,16 @@
+import std.mailbox
+
+// A message is read once: when its reader fails, it's gone. The others
+// arrive.
+fn even(box: Mailbox[int]) -> int {
+  match box.recv() {
+    Some(n) => {
+      assert(n % 2 == 0)
+      return n
+    }
+    None => { return 0 }
+  }
+}
+let box = mailbox.new(3)
+for n in [2, 3, 4] { box.send(n) }
+for i in 0..3 { show(await pod[thread] even(box) else -1) }

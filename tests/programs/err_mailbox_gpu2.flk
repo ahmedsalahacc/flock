@@ -1,0 +1,4 @@
+import std.mailbox
+fn f(xs: [f32], b: Mailbox[f32]) -> [f32] { return xs }
+let box: Mailbox[f32] = mailbox.new(1)
+show(await pod[gpu] f([f32(1)], box))

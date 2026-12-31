@@ -1,0 +1,14 @@
+0
+1
+2
+3
+4
+499500
+Some("a") Some("b") None None
+Some([1, 2]) [1, 2, 3]
+Some(1.0)
+Some("done: sum")
+2
+true false true
+<mailbox> <mailbox> Mailbox[int] Mailbox[Event]
+1999000

@@ -1,0 +1,1 @@
+fn f(b: Mailbox[int]) { b.send(1) }

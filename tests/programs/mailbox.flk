@@ -1,0 +1,92 @@
+import std.mailbox
+import std.pods
+
+// One pod sends, the main program reads.
+fn produce(box: Mailbox[int], n: int) {
+  for i in 0..n { box.send(i) }
+  box.close()
+}
+let box: Mailbox[int] = mailbox.new(100)
+let p = pod[thread] produce(box, 1000)
+var total = 0
+var next = box.recv()
+while next != None {
+  match next {
+    Some(n) => {
+      // In the order they were sent.
+      if n < 5 { show(n) }
+      total = total + n
+    }
+    None => {}
+  }
+  next = box.recv()
+}
+await p
+show(total)
+
+// Reading takes a message out. What's inside when it's closed can be read.
+let two = mailbox.new(2)
+two.send("a")
+two.send("b")
+two.close()
+two.close()
+show(two.recv(), two.recv(), two.recv(), two.recv())
+
+// A message is a copy, like every value.
+let lists: Mailbox[[int]] = mailbox.new(1)
+var xs = [1, 2]
+lists.send(xs)
+xs.push(3)
+show(lists.recv(), xs)
+let floats: Mailbox[float] = mailbox.new(1)
+floats.send(1)
+show(floats.recv())
+
+// A copy of a mailbox is the same mailbox, also inside other values.
+struct Job { name: str, answer: Mailbox[str] }
+enum Event { Tick, Work(Job) }
+fn serve(events: Mailbox[Event]) -> int {
+  var ticks = 0
+  while true {
+    match events.recv() {
+      None => { return ticks }
+      Some(e) => match e {
+        Tick => { ticks = ticks + 1 }
+        Work(job) => job.answer.send("done: {job.name}")
+      }
+    }
+  }
+  return ticks
+}
+let events: Mailbox[Event] = mailbox.new(3)
+let server = pod[thread] serve(events)
+let answer = mailbox.new(1)
+events.send(Tick)
+events.send(Work(Job { name: "sum", answer: answer }))
+events.send(Tick)
+show(answer.recv())
+events.close()
+show(await server)
+show(box == box, box == mailbox.new(100), [box] == [box])
+show(box, "{box}", type_of(box), type_of(events))
+
+// A lambda can hold one. Several senders and several readers: each message
+// is read once.
+let work: Mailbox[int] = mailbox.new(4)
+let sums = map(0..3, (i) => pod[thread] ((k) => {
+  var sum = 0
+  var going = true
+  while going {
+    match work.recv() {
+      Some(n) => { sum = sum + n }
+      None => { going = false }
+    }
+  }
+  return sum
+})(i))
+let senders = map(0..4, (i) => pod[thread] ((k) => {
+  for j in 0..500 { work.send(k * 500 + j) }
+})(i))
+for s in senders { await s }
+work.close()
+show(fold(pods.await_all(sums), 0, (a, b) => a + b))

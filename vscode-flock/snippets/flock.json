@@ -259,6 +259,26 @@
     "body": "list.is_empty(${1:xs})",
     "description": "is_empty[T](xs: [T]) -> bool\n\nWhether the array has no elements. (needs import std.list)"
   },
+  "mailbox.new": {
+    "prefix": "new",
+    "body": "mailbox.new(${1:size})",
+    "description": "new[T](size: int) -> Mailbox[T]\n\nA new mailbox with room for `size` messages. (needs import std.mailbox)"
+  },
+  "mailbox.send": {
+    "prefix": "send",
+    "body": "mailbox.send(${1:box}, ${2:message})",
+    "description": "send[T](box: Mailbox[T], message: T)\n\nPuts a message in the mailbox. Waits while the mailbox is full. An error if the mailbox is closed. (needs import std.mailbox)"
+  },
+  "mailbox.recv": {
+    "prefix": "recv",
+    "body": "mailbox.recv(${1:box})",
+    "description": "recv[T](box: Mailbox[T]) -> Option[T]\n\nTakes the oldest message out of the mailbox. Waits while there is none. None: the mailbox is closed and empty. (needs import std.mailbox)"
+  },
+  "mailbox.close": {
+    "prefix": "close",
+    "body": "mailbox.close(${1:box})",
+    "description": "close[T](box: Mailbox[T])\n\nSays that nothing more will be sent. Messages that are in the mailbox can still be read. (needs import std.mailbox)"
+  },
   "map.entries": {
     "prefix": "entries",
     "body": "map.entries(${1:m})",

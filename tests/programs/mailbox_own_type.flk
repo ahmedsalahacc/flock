@@ -1,0 +1,5 @@
+// A program can still have its own type with this name.
+import std.mailbox
+struct Mailbox[T] { x: T }
+fn f(m: Mailbox[int]) -> int { return m.x }
+show(f(Mailbox { x: 3 }))

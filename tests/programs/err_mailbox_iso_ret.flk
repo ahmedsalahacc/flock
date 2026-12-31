@@ -1,0 +1,3 @@
+import std.mailbox
+fn f() -> Mailbox[int] { return mailbox.new(1) }
+show(await pod[isolated] f())

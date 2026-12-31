@@ -1,0 +1,5 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+fn go(b: Mailbox[int]) -> int { return await pod[isolated] (() => { b.send(1)
+  return 1 })() }
+show(go(box))

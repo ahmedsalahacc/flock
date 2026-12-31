@@ -35,8 +35,30 @@ pub enum Ty {
     Param(u32),
     /// The result of a `pod[...]` call: `await` turns it into the value.
     Future(Box<Ty>),
+    /// `Mailbox[int]`: something pods use together. Copying one gives the
+    /// same mailbox, not a new one.
+    Handle(Handle, Box<Ty>),
     /// An unknown type, to be inferred.
     Var(u32),
+}
+
+/// What a [`Ty::Handle`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    Mailbox,
+}
+
+impl Handle {
+    /// The type's name in programs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Handle::Mailbox => "Mailbox",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Handle> {
+        [Handle::Mailbox].into_iter().find(|h| h.name() == name)
+    }
 }
 
 // Kind bits, used to constrain type variables.
@@ -174,6 +196,7 @@ impl TypeTable {
                 .unwrap_or(Ty::Param(p)),
             Ty::Array(e) => Ty::Array(Box::new(go(&e))),
             Ty::Future(e) => Ty::Future(Box::new(go(&e))),
+            Ty::Handle(h, e) => Ty::Handle(h, Box::new(go(&e))),
             Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(go).collect(), Box::new(go(&r))),
             Ty::Struct(id, args) => Ty::Struct(id, args.iter().map(go).collect()),
             Ty::Enum(id, args) => Ty::Enum(id, args.iter().map(go).collect()),
@@ -206,6 +229,7 @@ impl TypeTable {
         match self.resolve(t) {
             Ty::Array(e) => Ty::Array(Box::new(self.zonk(&e))),
             Ty::Future(e) => Ty::Future(Box::new(self.zonk(&e))),
+            Ty::Handle(h, e) => Ty::Handle(h, Box::new(self.zonk(&e))),
             Ty::Fn(ps, r) => Ty::Fn(
                 ps.iter().map(|p| self.zonk(p)).collect(),
                 Box::new(self.zonk(&r)),
@@ -222,7 +246,7 @@ impl TypeTable {
     pub fn has_vars(&self, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(_) => true,
-            Ty::Array(e) | Ty::Future(e) => self.has_vars(&e),
+            Ty::Array(e) | Ty::Future(e) | Ty::Handle(_, e) => self.has_vars(&e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.has_vars(p)) || self.has_vars(&r),
             Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
                 args.iter().any(|a| self.has_vars(a))
@@ -234,7 +258,7 @@ impl TypeTable {
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(w) => v == w,
-            Ty::Array(e) | Ty::Future(e) => self.occurs(v, &e),
+            Ty::Array(e) | Ty::Future(e) | Ty::Handle(_, e) => self.occurs(v, &e),
             Ty::Fn(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
             Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Tuple(args) | Ty::Coll(_, args) => {
                 args.iter().any(|a| self.occurs(v, a))
@@ -293,6 +317,7 @@ impl TypeTable {
             }
             (Ty::Array(x), Ty::Array(y)) => self.unify(x, y),
             (Ty::Future(x), Ty::Future(y)) => self.unify(x, y),
+            (Ty::Handle(a, x), Ty::Handle(b, y)) if a == b => self.unify(x, y),
             (Ty::Struct(a, xs), Ty::Struct(b, ys)) | (Ty::Enum(a, xs), Ty::Enum(b, ys)) => {
                 if a != b || xs.len() != ys.len() {
                     return Err(Mismatch);
@@ -363,6 +388,7 @@ impl TypeTable {
             Ty::Range => "range".into(),
             Ty::Array(e) => format!("[{}]", self.show(&e)),
             Ty::Future(e) => format!("Future[{}]", self.show(&e)),
+            Ty::Handle(h, e) => format!("{}[{}]", h.name(), self.show(&e)),
             Ty::Fn(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|p| self.show(p)).collect();
                 if self.is_unit(&r) {

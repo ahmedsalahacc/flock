@@ -1,0 +1,5 @@
+error[runtime]: this mailbox is closed: nothing can be sent
+ --> tests/programs/err_mailbox_closed.flk:4:9
+  |
+4 | box.send(1)
+  |         ^

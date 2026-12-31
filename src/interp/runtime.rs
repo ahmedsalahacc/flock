@@ -31,6 +31,8 @@ pub struct Runtime {
     pub(super) peak_live: AtomicU64,
     /// `flock test`: `exit()` fails the test instead of ending the run.
     pub(super) testing: std::sync::atomic::AtomicBool,
+    /// Has the program made a mailbox?
+    mailboxes: std::sync::atomic::AtomicBool,
 }
 
 /// The most pods the main program keeps unfinished: starting another waits
@@ -42,6 +44,10 @@ pub struct Runtime {
 /// It doesn't run one of them itself meanwhile: it would be stuck under a
 /// pod that never ends, or that waits for something the main program does
 /// next (write a file, `exit`).
+///
+/// Once the program has made a mailbox, they may all be waiting for a message
+/// that the main program sends next. So it waits only a moment then, like a
+/// pod does (see `MANY_PODS`).
 pub const MAX_LIVE_PODS: usize = 256;
 
 /// See [`Runtime::start_pod`].
@@ -62,6 +68,9 @@ pub(super) struct Live {
     /// didn't help. Otherwise a pod that starts 100,000 pods which all have
     /// to wait would lose a moment with each.
     many: usize,
+    /// The same for the main program, from `MAX_LIVE_PODS` on, when there
+    /// are mailboxes.
+    many_for_main: usize,
 }
 
 impl Default for Live {
@@ -69,6 +78,7 @@ impl Default for Live {
         Live {
             count: 0,
             many: MANY_PODS,
+            many_for_main: MAX_LIVE_PODS,
         }
     }
 }
@@ -83,9 +93,16 @@ impl Drop for LivePod {
         if live.count == MANY_PODS / 2 {
             live.many = MANY_PODS;
         }
+        if live.count == FREE_ENOUGH {
+            live.many_for_main = MAX_LIVE_PODS;
+        }
         // Someone may wait for one of these, and then looks for itself.
         let n = live.count;
-        if matches!(n, 0 | FREE_ENOUGH) || n == MAX_LIVE_PODS - 1 || n == live.many / 2 {
+        if matches!(n, 0 | FREE_ENOUGH)
+            || n == MAX_LIVE_PODS - 1
+            || n == live.many / 2
+            || n == live.many_for_main / 2
+        {
             self.0.live_changed.notify_all();
         }
     }
@@ -158,6 +175,7 @@ impl Runtime {
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
             testing: std::sync::atomic::AtomicBool::new(false),
+            mailboxes: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -175,7 +193,18 @@ impl Runtime {
     /// moment while there are [`MANY_PODS`].
     pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
         let mut live = self.live();
-        if from_main && live.count >= MAX_LIVE_PODS {
+        if from_main && self.mailboxes.load(Ordering::Relaxed) {
+            if live.count >= live.many_for_main {
+                live = self
+                    .live_changed
+                    .wait_timeout_while(live, A_MOMENT, |l| l.count > l.many_for_main / 2)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+                if live.count >= live.many_for_main {
+                    live.many_for_main *= 2;
+                }
+            }
+        } else if from_main && live.count >= MAX_LIVE_PODS {
             // Any free slot will do, but tiny pods finish faster than the
             // main program wakes up: give them a moment to free several.
             const SHORT: std::time::Duration = std::time::Duration::from_micros(200);
@@ -206,6 +235,19 @@ impl Runtime {
         self.peak_live
             .fetch_max(live.count as u64, Ordering::Relaxed);
         LivePod(self.clone())
+    }
+
+    /// The program makes a mailbox. Not with `flock bench`'s plain calls: a
+    /// reader would wait for a sender that hasn't started.
+    pub(super) fn mailbox_made(&self, span: Span) -> R<()> {
+        if self.bench().is_some_and(|b| b.mode == BenchMode::Inline) {
+            return Err(rt(
+                "a program with a mailbox needs pods that run at the same time, not plain calls",
+                span,
+            ));
+        }
+        self.mailboxes.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The most pods that were running at once.

@@ -1,0 +1,5 @@
+error[check]: expected int, found str
+ --> tests/programs/err_mailbox_wrong.flk:3:10
+  |
+3 | box.send("a")
+  |          ^^^

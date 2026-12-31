@@ -1,0 +1,109 @@
+//! `Mailbox[T]`: a queue with a fixed number of places, for messages between
+//! pods that run at the same time (`std.mailbox`).
+
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex, MutexGuard};
+
+use crate::interp::pool::blocking;
+use crate::value::Value;
+
+pub struct Mailbox {
+    /// How many messages fit.
+    size: usize,
+    state: Mutex<State>,
+    /// A message was sent, or the mailbox was closed.
+    arrived: Condvar,
+    /// A message was taken, or the mailbox was closed.
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    messages: VecDeque<Value>,
+    closed: bool,
+}
+
+/// The mailbox was closed: nothing can be sent any more.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Closed;
+
+impl Mailbox {
+    /// `size` is at least 1.
+    pub fn new(size: usize) -> Mailbox {
+        Mailbox {
+            size,
+            state: Mutex::default(),
+            arrived: Condvar::new(),
+            room: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Puts a message in, once there's room.
+    pub fn send(&self, message: Value) -> Result<(), Closed> {
+        let full = |s: &State| !s.closed && s.messages.len() >= self.size;
+        let mut state = self.state();
+        if full(&state) {
+            // Not with the lock: `blocking` may have to start a thread.
+            drop(state);
+            state = blocking(|| {
+                self.room
+                    .wait_while(self.state(), |s| full(s))
+                    .unwrap_or_else(|e| e.into_inner())
+            });
+        }
+        if state.closed {
+            return Err(Closed);
+        }
+        state.messages.push_back(message);
+        drop(state);
+        // One message, one reader. If another reader takes it first, the one
+        // that was woken waits again.
+        self.arrived.notify_one();
+        Ok(())
+    }
+
+    /// Takes the oldest message out, once there is one. `None`: the mailbox
+    /// is closed and empty.
+    pub fn recv(&self) -> Option<Value> {
+        let nothing = |s: &State| !s.closed && s.messages.is_empty();
+        let mut state = self.state();
+        if nothing(&state) {
+            drop(state);
+            state = blocking(|| {
+                self.arrived
+                    .wait_while(self.state(), |s| nothing(s))
+                    .unwrap_or_else(|e| e.into_inner())
+            });
+        }
+        let message = state.messages.pop_front();
+        drop(state);
+        if message.is_some() {
+            self.room.notify_one();
+        }
+        message
+    }
+
+    /// Nothing more can be sent. What's inside can still be read.
+    pub fn close(&self) {
+        self.state().closed = true;
+        self.arrived.notify_all();
+        self.room.notify_all();
+    }
+
+    /// Takes all messages out, when nobody else has the mailbox any more.
+    pub fn take_messages(&mut self) -> Vec<Value> {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.messages).into()
+    }
+}
+
+// A message can hold a mailbox with messages, and so on: freed in a loop.
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        crate::value::drop_fields(&mut self.take_messages());
+    }
+}

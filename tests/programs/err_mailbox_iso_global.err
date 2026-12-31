@@ -1,0 +1,6 @@
+error[runtime]: `box` holds a future or a mailbox, which can't be used inside an isolated pod (pass an awaited value as an argument; for a mailbox, use `pod[thread]`)
+ --> tests/programs/err_mailbox_iso_global.flk:3:10
+  |
+3 | fn f() { box.send(1) }
+  |          ^^^
+  = note: this happened inside `pod[isolated]` #1 (`f`), started at line 4 and awaited at line 4

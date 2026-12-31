@@ -130,7 +130,7 @@ fn sq(x: float) -> float { return x * x }   // private to the module
 - Imports go at the top level of a file. `./`, `../` and `.flk` in an import are errors that say what to write instead.
 - Isolated pods get the same modules, without reading the files again.
 
-The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.bits`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
+The standard library (`std.string`, `std.list`, `std.map`, `std.math`, `std.bits`, `std.vec`, `std.random`, `std.json`, `std.io`, `std.fs`, `std.env`, `std.time`, `std.pods`, `std.mailbox`) is described in [STDLIB.md](STDLIB.md), along with [effects](STDLIB.md#effects) and [`flock test`](STDLIB.md#testing-flock-test).
 
 ---
 
@@ -170,6 +170,7 @@ let xs = [            // newlines are allowed inside ( ), [ ], { } after commas
 | range | `range` | `0..10` | Integers from start up to **but not including** end. Lazy. |
 | function | `fn(T, U) -> R` | `fn(int) -> bool`, `fn(str)` | `fn(str)` returns nothing. |
 | future | `Future[T]` | `pod[thread] f(x)` | A result that's still being computed. `await` gives the `T`. See [Pods](#pods-running-calls-on-other-threads-and-processes). |
+| mailbox | `Mailbox[T]` | `mailbox.new(100)` | A queue for messages between pods. A copy is the same mailbox. See [Mailboxes](#mailboxes-pods-that-talk). |
 | struct | its name | `Point` | See [Structs](#structs). |
 | tuple | `(T, U, ...)` | `(1, "one")` is `(int, str)` | A fixed number of values, each with its own type. See [Tuples](#tuples). |
 | map | `{K: V}` | `{"a": 1}` is `{str: int}` | Values looked up by key. See [Maps and sets](#maps-and-sets). |
@@ -189,7 +190,7 @@ type_of([])                    // "[_]"  (`_` = not determined by anything yet)
 
 The checker works these out before the program runs, including types inferred later in the program, so `type_of` costs nothing at run time. For the same reason, `type_of` can't name a type parameter: inside `fn f[T](x: T)`, `type_of(x)` is a check error, because `T` is a different type at each call.
 
-**Values behave as copies.** Assigning or passing an array or struct never lets two places change the same data:
+**Values behave as copies** (all but [mailboxes](#mailboxes-pods-that-talk)). Assigning or passing an array or struct never lets two places change the same data:
 
 ```
 var a = [1, 2, 3]
@@ -412,7 +413,7 @@ xs.sort().map((x) => x * 10)      // [10, 20, 30]
 Which `f` is called, in this order:
 
 1. **A field holding a function.** If `p` is a struct with a field `f`, `p.f(x)` calls the function stored there.
-2. **The module that defines the value's type**, if this file imports it: `std.list` for arrays, `std.string` for strings, `std.map` for maps, and a module's own functions for its own structs and enums (with `import "geo"`, `p.dist(q)` calls `geo.dist(p, q)`). So `xs.slice(0, 2)` is `list.slice` and `s.slice(0, 2)` is `string.slice`.
+2. **The module that defines the value's type**, if this file imports it: `std.list` for arrays, `std.string` for strings, `std.map` for maps, `std.mailbox` for mailboxes, and a module's own functions for its own structs and enums (with `import "geo"`, `p.dist(q)` calls `geo.dist(p, q)`). So `xs.slice(0, 2)` is `list.slice` and `s.slice(0, 2)` is `string.slice`.
 3. **A function in scope:** a built-in (`len`, `push`, `map`, ...) or one of yours (after `fn inc(n: int) -> int`, `5.inc()` works).
 4. **Another imported module that has it:** `parts.join(",")` finds `string.join`. If two imported modules have it, it's a check error; write the call in full.
 
@@ -1064,6 +1065,7 @@ for r in [4, -1, 7] {
 - **Futures can't cross** into or out of an isolated pod, because they belong to the process that started them. Await the future first and pass the value. This is checked in two ways:
   - **By type, before the program runs**, for the arguments and the result of a call to a function: if the type can hold a future anywhere inside (in an array, tuple, struct field, enum variant or type argument), it's a check error, even when the value holds none right now. A struct with an `Option[Future[int]]` field can't be sent even while the field is `None`, and a `[Future[int]]` can't be sent even when it's empty.
   - **By value, while it runs**, for everything else: the arguments of a built-in like `len`, the values a lambda captured, and top-level constants. These fail only if a future is really there, with a runtime error that says so. So `await pod[isolated] len(fs)` with an empty `fs: [Future[int]]` runs.
+- **Mailboxes can't cross** either, checked in the same two ways: use `pod[thread]`.
 - **Size:** the arguments of one call can take up to 4 GB, and so can the constants it uses, what the function captured, and the result. More is an error that says which one is too big.
 - **Output** from `show` inside the pod appears in the program's output as usual.
 - **Crashes:** if the pod's process ends without a result (it called `exit`, ran out of stack, or was killed), `await` gets an error such as `the isolated pod's process ended without a result: it exited with code 1`, and the program keeps running. The next call gets another process. With `pod[thread]`, the same `exit` would end the whole program.
@@ -1103,6 +1105,36 @@ This lets you queue a whole chain of work and wait once, at the end. Rules:
 - The original futures can still be awaited.
 - A function whose parameter is declared as a `Future[...]` gets the future itself.
 - Between GPU pods, the value never leaves the GPU (see [Chaining GPU pods](#chaining-gpu-pods)).
+
+### Mailboxes: pods that talk
+
+A pod normally gets its arguments at the start and gives its result at the end. A **mailbox** passes messages between pods while they run:
+
+```
+import std.mailbox
+
+fn load(box: Mailbox[str]) {
+  for i in 1..4 { box.send("image {i}") }
+  box.close()                              // nothing more will come
+}
+
+let box: Mailbox[str] = mailbox.new(100)   // room for 100 messages
+let loader = pod[thread] load(box)
+show(box.recv(), box.recv())               // Some("image 1") Some("image 2")
+show(box.recv(), box.recv())               // Some("image 3") None
+await loader
+```
+
+- **`send` waits while the mailbox is full**, so a fast sender can't fill the memory. Sending to a closed mailbox is an error.
+- **`recv` waits for a message.** It gives `None` once the mailbox is closed and empty. A pod that waits uses no CPU, and other pods run meanwhile.
+- **A message is read once.** With several readers, each message goes to one of them. If that reader fails, its message is gone.
+- **Order:** messages from one sender arrive in the order they were sent.
+- **A message is a copy**, like every value: changing an array after sending it doesn't change the message. The mailbox itself is different: a copy of it (an argument, a struct field) is the same mailbox. `==` asks if two are the same one.
+- **For several kinds of messages**, use an enum: `Mailbox[Event]`. To get an answer, send a mailbox for it along.
+- **Only `pod[thread]` and the main program** can use a mailbox. An isolated pod runs in another process, and GPU code can't wait.
+- A program that waits for a message nobody will send doesn't end. Close the mailbox when you're done sending.
+
+See [`std.mailbox`](STDLIB.md#stdmailbox) for the functions.
 
 ### Seeing what happens
 
@@ -1251,7 +1283,7 @@ for i in 0..1000 {
 }
 ```
 
-Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another. Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another (for at most 20 ms once it has made a [mailbox](#mailboxes-pods-that-talk)). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
 ### Fused kernels
 
@@ -1284,7 +1316,7 @@ pod[gpu] norm: 1 array parameter(s), 0 scalar parameter(s), 1 kernel(s)
 | Column | Every pod call runs... |
 |---|---|
 | as written | as the program says |
-| inline | as a plain call, right away, on the caller's thread |
+| inline | as a plain call, right away, on the caller's thread. (A program with a [mailbox](#mailboxes-pods-that-talk) fails here: its pods have to run at the same time.) |
 | thread | as `pod[thread]` |
 | isolated | as `pod[isolated]` |
 | gpu | as `pod[gpu]` |

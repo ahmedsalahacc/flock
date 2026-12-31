@@ -1,0 +1,5 @@
+error[check]: a mailbox can't be sent to an isolated pod: use `pod[thread]`
+ --> tests/programs/err_mailbox_iso_arg.flk:4:28
+  |
+4 | show(await pod[isolated] f(box))
+  |                            ^^^

@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::ast::{FnDef, PodKind, StructLayout};
 use crate::error::{FlockError, Span};
 use crate::interp::pool::Task;
+use crate::mailbox::Mailbox;
 
 /// A string value: shared text, plus whether it's all ASCII, so `len(s)`
 /// and `s[i]` are O(1) for ASCII text instead of walking the characters.
@@ -104,13 +105,15 @@ pub enum Value {
     Func(Arc<Closure>),
     /// The result of a `pod[...]` call, filled in when the pod finishes.
     Future(Arc<FutureCell>),
+    /// A copy is the same mailbox.
+    Mailbox(Arc<Mailbox>),
     Builtin(crate::builtins::Builtin),
     /// The result of something that produces no value, like `show(...)`.
     Unit,
     /// A top-level constant whose `let` hasn't run yet.
     Uninit,
     /// Inside an isolated pod: a top-level constant that couldn't be sent
-    /// (it holds a future).
+    /// (it holds a future or a mailbox).
     Unsent,
     /// Inside an isolated pod: a top-level constant that wasn't sent,
     /// because nothing the pod runs uses it (see `reach.rs`).
@@ -488,7 +491,7 @@ impl Drop for StructValue {
 /// nothing else holds has its own fields moved onto a work list before it is
 /// freed, so every value is freed at the same stack depth. Maps are freed
 /// by `drop_map`, which limits how deep their freeing can nest.
-fn drop_fields(fields: &mut Vec<Value>) {
+pub(crate) fn drop_fields(fields: &mut Vec<Value>) {
     if !fields.iter().any(holds_values) {
         return;
     }
@@ -518,6 +521,11 @@ fn drop_fields(fields: &mut Vec<Value>) {
             Value::Func(c) => {
                 if let Some(mut c) = Arc::into_inner(c) {
                     work.extend(std::mem::take(&mut c.captured).into_iter().map(|(_, v)| v));
+                }
+            }
+            Value::Mailbox(m) => {
+                if let Some(mut m) = Arc::into_inner(m) {
+                    work.append(&mut m.take_messages());
                 }
             }
             // A set holds only keys (ints, strings, bools, tuples of
@@ -577,6 +585,7 @@ fn holds_values(v: &Value) -> bool {
             | Value::Tuple(_)
             | Value::Func(_)
             | Value::Map(_)
+            | Value::Mailbox(_)
     )
 }
 
@@ -613,6 +622,7 @@ impl Value {
             Value::Set(_) => "set",
             Value::F32(_) => "f32",
             Value::Future(_) => "future",
+            Value::Mailbox(_) => "mailbox",
             Value::Int(_) => "int",
             Value::Float(_) => "float",
             Value::Bool(_) => "bool",
@@ -740,6 +750,7 @@ impl Value {
                 }
                 (Func(a), Func(b)) => Arc::ptr_eq(a, b),
                 (Future(a), Future(b)) => Arc::ptr_eq(a, b),
+                (Mailbox(a), Mailbox(b)) => Arc::ptr_eq(a, b),
                 (Builtin(a), Builtin(b)) => a == b,
                 (Unit, Unit) => true,
                 _ => false,
@@ -939,6 +950,7 @@ impl Value {
                 Value::Future(c) => {
                     let _ = write!(out, "<future of pod #{}>", c.id);
                 }
+                Value::Mailbox(_) => out.push_str("<mailbox>"),
                 Value::Unit => out.push_str("()"),
                 Value::Uninit => out.push_str("<uninitialized>"),
                 Value::Unsent | Value::NotUsed => out.push_str("<not sent to this pod>"),
@@ -1324,6 +1336,20 @@ mod tests {
 
     // Freeing a struct leaves a map something else still holds whole. (The
     // speed of that is `tests/perf/free_shared_map.flk`.)
+    // Each mailbox is a message in the next one.
+    #[test]
+    fn freeing_a_chain_of_mailboxes_needs_no_deep_stack() {
+        on_small_stack(|| {
+            let mut v = Value::Int(0);
+            for _ in 0..200_000 {
+                let m = Mailbox::new(1);
+                assert!(m.send(v).is_ok());
+                v = Value::Mailbox(Arc::new(m));
+            }
+            drop(v);
+        });
+    }
+
     #[test]
     fn freeing_a_shared_map_leaves_it_whole() {
         let inner = map_chain(3, 7);

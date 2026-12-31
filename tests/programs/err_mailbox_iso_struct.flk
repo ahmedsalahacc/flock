@@ -1,0 +1,5 @@
+import std.mailbox
+struct S { boxes: [Mailbox[int]] }
+fn f[T](x: T) -> int { return 1 }
+let box = mailbox.new(1)
+show(await pod[isolated] f(S { boxes: [box] }))
