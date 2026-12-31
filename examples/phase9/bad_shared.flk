@@ -1,0 +1,9 @@
+// An isolated pod is another process, so it can't use a `Shared`.
+//
+//   flock check examples/phase9/bad_shared.flk
+import std.shared
+
+fn count(hits: Shared[int]) { hits.update((n) => n + 1) }
+
+let hits = shared.new(0)
+await pod[isolated] count(hits)     // error: use pod[thread]

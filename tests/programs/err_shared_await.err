@@ -1,0 +1,5 @@
+error[check]: an update of a `Shared` can't `await` a pod: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_await.flk:4:21
+  |
+4 | s.update((n) => n + await pod[thread] slow())
+  |                     ^^^^^

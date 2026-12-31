@@ -409,6 +409,11 @@ pub struct Defs {
     /// search); otherwise it would keep growing with every REPL entry.
     pub calls: Vec<(Res, String, Span)>,
     pub collect_calls: bool,
+    /// Every `await` (true) and `pod[...]` (false), if set. Lambdas are left
+    /// out then: they may run later, or never.
+    pub pods: Option<Vec<(bool, Span)>>,
+    /// With `pods`: look into lambdas too, since they do run.
+    pub lambdas_run: bool,
     /// Every global slot named, if set (see [`FnDef::globals_used`]).
     pub globals: Option<std::collections::BTreeSet<u32>>,
 }
@@ -524,6 +529,9 @@ impl Defs {
                 self.visit_expr(b);
             }
             ExprKind::Call { callee, args } | ExprKind::Pod { callee, args, .. } => {
+                if let (Some(pods), ExprKind::Pod { .. }) = (&mut self.pods, &e.kind) {
+                    pods.push((false, e.span));
+                }
                 if let ExprKind::Var { name, res } = &callee.kind {
                     if self.collect_calls {
                         self.calls.push((*res, name.clone(), callee.span));
@@ -551,6 +559,7 @@ impl Defs {
                 }
                 fields.iter().for_each(|(_, x, _)| self.visit_expr(x));
             }
+            ExprKind::Lambda(_) if self.pods.is_some() && !self.lambdas_run => {}
             ExprKind::Lambda(def) => {
                 self.lambdas.insert(def.lambda_id, def.clone());
                 self.visit_block(&def.body);
@@ -568,6 +577,9 @@ impl Defs {
             }
             ExprKind::Block(b) => self.visit_block(b),
             ExprKind::Await { future, fallback } => {
+                if let Some(pods) = &mut self.pods {
+                    pods.push((true, e.span));
+                }
                 self.visit_expr(future);
                 if let Some(f) = fallback {
                     self.visit_expr(f);

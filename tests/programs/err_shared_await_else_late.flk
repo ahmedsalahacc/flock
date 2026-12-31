@@ -1,0 +1,10 @@
+import std.shared
+fn price() -> int { return 7 }
+let p = pod[thread] price()
+
+// The checker can't see which function this is. `else` doesn't hide that an
+// update can't `await`.
+let fns = [(n: int) => n + (await p else 1000)]
+let s = shared.new(0)
+s.update(fns[0])
+show(s.read())

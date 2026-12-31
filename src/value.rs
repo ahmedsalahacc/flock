@@ -14,6 +14,7 @@ use crate::ast::{FnDef, PodKind, StructLayout};
 use crate::error::{FlockError, Span};
 use crate::interp::pool::Task;
 use crate::mailbox::Mailbox;
+use crate::shared::Shared;
 
 /// A string value: shared text, plus whether it's all ASCII, so `len(s)`
 /// and `s[i]` are O(1) for ASCII text instead of walking the characters.
@@ -107,13 +108,15 @@ pub enum Value {
     Future(Arc<FutureCell>),
     /// A copy is the same mailbox.
     Mailbox(Arc<Mailbox>),
+    /// The same: a copy is the same `Shared`.
+    Shared(Arc<Shared>),
     Builtin(crate::builtins::Builtin),
     /// The result of something that produces no value, like `show(...)`.
     Unit,
     /// A top-level constant whose `let` hasn't run yet.
     Uninit,
     /// Inside an isolated pod: a top-level constant that couldn't be sent
-    /// (it holds a future or a mailbox).
+    /// (it holds a future, a mailbox or a `Shared`).
     Unsent,
     /// Inside an isolated pod: a top-level constant that wasn't sent,
     /// because nothing the pod runs uses it (see `reach.rs`).
@@ -567,6 +570,11 @@ pub(crate) fn drop_fields(fields: &mut Vec<Value>) {
                     work.append(&mut m.take_messages());
                 }
             }
+            Value::Shared(s) => {
+                if let Some(mut s) = Arc::into_inner(s) {
+                    work.push(s.take());
+                }
+            }
             // A set holds only keys (ints, strings, bools, tuples of
             // those), which can't link onwards.
             Value::Map(m) => drop_map(m),
@@ -625,6 +633,7 @@ fn holds_values(v: &Value) -> bool {
             | Value::Func(_)
             | Value::Map(_)
             | Value::Mailbox(_)
+            | Value::Shared(_)
     )
 }
 
@@ -662,6 +671,7 @@ impl Value {
             Value::F32(_) => "f32",
             Value::Future(_) => "future",
             Value::Mailbox(_) => "mailbox",
+            Value::Shared(_) => "shared value",
             Value::Int(_) => "int",
             Value::Float(_) => "float",
             Value::Bool(_) => "bool",
@@ -790,6 +800,7 @@ impl Value {
                 (Func(a), Func(b)) => Arc::ptr_eq(a, b),
                 (Future(a), Future(b)) => Arc::ptr_eq(a, b),
                 (Mailbox(a), Mailbox(b)) => Arc::ptr_eq(a, b),
+                (Shared(a), Shared(b)) => Arc::ptr_eq(a, b),
                 (Builtin(a), Builtin(b)) => a == b,
                 (Unit, Unit) => true,
                 _ => false,
@@ -990,6 +1001,7 @@ impl Value {
                     let _ = write!(out, "<future of pod #{}>", c.id);
                 }
                 Value::Mailbox(_) => out.push_str("<mailbox>"),
+                Value::Shared(_) => out.push_str("<shared>"),
                 Value::Unit => out.push_str("()"),
                 Value::Uninit => out.push_str("<uninitialized>"),
                 Value::Unsent | Value::NotUsed => out.push_str("<not sent to this pod>"),
@@ -1377,15 +1389,16 @@ mod tests {
         on_small_stack(|| drop(map_chain(100_000, 0)));
     }
 
-    // Each mailbox is a message in the next one.
+    // Each mailbox is in a `Shared`, which is a message in the next one.
     #[test]
-    fn freeing_a_chain_of_mailboxes_needs_no_deep_stack() {
+    fn freeing_a_chain_of_mailboxes_and_shared_values_needs_no_deep_stack() {
         on_small_stack(|| {
             let mut v = Value::Int(0);
             for _ in 0..200_000 {
                 let m = Mailbox::new(1);
                 assert!(m.try_send(v).is_ok());
-                v = Value::Mailbox(Arc::new(m));
+                let s = Shared::new(Value::Mailbox(Arc::new(m)));
+                v = Value::Shared(Arc::new(s));
             }
             drop(v);
         });

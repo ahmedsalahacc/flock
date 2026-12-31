@@ -1,0 +1,3 @@
+import std.shared
+fn f(s: Shared[int]) -> int { return 1 }
+show(await pod[isolated] f(shared.new(1)))

@@ -936,6 +936,34 @@ show(await readers[0])";
     );
 }
 
+// Eight pods change one value. Some updates fail, and one reads a file while
+// the others wait for it.
+#[test]
+fn no_update_of_a_shared_value_is_lost() {
+    let source = "import std.shared
+import std.pods
+import std.fs
+fn add(s: Shared[int], n: int) -> int {
+  for i in 0..n { s.update((x) => x + 1) }
+  return n
+}
+fn fail(s: Shared[int], n: int) -> int {
+  s.update((x) => x % 0)
+  return n
+}
+fn slow(s: Shared[int]) -> int {
+  s.update((x) => if fs.exists(\"/\") { x + 1 } else { x })
+  return 1
+}
+let s = shared.new(0)
+let adds = map(0..8, (i) => pod[thread] add(s, 10000))
+let fails = map(0..20, (i) => pod[thread] fail(s, i))
+let slows = map(0..20, (i) => pod[thread] slow(s))
+let failed = len(filter(map(fails, (f) => await f else -1), (n) => n == -1))
+show(fold(pods.await_all(adds), 0, (a, b) => a + b), len(pods.await_all(slows)), failed, s.read())";
+    check("shared", source, "80000 20 20 80020");
+}
+
 // The same when a pod makes the program's first mailbox while the main
 // program is already waiting at that limit (issue #111).
 #[test]
@@ -958,5 +986,31 @@ let box = await s
 for i in 0..320 { box.send(1) }
 show(fold(readers, 0, (n, r) => n + await r))",
         "300",
+    );
+}
+
+// The main program waited, without a limit, while 256 pods were unfinished.
+// These end when it changes a `Shared`, and there's no mailbox (issue #111).
+#[test]
+fn many_pods_wait_for_the_main_program_to_change_a_shared_value() {
+    check(
+        "stop",
+        "import std.shared
+import std.time
+fn work(stop: Shared[bool], n: Shared[int]) {
+  while not stop.read() {
+    n.update((n) => n + 1)
+    time.sleep(0.02)
+  }
+}
+let stop = shared.new(false)
+let n = shared.new(0)
+let pods = map(0..257, (i) => pod[thread] work(stop, n))
+show(\"all started\")
+time.sleep(0.1)
+stop.update((_) => true)
+for p in pods { await p }
+show(\"stopped\")",
+        "all started\nstopped",
     );
 }

@@ -44,9 +44,9 @@
 //!
 //! With messages between pods, (3) still holds, but (2) doesn't: a program can
 //! make a circle itself, and gets an error then (see `waiting.rs`). The pool
-//! must not add one. So once there's a mailbox, the main program waits only a
-//! moment while `MAX_LIVE_PODS` are unfinished: they could all wait for a
-//! message that it sends later.
+//! must not add one. So once there's a mailbox or a `Shared`, the main program
+//! waits only a moment while `MAX_LIVE_PODS` are unfinished: they could all
+//! wait for something that it does later.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -157,8 +157,9 @@ struct Shared {
     wake: Condvar,
     /// Ends the watching thread's wait when the pool is closed.
     closing: Condvar,
-    /// Has the program made a mailbox? Without one it can't get stuck.
-    mailboxes: AtomicBool,
+    /// Has the program made a mailbox or a `Shared`? Without one it can't get
+    /// stuck. (A future can get anywhere through a `Shared` too.)
+    pods_talk: AtomicBool,
 }
 
 #[derive(Default)]
@@ -449,7 +450,7 @@ impl Pool {
             }),
             wake: Condvar::new(),
             closing: Condvar::new(),
-            mailboxes: AtomicBool::new(false),
+            pods_talk: AtomicBool::new(false),
         }))
     }
 
@@ -458,12 +459,12 @@ impl Pool {
         self.0.state().started
     }
 
-    pub(super) fn mailbox_made(&self) {
-        self.0.mailboxes.store(true, Ordering::Relaxed);
+    pub(super) fn set_pods_talk(&self) {
+        self.0.pods_talk.store(true, Ordering::Relaxed);
     }
 
-    pub(super) fn has_mailboxes(&self) -> bool {
-        self.0.mailboxes.load(Ordering::Relaxed)
+    pub(super) fn pods_talk(&self) -> bool {
+        self.0.pods_talk.load(Ordering::Relaxed)
     }
 
     /// `sleep` waits for a pod or a message: `blocking`, and `entry` says
@@ -652,7 +653,7 @@ impl Shared {
                 None => state,
             };
         }
-        if self.mailboxes.load(Ordering::Relaxed) {
+        if self.pods_talk.load(Ordering::Relaxed) {
             waiting::end_all(state.waits.values().collect());
         }
         state

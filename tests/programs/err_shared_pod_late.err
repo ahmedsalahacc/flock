@@ -1,0 +1,5 @@
+error[runtime]: an update of a `Shared` can't start a pod: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_pod_late.flk:5:11
+  |
+5 |   let _ = pod[thread] one()
+  |           ^^^

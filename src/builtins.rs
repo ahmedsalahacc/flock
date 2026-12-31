@@ -231,6 +231,11 @@ functions! {
         MailboxOffer "mailbox.offer" Io,
         MailboxPoll "mailbox.poll" Nondet,
         MailboxClose "mailbox.close" Io,
+        // std.shared (`new`: two calls give two values)
+        SharedNew "shared.new" Nondet,
+        SharedUpdate "shared.update" Io,
+        SharedUpdateGet "shared.update_get" Io,
+        SharedRead "shared.read" Nondet,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,
@@ -239,6 +244,20 @@ functions! {
 }
 
 impl Extern {
+    /// Can it wait for other pods? An update of a `Shared` can't use it then:
+    /// what it can't do, for the error.
+    pub fn not_in_an_update(self) -> Option<&'static str> {
+        use Extern::*;
+        match self {
+            MailboxSend | MailboxRecv | MailboxOffer | MailboxPoll | MailboxClose => {
+                Some("use a mailbox")
+            }
+            SharedUpdate | SharedUpdateGet | SharedRead => Some("read or update a `Shared`"),
+            PodsAwaitAny | PodsAwaitTimeout => Some("`await` a pod"),
+            _ => None,
+        }
+    }
+
     /// The function behind an `extern fn`, by the name the checker stores
     /// it under: `std.<module>.<name>`.
     pub fn stored(name: &str) -> Option<Extern> {

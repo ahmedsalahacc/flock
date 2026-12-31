@@ -1,0 +1,5 @@
+error[check]: the result of `.update_get(...)` (int) is unused: use it, or discard it with `let _ = ...` (on its own line, a method call changes the value it's called on only when it returns the same type, here Shared[int])
+ --> tests/programs/err_shared_unused.flk:3:13
+  |
+3 | s.update_get((n) => n)
+  |             ^

@@ -45,8 +45,8 @@ pub struct Runtime {
 /// pod that never ends, or that waits for something the main program does
 /// next (write a file, `exit`).
 ///
-/// Once the program has made a mailbox, they may all be waiting for a message
-/// that the main program sends next. So it waits only a moment then, like a
+/// Once the program has made a mailbox or a `Shared`, they may all be waiting
+/// for something that the main program does next. So it waits only a moment then, like a
 /// pod does (see `MANY_PODS`).
 pub const MAX_LIVE_PODS: usize = 256;
 
@@ -71,7 +71,7 @@ pub(super) struct Live {
     /// The same for the main program, from `MAX_LIVE_PODS` on, when pods can
     /// talk.
     many_for_main: usize,
-    /// Has the program made a mailbox? Then pods may be waiting for
+    /// Has the program made a mailbox or a `Shared`? Then pods may be waiting for
     /// something that the main program does later.
     pods_talk: bool,
 }
@@ -259,14 +259,14 @@ impl Runtime {
                 span,
             ));
         }
-        self.pool.mailbox_made();
         self.pods_can_talk();
         Ok(())
     }
 
     /// From now on pods can wait for something that the main program does
     /// later. It may be waiting for them to finish already.
-    fn pods_can_talk(&self) {
+    pub(super) fn pods_can_talk(&self) {
+        self.pool.set_pods_talk();
         let mut live = self.live();
         if !live.pods_talk {
             live.pods_talk = true;

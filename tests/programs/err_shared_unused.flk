@@ -1,0 +1,3 @@
+import std.shared
+let s: Shared[int] = shared.new(0)
+s.update_get((n) => n)

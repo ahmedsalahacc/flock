@@ -494,6 +494,26 @@
     "body": "random.choice(${1:rng}, ${2:xs})",
     "description": "choice[T](rng: Rng, xs: [T]) -> (T, Rng)\n\nOne element, picked at random (the array must not be empty). (needs import std.random)"
   },
+  "shared.new": {
+    "prefix": "new",
+    "body": "shared.new(${1:value})",
+    "description": "new[T](value: T) -> Shared[T]\n\nA new shared value. (needs import std.shared)"
+  },
+  "shared.update": {
+    "prefix": "update",
+    "body": "shared.update(${1:s}, ${2:f})",
+    "description": "update[T](s: Shared[T], f: fn(T) -> T)\n\nChanges the value: `f` gets it, and gives the new one. One update runs at a time. If `f` fails, the value stays as it was. Inside `f` there's no `await`, pod, mailbox or other `Shared`. (needs import std.shared)"
+  },
+  "shared.update_get": {
+    "prefix": "update_get",
+    "body": "shared.update_get(${1:s}, ${2:f})",
+    "description": "update_get[T](s: Shared[T], f: fn(T) -> T) -> T\n\nLike `update`, and gives the new value. (needs import std.shared)"
+  },
+  "shared.read": {
+    "prefix": "read",
+    "body": "shared.read(${1:s})",
+    "description": "read[T](s: Shared[T]) -> T\n\nA copy of the value now. Doesn't wait for an update that is running. (needs import std.shared)"
+  },
   "string.split": {
     "prefix": "split",
     "body": "string.split(${1:s}, ${2:sep})",

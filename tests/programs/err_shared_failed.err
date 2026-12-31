@@ -1,0 +1,5 @@
+error[runtime]: division by zero
+ --> tests/programs/err_shared_failed.flk:3:19
+  |
+3 | s.update((n) => n % 0)
+  |                   ^

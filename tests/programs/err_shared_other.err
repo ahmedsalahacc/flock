@@ -1,0 +1,6 @@
+error[check]: an update of a `Shared` can't read or update a `Shared`: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_other.flk:5:15
+  |
+5 |   return n + t.read() }
+  |               ^
+  = note: the update is at line 7

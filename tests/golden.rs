@@ -1063,6 +1063,22 @@ fn mailbox_pipeline_example() {
     assert_eq!(lines.join("|"), words);
 }
 
+#[test]
+fn shared_value_examples() {
+    let (ok, stdout, stderr) = flock_env(&["run", "examples/phase9/counter.flk"], &[]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout,
+        "Stats { visits: 8000, pages: {\"about\": 4000, \"home\": 4000} }\ntwo ids, and they differ: true\n"
+    );
+    let (ok, _, stderr) = flock_env(&["check", "examples/phase9/bad_shared.flk"], &[]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("a `Shared` can't be sent to an isolated pod"),
+        "{stderr}"
+    );
+}
+
 // Futures of `pod[gpu]`s go through a mailbox, and their data stays on the GPU.
 #[test]
 fn gpu_results_through_a_mailbox_stay_on_the_gpu() {
@@ -1135,6 +1151,7 @@ fn examples_check() {
         "unused.flk",
         "bad_gpu.flk",
         "bad_effect.flk",
+        "bad_shared.flk",
     ];
     for dir in fs::read_dir(&root).unwrap() {
         for f in fs::read_dir(dir.unwrap().path()).unwrap() {

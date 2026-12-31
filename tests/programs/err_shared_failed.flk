@@ -1,0 +1,3 @@
+import std.shared
+let s = shared.new(1)
+s.update((n) => n % 0)

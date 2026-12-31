@@ -44,6 +44,7 @@ const STD: &[(&str, &str)] = &[
     ("env", include_str!("../std/env.flk")),
     ("time", include_str!("../std/time.flk")),
     ("mailbox", include_str!("../std/mailbox.flk")),
+    ("shared", include_str!("../std/shared.flk")),
     ("pods", include_str!("../std/pods.flk")),
 ];
 
@@ -143,6 +144,11 @@ pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
     let mut real = span;
     real.line -= i * MODULE_LINE;
     Some((name, text, real))
+}
+
+/// Is `span` in a file of the standard library?
+pub fn in_std(span: Span) -> bool {
+    locate(span).is_some_and(|(name, ..)| name.starts_with("std/"))
 }
 
 /// The real line number of `span` in its own file (a module's lines are

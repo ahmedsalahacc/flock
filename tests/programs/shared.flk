@@ -1,0 +1,53 @@
+import std.shared
+struct Stats { hits: int, pages: {str: int} }
+fn record(s: Stats, page: str) -> Stats {
+  var s = s
+  s.hits = s.hits + 1
+  s.pages[page] = 1 + match get(s.pages, page) { Some(n) => n, None => 0 }
+  return s
+}
+let stats = shared.new(Stats { hits: 0, pages: {:} })
+fn visit(stats: Shared[Stats], n: int) {
+  for i in 0..n { stats.update((s) => record(s, if i % 2 == 0 { "home" } else { "about" })) }
+}
+let ps = map(0..8, (i) => pod[thread] visit(stats, 1000))
+for p in ps { await p }
+show(stats.read())
+let ids = shared.new(0)
+fn take(ids: Shared[int]) -> [int] { return map(0..100, (i) => ids.update_get((n) => n + 1)) }
+let got = map(0..5, (i) => pod[thread] take(ids))
+show(len(set(fold(got, [], (a, g) => fold(await g, a, (a, x) => push(a, x))))), ids.read())
+show(ids, "{ids}", type_of(ids), ids == ids, ids == shared.new(500))
+let r = shared.new([1])
+let old = r.read()
+r.update((xs) => push(xs, 2))
+show(old, r.read())
+fn bad(s: Shared[int]) -> int { s.update((n) => (n + 1) % 0)
+  return 1 }
+show(await pod[thread] bad(ids) else -1, ids.read())
+ids.update((n) => n + 1)
+show(ids.read())
+
+// Reading doesn't wait for an update that is running: it gives the old value.
+import std.time
+let slow = shared.new("old")
+let p = pod[thread] ((s) => s.update((x) => {
+  time.sleep(1.0)
+  return "new"
+}))(slow)
+time.sleep(0.1)
+show(slow.read(), clock() < 60.0)
+await p
+show(slow.read())
+
+// A `Shared` can be in other values, and be a message.
+import std.mailbox
+let box: Mailbox[(str, Shared[int])] = mailbox.new(1)
+box.send(("ids", ids))
+match box.recv() {
+  Some((name, s)) => {
+    s.update((n) => n + 1)
+    show(name, ids.read())
+  }
+  None => {}
+}

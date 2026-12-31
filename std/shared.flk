@@ -1,0 +1,15 @@
+// std.shared: one value that several pods change.
+
+// A new shared value.
+pub extern fn new[T](value: T) -> Shared[T]
+
+// Changes the value: `f` gets it, and gives the new one. One update runs at
+// a time. If `f` fails, the value stays as it was.
+// Inside `f` there's no `await`, pod, mailbox or other `Shared`.
+pub extern fn update[T](s: Shared[T], f: fn(T) -> T)
+
+// Like `update`, and gives the new value.
+pub extern fn update_get[T](s: Shared[T], f: fn(T) -> T) -> T
+
+// A copy of the value now. Doesn't wait for an update that is running.
+pub extern fn read[T](s: Shared[T]) -> T

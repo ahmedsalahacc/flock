@@ -1,0 +1,8 @@
+import std.shared
+let s = shared.new(1)
+fn one() -> int { return 1 }
+let fs = [(n: int) => {
+  let _ = pod[thread] one()
+  return n
+}]
+s.update(fs[0])

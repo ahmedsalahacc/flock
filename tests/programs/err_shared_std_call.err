@@ -1,0 +1,5 @@
+error[check]: an update of a `Shared` can't use a mailbox: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_std_call.flk:5:26
+  |
+5 | s.update((n) => match box.try_recv() { Ok(m) => m, Err(_) => n })
+  |                          ^

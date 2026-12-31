@@ -1,0 +1,6 @@
+import std.shared
+import std.mailbox
+let s = shared.new(0)
+let b = mailbox.new(1)
+s.update((n) => { b.send(n)
+  return n })

@@ -35,7 +35,7 @@ pub enum Ty {
     Param(u32),
     /// The result of a `pod[...]` call: `await` turns it into the value.
     Future(Box<Ty>),
-    /// `Mailbox[int]`: something pods use together. Copying one gives the
+    /// `Mailbox[int]`, `Shared[int]`: something pods use together. Copying one gives the
     /// same mailbox, not a new one.
     Handle(Handle, Box<Ty>),
     /// An unknown type, to be inferred.
@@ -46,6 +46,7 @@ pub enum Ty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handle {
     Mailbox,
+    Shared,
 }
 
 impl Handle {
@@ -53,11 +54,14 @@ impl Handle {
     pub fn name(self) -> &'static str {
         match self {
             Handle::Mailbox => "Mailbox",
+            Handle::Shared => "Shared",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Handle> {
-        [Handle::Mailbox].into_iter().find(|h| h.name() == name)
+        [Handle::Mailbox, Handle::Shared]
+            .into_iter()
+            .find(|h| h.name() == name)
     }
 }
 

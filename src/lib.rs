@@ -18,6 +18,7 @@ pub mod modules;
 pub mod parser;
 pub mod place;
 pub mod reach;
+pub mod shared;
 pub mod types;
 pub mod value;
 pub mod wire;

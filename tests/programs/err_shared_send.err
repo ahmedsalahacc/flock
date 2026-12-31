@@ -1,0 +1,5 @@
+error[check]: an update of a `Shared` can't use a mailbox: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_send.flk:5:20
+  |
+5 | s.update((n) => { b.send(n)
+  |                    ^

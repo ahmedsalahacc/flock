@@ -1,0 +1,7 @@
+import std.shared
+import std.mailbox
+let s = shared.new(0)
+let b: Mailbox[int] = mailbox.new(1)
+let fs = [(n: int) => { for x in b { return x }
+  return 1 }]
+s.update(fs[0])

@@ -1,0 +1,7 @@
+import std.shared
+let s = shared.new(0)
+let t = shared.new(0)
+fn both(n: int) -> int { 
+  return n + t.read() }
+fn deeper(n: int) -> int { return both(n) }
+s.update(deeper)

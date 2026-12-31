@@ -1,8 +1,8 @@
 //! Waiting for a pod or a message, and noticing when that would never end.
 //!
-//! Without mailboxes no program can hang by itself (see `pool.rs`). With
-//! them it can: two pods wait for each other's message, or a sender failed
-//! before it closed the mailbox.
+//! Without mailboxes and `Shared` values no program can hang by itself (see
+//! `pool.rs`). With them it can: two pods wait for each other's message, or a
+//! sender failed before it closed the mailbox.
 //!
 //! *Everything waits.* Each wait that only another pod or the main program
 //! can end goes through [`Waiter::wait`], which writes it down in the pool.
@@ -15,8 +15,8 @@
 //! end with an error. So this is exact: a program that can go on is never
 //! stopped.
 //!
-//! *A circle of pods.* A future can get anywhere through a mailbox, also to
-//! the pod that it's the result of. A pod that waits for itself, directly or
+//! *A circle of pods.* A future can get anywhere through a mailbox or a
+//! `Shared`, also to the pod that it's the result of. A pod that waits for itself, directly or
 //! through others, is found when the last one starts to wait, while other
 //! pods still run ([`check_circle`]).
 
@@ -140,7 +140,7 @@ struct Await {
 }
 
 thread_local! {
-    /// The `await`s on this thread's stack, in a program with mailboxes.
+    /// The `await`s on this thread's stack, in a program with mailboxes or `Shared` values.
     static AWAITS: RefCell<Vec<Await>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -264,7 +264,7 @@ impl Waiter<'_> {
 /// once everything else waits.
 const MAX_CIRCLE: usize = 1000;
 
-/// While an `await` runs, in a program with mailboxes: others can see what it
+/// While an `await` runs, in a program with mailboxes or `Shared` values: others can see what it
 /// waits for.
 pub(super) struct Awaits<'a>(Option<&'a FutureCell>);
 

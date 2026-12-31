@@ -11,6 +11,7 @@ use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
 use crate::mailbox::{CantSend, Mailbox};
+use crate::shared::Shared;
 use crate::value::{FutureCell, Key, Signal, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
@@ -77,6 +78,13 @@ fn mailbox(v: &Value) -> &Arc<Mailbox> {
     match v {
         Value::Mailbox(m) => m,
         _ => unreachable!("a {} instead of a mailbox", v.type_name()),
+    }
+}
+
+fn shared(v: &Value) -> &Shared {
+    match v {
+        Value::Shared(s) => s,
+        _ => unreachable!("a {} instead of a `Shared`", v.type_name()),
     }
 }
 
@@ -192,6 +200,7 @@ impl Interpreter {
     /// Takes the oldest message out, once there is one. `None`: the mailbox is
     /// closed and empty.
     pub(super) fn receive(&self, m: &Arc<Mailbox>, span: Span) -> R<Option<Value>> {
+        self.not_in_update("use a mailbox", span)?;
         loop {
             match m.try_recv() {
                 (Some(message), _) => return Ok(Some(message)),
@@ -204,9 +213,24 @@ impl Interpreter {
         }
     }
 
+    /// Changes a `Shared` with `f`, and gives the new value.
+    fn update_shared(&mut self, s: &Shared, f: &Value, span: Span) -> R<Value> {
+        let turn = s.turn();
+        self.updating = Some(span);
+        let new = self.call_each(f, [s.read()], span);
+        self.updating = None;
+        let new = new?;
+        s.set(new.clone());
+        drop(turn);
+        Ok(new)
+    }
+
     /// Runs the `extern fn` called `name` (module-prefixed).
     pub(super) fn call_extern(&mut self, name: Extern, args: Vec<Value>, span: Span) -> R<Value> {
         let a = &args;
+        if let (Some(_), Some(what)) = (self.updating, name.not_in_an_update()) {
+            self.not_in_update(what, span)?;
+        }
         Ok(match name {
             // ---------- std.string ----------
             Extern::StringSplit => {
@@ -793,6 +817,18 @@ impl Interpreter {
                 Value::Unit
             }
 
+            // ---------- std.shared ----------
+            Extern::SharedNew => {
+                self.rt.pods_can_talk();
+                Value::Shared(Arc::new(Shared::new(a[0].clone())))
+            }
+            Extern::SharedUpdate => {
+                self.update_shared(shared(&a[0]), &a[1], span)?;
+                Value::Unit
+            }
+            Extern::SharedUpdateGet => self.update_shared(shared(&a[0]), &a[1], span)?,
+            Extern::SharedRead => shared(&a[0]).read(),
+
             // ---------- std.pod ----------
             Extern::PodsAwaitAny => {
                 let cells: Vec<_> = items(&a[0], span)?
@@ -811,7 +847,7 @@ impl Interpreter {
                     Some(i) => i,
                     None => {
                         // With mailboxes, they can all wait for this pod.
-                        if let (Some(me), true) = (&self.me, self.rt.pool.has_mailboxes()) {
+                        if let (Some(me), true) = (&self.me, self.rt.pool.pods_talk()) {
                             let circle = |c| check_circle(me, c, span).err();
                             let circles: Option<Vec<_>> = cells.iter().map(circle).collect();
                             if let Some(e) = circles.and_then(|all| all.into_iter().next()) {
