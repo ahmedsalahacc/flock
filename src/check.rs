@@ -230,7 +230,7 @@ pub struct Checker {
     /// The call `method_statement` is checking: its span, and, once
     /// `method_call` has rewritten that call from method syntax, the type of
     /// the value before the dot. Only that one call fills it in, so a call
-    /// elsewhere with the same span (every REPL entry is on line 1) can't be
+    /// elsewhere with the same span (`Session::run` can get any text) can't be
     /// mistaken for it.
     statement_call: Option<(Span, Option<Ty>)>,
 }

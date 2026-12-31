@@ -449,6 +449,9 @@ fn repl() -> ExitCode {
     println!("flock {VERSION} repl — enter code, `exit` to quit. Open brackets continue onto the next line.");
     let stdin = io::stdin();
     let mut session = Session::new(Box::new(io::stdout()), true, false);
+    // Everything entered so far. Its lines are numbered from the first entry
+    // on, so an error in a function from an earlier one shows the right line.
+    let mut entered = String::new();
     let mut buffer = String::new();
     loop {
         print!("{}", if buffer.is_empty() { "> " } else { ". " });
@@ -475,12 +478,15 @@ fn repl() -> ExitCode {
         if open_brackets(&buffer) > 0 {
             continue;
         }
-        let input = std::mem::take(&mut buffer);
+        let above = entered.matches('\n').count();
+        let input = "\n".repeat(above) + &buffer;
+        entered.push_str(&buffer);
+        buffer.clear();
         let result = session.run(&input);
         match result {
             Ok(Some(Value::Unit)) | Ok(None) => {}
             Ok(Some(v)) => println!("{}", v.repr()),
-            Err(err) => eprint!("{}", err.render("<repl>", &input)),
+            Err(err) => eprint!("{}", err.render("<repl>", &entered)),
         }
     }
     ExitCode::SUCCESS

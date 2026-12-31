@@ -1492,6 +1492,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 - Each entry is checked before it runs. An entry that fails (at check time or while running) defines nothing: its names are forgotten.
 - The value of an expression is printed (strings with quotes). `()` results print nothing.
 - If a line has unclosed `(`, `[` or `{`, the REPL waits for more lines (the prompt changes to `.`).
+- Errors number the lines from the start of the session, empty lines at the prompt not counted. An error in a function from an earlier entry shows that entry's line.
 - `main` is **not** called automatically in the REPL.
 - `exit`, `quit`, or Ctrl+Z (Windows) / Ctrl+D (macOS/Linux) leaves.
 
