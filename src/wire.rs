@@ -524,7 +524,8 @@ pub fn encode_error(e: &mut Enc, err: &FlockError) -> EResult {
     e.u8(match err.kind {
         ErrorKind::Syntax => 0,
         ErrorKind::Check => 1,
-        ErrorKind::Runtime => 2,
+        // For the program outside, a stuck isolated pod is one that failed.
+        ErrorKind::Runtime | ErrorKind::Stuck => 2,
     });
     e.str(&err.message)?;
     e.span(err.span);

@@ -1133,7 +1133,6 @@ await loader
 - **A message is a copy**, like every value: changing an array after sending it doesn't change the message. The mailbox itself is different: a copy of it (an argument, a struct field) is the same mailbox. `==` asks if two are the same one. (One whose messages lead back to itself is never freed.)
 - **For several kinds of messages**, use an enum: `Mailbox[Event]`. To get an answer, send a mailbox for it along.
 - **Only `pod[thread]` and the main program** can use a mailbox. An isolated pod runs in another process, and GPU code can't wait.
-- A program that waits for a message nobody will send doesn't end. Close the mailbox when you're done sending.
 
 `try_send` and `try_recv` never wait. Both give a `Result`, so a program can't overlook that nothing was sent (an unused `Result` is a check error):
 
@@ -1156,6 +1155,23 @@ while playing {
 
 With nothing else to do, wait instead: a loop around `try_recv` keeps a core busy.
 
+**When a program gets stuck.** With mailboxes, pods can end up waiting for each other, or for a sender that failed before it closed the mailbox. When the main program and every pod wait for a message or for another pod, nothing can happen any more, and the whole program stops with an error that says who waits for what:
+
+```
+error[runtime]: the program is stuck: everything is waiting, and nothing is left to wake it
+ --> sum.flk:9:10
+  |
+9 | for n in box { sum = sum + n }
+  |          ^^^
+  = note: the main program waits for a message (line 9)
+  = note: pod #1 (`produce`) has failed: index 3 is out of bounds (length is 3) (line 3)
+```
+
+- This is also how a program ends when a pod is still waiting for messages after the main program is done: close the mailbox when nothing more will come.
+- `await f else value` doesn't catch it: the program ends.
+- Flock can't see that some pods are stuck while another one still computes, sleeps or waits for input: that one could still send a message.
+- A future can go through a mailbox too, so a pod can get its own. Waiting for itself, directly or through other pods, is an error right away, also while other pods run.
+
 **GPU pods** can't use a mailbox themselves, but thread pods can pass their futures along. The data stays on the GPU:
 
 ```
@@ -1175,7 +1191,7 @@ See [`std.mailbox`](STDLIB.md#stdmailbox) for the functions, and `examples/phase
 
 ### Under the hood
 
-**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. Neither does one that computes for a long time: when no pod could start for about 10 ms, more threads join in (up to 1,000 that compute like that). One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop that starts pods faster than they run waits for them: the main program while 256 haven't finished (for 20 ms at most, once there's a [mailbox](#mailboxes-pods-that-talk)), a pod for a moment while 10,000 haven't. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods, before others join in for pods that wait or take long. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. Neither does one that computes for a long time: when no pod could start for about 10 ms, more threads join in (up to 1,000 that compute like that). One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop that starts pods faster than they run waits for them: the main program while 256 haven't finished (for 20 ms at most, once there's a [mailbox](#mailboxes-pods-that-talk)), a pod for a moment while 10,000 haven't. Each pod that waits holds a thread, and there are at most 10,000: past that, pods wait in the queue until one ends. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods, before others join in for pods that wait or take long. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
 **Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. For the next call, it only sends what that process doesn't have yet. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 

@@ -1,0 +1,8 @@
+warning: pod[thread] #1 (`produce`, started at line 7) failed and was never awaited: index 3 is out of bounds (length is 3) (at line 3, column 30)
+error[runtime]: the program is stuck: everything is waiting, and nothing is left to wake it
+ --> tests/programs/err_stuck_failed_sender.flk:9:10
+  |
+9 | for n in box { sum = sum + n }
+  |          ^^^
+  = note: the main program waits for a message (line 9)
+  = note: pod #1 (`produce`) has failed: index 3 is out of bounds (length is 3) (line 3)

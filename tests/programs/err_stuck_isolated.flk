@@ -1,0 +1,7 @@
+import std.mailbox
+fn f() -> int {
+  let box: Mailbox[int] = mailbox.new(2)
+  let _ = box.recv()
+  return 1
+}
+show(await pod[isolated] f())

@@ -1,0 +1,3 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+show(box.recv())

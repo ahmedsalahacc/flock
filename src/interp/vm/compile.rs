@@ -311,7 +311,7 @@ impl<'a> Compiler<'a> {
                 self.land(enter)?;
                 self.land_all(l.continues)?;
                 let back = u16::try_from(self.here() + 1 - start).map_err(|_| Unsupported)?;
-                self.emit(Op::Next(t, reg(*slot as usize)?, back), s.span);
+                self.emit(Op::Next(t, reg(*slot as usize)?, back), iter.span);
                 self.land_all(l.breaks)?;
                 self.emit(Op::Clear(t), s.span);
                 self.emit(Op::Clear(t + 1), s.span);

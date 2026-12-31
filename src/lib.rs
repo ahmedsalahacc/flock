@@ -176,7 +176,8 @@ impl Session {
                 self.interp.runtime().last_source_failed();
             }
         } else {
-            self.interp.runtime().wait_for_pods();
+            let end = self.interp.runtime().clone().wait_for_pods();
+            return result.and_then(|v| end.map(|()| v));
         }
         result
     }
@@ -214,11 +215,11 @@ impl Session {
                 continue;
             }
             let r = self.interp.call_global(slot, span);
-            self.interp.runtime().wait_for_pods();
+            let end = self.interp.runtime().clone().wait_for_pods();
             results.push(TestResult {
                 name,
                 span,
-                error: r.err(),
+                error: r.err().or(end.err()),
             });
         }
         Ok(TestRun { results, skipped })

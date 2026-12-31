@@ -31,6 +31,8 @@ pub struct Runtime {
     pub(super) peak_live: AtomicU64,
     /// `flock test`: `exit()` fails the test instead of ending the run.
     pub(super) testing: std::sync::atomic::AtomicBool,
+    /// Does this run in an isolated pod's process?
+    in_worker: std::sync::atomic::AtomicBool,
 }
 
 /// The most pods the main program keeps unfinished: starting another waits
@@ -177,7 +179,17 @@ impl Runtime {
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
             testing: std::sync::atomic::AtomicBool::new(false),
+            in_worker: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// This runs an isolated pod's call.
+    pub fn set_in_worker(&self) {
+        self.in_worker.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn in_worker(&self) -> bool {
+        self.in_worker.load(Ordering::Relaxed)
     }
 
     /// `flock test` is running this program's tests.
@@ -247,6 +259,7 @@ impl Runtime {
                 span,
             ));
         }
+        self.pool.mailbox_made();
         self.pods_can_talk();
         Ok(())
     }
@@ -259,6 +272,16 @@ impl Runtime {
             live.pods_talk = true;
             self.live_changed.notify_all();
         }
+    }
+
+    /// How many pods haven't finished.
+    pub(super) fn live_pods(&self) -> usize {
+        self.live().count
+    }
+
+    pub(super) fn wake_all(&self) {
+        let _live = self.live();
+        self.live_changed.notify_all();
     }
 
     /// The most pods that were running at once.
@@ -378,15 +401,27 @@ impl Runtime {
     /// pods). Only after all of them have finished are errors from pods that
     /// nobody awaited reported as warnings, so a pod that is awaited late by
     /// another pod isn't reported by mistake.
-    pub fn wait_for_pods(&self) {
-        let mut live = self.live();
-        while live.count > 0 {
-            live = self
-                .live_changed
-                .wait(live)
-                .unwrap_or_else(|e| e.into_inner());
+    ///
+    /// The error: they'd never finish, because all of them wait for messages.
+    pub fn wait_for_pods(self: &Arc<Self>) -> Result<(), FlockError> {
+        let end = Waiter {
+            rt: self,
+            pod: None,
+            span: Span {
+                line: 0,
+                col: 0,
+                len: 0,
+            },
+        };
+        let mut result = Ok(());
+        while self.live_pods() > 0 {
+            let r = end.wait(Wait::AllPods(self.clone()), |stuck| {
+                let asleep = |live: &mut Live| live.count > 0 && stuck.get().is_none();
+                drop(self.live_changed.wait_while(self.live(), asleep));
+            });
+            // They all get an error now, so they end.
+            result = result.and(r);
         }
-        drop(live);
         let mut failed = std::mem::take(&mut *self.failed());
         failed.sort_by_key(|cell| cell.id);
         for cell in failed {
@@ -394,6 +429,7 @@ impl Runtime {
                 Self::warn_unawaited(&cell);
             }
         }
+        result
     }
 }
 

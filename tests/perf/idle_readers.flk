@@ -1,0 +1,33 @@
+// limit: 15s
+// Two pods send messages back and forth while 4,000 others wait for one that
+// comes at the end. Each time both of the two wait for a moment, the search
+// for a stuck program must not look at all the others.
+//
+// Each of the 4,000 has its own mailbox. With one for all, their threads wait
+// at one address, and in some runs the operating system had to walk past all
+// of them to wake one of the two.
+import std.mailbox
+
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n, None => 0 } }
+fn echo(from: Mailbox[int], to: Mailbox[int]) {
+  for n in from { to.send(n) }
+}
+fn new_box() -> Mailbox[int] { return mailbox.new(1) }
+
+let there = new_box()
+let back = new_box()
+let e = pod[thread] echo(there, back)
+let boxes = map(0..4000, (i) => new_box())
+let idle = map(boxes, (box) => pod[thread] read(box))
+var sum = 0
+for i in 0..80_000 {
+  there.send(i)
+  match back.recv() {
+    Some(n) => { sum = sum + n }
+    None => {}
+  }
+}
+there.close()
+await e
+for box in boxes { box.send(1) }
+show(sum, fold(idle, 0, (n, p) => n + await p))

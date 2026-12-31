@@ -1,0 +1,6 @@
+error[runtime]: this pod waits for itself, so it would never end
+ --> tests/programs/err_stuck_own_future.flk:8:16
+  |
+8 |     Some(f) => await f + 1
+  |                ^^^^^
+  = note: this happened inside `pod[thread]` #2 (`me`), started at line 18 and awaited at line 22

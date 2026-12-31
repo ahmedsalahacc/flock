@@ -147,6 +147,8 @@ pub struct FutureCell {
     /// the pod is done, on another thread than the one that made it, costs
     /// 2 µs for each pod.)
     task: Mutex<Option<Arc<Task>>>,
+    /// The pod this one awaits now, in a program with mailboxes.
+    awaits: Mutex<Option<Arc<FutureCell>>>,
     /// Who wants to know when the pod is done.
     waiters: Mutex<Vec<Waiter>>,
 }
@@ -159,10 +161,23 @@ enum Waiter {
     Pod(Arc<Task>),
 }
 
+/// Wakes one thread, once.
 #[derive(Default)]
-struct Signal {
+pub struct Signal {
     given: Mutex<bool>,
     changed: Condvar,
+}
+
+impl Signal {
+    pub fn give(&self) {
+        *self.given.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.changed.notify_one();
+    }
+
+    fn sleep_until_given(&self) {
+        let given = self.given.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.changed.wait_while(given, |given| !*given));
+    }
 }
 
 /// What a future holds once its pod is done.
@@ -185,6 +200,7 @@ impl FutureCell {
             ready: Condvar::new(),
             awaited: AtomicBool::new(false),
             task: Mutex::new(None),
+            awaits: Mutex::default(),
             waiters: Mutex::default(),
         }
     }
@@ -232,40 +248,63 @@ impl FutureCell {
         let waiters = std::mem::take(&mut *self.waiters.lock().unwrap_or_else(|e| e.into_inner()));
         for waiter in waiters {
             match waiter {
-                Waiter::Thread(signal) => {
-                    *signal.given.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                    signal.changed.notify_one();
-                }
+                Waiter::Thread(signal) => signal.give(),
                 // Only queues it, so a long chain of pods doesn't nest.
                 Waiter::Pod(task) => crate::interp::pool::argument_done(&task),
             }
         }
     }
 
-    /// Waits until one of `cells` is done: the first of those that are.
-    pub fn wait_any(cells: &[Arc<FutureCell>]) -> usize {
-        let first = || cells.iter().position(|c| c.is_done());
-        let signal = Arc::new(Signal::default());
+    /// Waits until one of `cells` is done, or someone gives `signal`.
+    pub fn sleep_until_any(cells: &[Arc<FutureCell>], signal: &Arc<Signal>) {
         let all_wait = cells
             .iter()
             .all(|c| c.add_waiter(|| Waiter::Thread(signal.clone())));
         if all_wait {
-            let given = signal.given.lock().unwrap_or_else(|e| e.into_inner());
-            drop(
-                signal
-                    .changed
-                    .wait_while(given, |given| !*given)
-                    .unwrap_or_else(|e| e.into_inner()),
-            );
+            signal.sleep_until_given();
         }
         // The others may take long, and be waited for many times.
         for c in cells {
             c.waiters
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|w| !matches!(w, Waiter::Thread(s) if Arc::ptr_eq(s, &signal)));
+                .retain(|w| !matches!(w, Waiter::Thread(s) if Arc::ptr_eq(s, signal)));
         }
-        first().expect("one is done")
+    }
+
+    /// Waits until the pod is done, or `stop` after a [`FutureCell::wake_all`].
+    pub fn sleep_until_done(&self, stop: impl Fn() -> bool) {
+        let mut slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        while slot.is_none() && !self.is_on_gpu() && !stop() {
+            slot = self.ready.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub fn wake_all(&self) {
+        // With the lock, nobody is between looking and falling asleep.
+        let _slot = self.result.lock().unwrap_or_else(|e| e.into_inner());
+        self.ready.notify_all();
+    }
+
+    fn is_on_gpu(&self) -> bool {
+        self.on_gpu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub fn set_awaits(&self, other: Option<Arc<FutureCell>>) {
+        *self.awaits.lock().unwrap_or_else(|e| e.into_inner()) = other;
+    }
+
+    /// The pod this one waits for: with an `await`, or to start.
+    pub fn waits_for(&self) -> Option<Arc<FutureCell>> {
+        let awaits = self.awaits.lock().unwrap_or_else(|e| e.into_inner());
+        if awaits.is_some() {
+            return awaits.clone();
+        }
+        drop(awaits);
+        self.task()?.waits_for()
     }
 
     /// Called by the pod when it finishes. Only the first result counts.
@@ -1226,12 +1265,16 @@ mod tests {
             let span = Span::new(1, 1, 1);
             Arc::new(FutureCell::new(id, PodKind::Thread, span, "f".into()))
         };
+        let wait_any = |cells: &[Arc<FutureCell>]| {
+            FutureCell::sleep_until_any(cells, &Arc::default());
+            cells.iter().position(|c| c.is_done())
+        };
         let long = new(0);
         for i in 0..100 {
             let cells = [long.clone(), new(1), new(2)];
             std::thread::scope(|s| {
                 s.spawn(|| cells[1 + i % 2].complete_if_empty(Ok(Value::Unit)));
-                assert_eq!(FutureCell::wait_any(&cells), 1 + i % 2);
+                assert_eq!(wait_any(&cells), Some(1 + i % 2));
             });
         }
         assert_eq!(long.waiters.lock().unwrap().len(), 0);
@@ -1239,7 +1282,7 @@ mod tests {
         let done = [long, new(1), new(2)];
         done[2].complete_if_empty(Ok(Value::Unit));
         done[1].complete_if_empty(Ok(Value::Unit));
-        assert_eq!(FutureCell::wait_any(&done), 1);
+        assert_eq!(wait_any(&done), Some(1));
     }
 
     // Finishing a pod takes both of its locks. Whoever asks takes them in
@@ -1341,7 +1384,7 @@ mod tests {
             let mut v = Value::Int(0);
             for _ in 0..200_000 {
                 let m = Mailbox::new(1);
-                assert!(m.send(v).is_ok());
+                assert!(m.try_send(v).is_ok());
                 v = Value::Mailbox(Arc::new(m));
             }
             drop(v);

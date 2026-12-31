@@ -1,0 +1,22 @@
+import std.mailbox
+import std.time
+
+// A pod can get its own future through a mailbox. It's found at once, also
+// while other pods run.
+fn me(box: Mailbox[Future[int]]) -> int {
+  return match box.recv() {
+    Some(f) => await f + 1
+    None => 0
+  }
+}
+fn busy() -> int {
+  time.sleep(1.0)
+  return 1
+}
+let b = pod[thread] busy()
+let box: Mailbox[Future[int]] = mailbox.new(1)
+let p = pod[thread] me(box)
+box.send(p)
+show(await p else -1)
+show(await b, "that pod was still running:", clock() > 0.9)
+show(await p)

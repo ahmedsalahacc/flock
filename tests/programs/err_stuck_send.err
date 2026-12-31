@@ -1,0 +1,6 @@
+error[runtime]: the program is stuck: everything is waiting, and nothing is left to wake it
+ --> tests/programs/err_stuck_send.flk:3:25
+  |
+3 | for i in 0..3 { box.send(i) }
+  |                         ^
+  = note: the main program waits for room in a full mailbox (line 3)

@@ -26,7 +26,7 @@ use std::time::Instant;
 use crate::array::{Array, Builder};
 use crate::ast::*;
 use crate::builtins::{Builtin, Extern};
-use crate::error::{FlockError, Span};
+use crate::error::{ErrorKind, FlockError, Span};
 use crate::place::{growth, Growth};
 use crate::value::{Closure, EnumValue, FStr, FutureCell, Key, StructValue, Value};
 
@@ -41,11 +41,13 @@ mod runtime;
 pub mod stdlib;
 mod tree;
 pub mod vm;
+mod waiting;
 mod workers;
 
 use ops::*;
 pub use pool::{Pool, POD_STACK_SIZE};
 pub use runtime::*;
+use waiting::{check_circle, Awaits, Wait, Waiter};
 pub use workers::{SentProgram, Source, Workers};
 
 /// Non-error ways to leave a block.
@@ -88,6 +90,8 @@ pub struct Interpreter {
     option: Option<[Arc<VariantLayout>; 2]>,
     /// 0 for the main program, the pod number inside a pod.
     thread_id: u64,
+    /// The pod's own future; `None` for the main program.
+    me: Option<Arc<FutureCell>>,
     /// Nested calls, on either engine (1: the top level).
     depth: usize,
     /// The bytecode engine, if it's on.
@@ -106,6 +110,7 @@ impl Interpreter {
             variants: Arc::new(HashMap::new()),
             option: None,
             thread_id: 0,
+            me: None,
             depth: 1,
             vm_on: vm::enabled(),
             vm: vm::Vm::default(),

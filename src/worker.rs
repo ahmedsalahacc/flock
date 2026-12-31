@@ -97,6 +97,7 @@ pub fn run_worker() -> ExitCode {
         // the numbers it gave them, the start of `clock()`.
         let out = wire::LineFramer::new(stdout.clone());
         let rt = Runtime::with_pool(Box::new(out), req.trace, pool.clone());
+        rt.set_in_worker();
         let w = worker.get_or_insert_with(|| {
             stdlib::set_args(req.program_args.clone());
             Worker::new(req.repl)
@@ -126,7 +127,8 @@ pub fn run_worker() -> ExitCode {
         rt.flush();
         // The pod isn't finished until the pods it started are. They can
         // leave a line without its end too (`io.print`).
-        rt.wait_for_pods();
+        let end = rt.wait_for_pods();
+        let result = result.and_then(|v| end.map(|()| v));
         rt.flush();
         send_result(&send, result, span);
         // Waiting for the next call, hold on to nothing of this one.
