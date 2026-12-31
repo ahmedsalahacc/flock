@@ -1334,8 +1334,6 @@ mod tests {
         on_small_stack(|| drop(map_chain(100_000, 0)));
     }
 
-    // Freeing a struct leaves a map something else still holds whole. (The
-    // speed of that is `tests/perf/free_shared_map.flk`.)
     // Each mailbox is a message in the next one.
     #[test]
     fn freeing_a_chain_of_mailboxes_needs_no_deep_stack() {
@@ -1350,6 +1348,8 @@ mod tests {
         });
     }
 
+    // Freeing a struct leaves a map something else still holds whole. (The
+    // speed of that is `tests/perf/free_shared_map.flk`.)
     #[test]
     fn freeing_a_shared_map_leaves_it_whole() {
         let inner = map_chain(3, 7);

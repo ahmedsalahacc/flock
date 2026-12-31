@@ -2119,6 +2119,12 @@ impl Checker {
 
     fn mismatch(&self, expected: &Ty, found: &Ty, span: Span) -> FlockError {
         let (mut e, f) = (self.show(expected), self.show(found));
+        if self.tt.is_endless(expected, found) {
+            return FlockError::check(
+                format!("a value of type {f} can't hold itself: its type would never end"),
+                span,
+            );
+        }
         if let Some(k) = self.tt.allowed(expected) {
             if k != K_ANY {
                 e = describe_kinds(k).to_string();
