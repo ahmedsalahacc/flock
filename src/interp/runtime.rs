@@ -31,6 +31,8 @@ pub struct Runtime {
     pub(super) peak_live: AtomicU64,
     /// `flock test`: `exit()` fails the test instead of ending the run.
     pub(super) testing: std::sync::atomic::AtomicBool,
+    /// Does this run in an isolated pod's process?
+    in_worker: std::sync::atomic::AtomicBool,
 }
 
 /// The most pods the main program keeps unfinished: starting another waits
@@ -43,8 +45,8 @@ pub struct Runtime {
 /// pod that never ends, or that waits for something the main program does
 /// next (write a file, `exit`).
 ///
-/// Once the program has made a mailbox, they may all be waiting for a message
-/// that the main program sends next. So it waits only a moment then, like a
+/// Once the program has made a mailbox or a `Shared`, they may all be waiting
+/// for something that the main program does next. So it waits only a moment then, like a
 /// pod does (see `MANY_PODS`).
 pub const MAX_LIVE_PODS: usize = 256;
 
@@ -66,9 +68,12 @@ pub(super) struct Live {
     /// didn't help. Otherwise a pod that starts 100,000 pods which all have
     /// to wait would lose a moment with each.
     many: usize,
-    /// The same for the main program, from `MAX_LIVE_PODS` on, when there
-    /// are mailboxes.
+    /// The same for the main program, from `MAX_LIVE_PODS` on, when pods can
+    /// talk.
     many_for_main: usize,
+    /// Has the program made a mailbox or a `Shared`? Then pods may be waiting for
+    /// something that the main program does later.
+    pods_talk: bool,
 }
 
 impl Default for Live {
@@ -77,6 +82,7 @@ impl Default for Live {
             count: 0,
             many: MANY_PODS,
             many_for_main: MAX_LIVE_PODS,
+            pods_talk: false,
         }
     }
 }
@@ -173,7 +179,17 @@ impl Runtime {
             live_changed: std::sync::Condvar::new(),
             peak_live: AtomicU64::new(0),
             testing: std::sync::atomic::AtomicBool::new(false),
+            in_worker: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// This runs an isolated pod's call.
+    pub fn set_in_worker(&self) {
+        self.in_worker.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn in_worker(&self) -> bool {
+        self.in_worker.load(Ordering::Relaxed)
     }
 
     /// `flock test` is running this program's tests.
@@ -190,8 +206,23 @@ impl Runtime {
     /// moment while there are [`MANY_PODS`].
     pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
         let mut live = self.live();
-        if from_main && self.pool.has_mailboxes() {
-            if live.count >= live.many_for_main {
+        if from_main {
+            // Any free slot will do, but tiny pods finish faster than the
+            // main program wakes up: give them a moment to free several.
+            const SHORT: std::time::Duration = std::time::Duration::from_micros(200);
+            while live.count >= MAX_LIVE_PODS && !live.pods_talk {
+                live = self
+                    .live_changed
+                    .wait_while(live, |l| l.count >= MAX_LIVE_PODS && !l.pods_talk)
+                    .unwrap_or_else(|e| e.into_inner());
+                live = self
+                    .live_changed
+                    .wait_timeout_while(live, SHORT, |l| l.count > FREE_ENOUGH && !l.pods_talk)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            // (They may have started to while this waited.)
+            if live.pods_talk && live.count >= live.many_for_main {
                 live = self
                     .live_changed
                     .wait_timeout_while(live, A_MOMENT, |l| l.count > l.many_for_main / 2)
@@ -201,22 +232,7 @@ impl Runtime {
                     live.many_for_main *= 2;
                 }
             }
-        } else if from_main && live.count >= MAX_LIVE_PODS {
-            // Any free slot will do, but tiny pods finish faster than the
-            // main program wakes up: give them a moment to free several.
-            const SHORT: std::time::Duration = std::time::Duration::from_micros(200);
-            while live.count >= MAX_LIVE_PODS {
-                live = self
-                    .live_changed
-                    .wait_while(live, |l| l.count >= MAX_LIVE_PODS)
-                    .unwrap_or_else(|e| e.into_inner());
-                live = self
-                    .live_changed
-                    .wait_timeout_while(live, SHORT, |l| l.count > FREE_ENOUGH)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-            }
-        } else if !from_main && live.count >= live.many {
+        } else if live.count >= live.many {
             drop(live);
             live = pool::blocking(|| {
                 self.live_changed
@@ -243,8 +259,19 @@ impl Runtime {
                 span,
             ));
         }
-        self.pool.mailbox_made();
+        self.pods_can_talk();
         Ok(())
+    }
+
+    /// From now on pods can wait for something that the main program does
+    /// later. It may be waiting for them to finish already.
+    pub(super) fn pods_can_talk(&self) {
+        self.pool.set_pods_talk();
+        let mut live = self.live();
+        if !live.pods_talk {
+            live.pods_talk = true;
+            self.live_changed.notify_all();
+        }
     }
 
     /// How many pods haven't finished.

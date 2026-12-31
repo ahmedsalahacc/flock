@@ -1,0 +1,7 @@
+error[runtime]: the program is stuck: everything is waiting, and nothing is left to wake it
+ --> tests/programs/err_stuck_isolated.flk:4:19
+  |
+4 |   let _ = box.recv()
+  |                   ^
+  = note: the isolated pod waits for a message (line 4)
+  = note: this happened inside `pod[isolated]` #1 (`f`), started at line 7 and awaited at line 7

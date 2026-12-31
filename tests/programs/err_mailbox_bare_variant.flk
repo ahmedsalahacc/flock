@@ -1,0 +1,5 @@
+// `Full` was a new variable here, which matched every error.
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+match box.try_send(1) { Ok(_) => show("sent")
+  Err(Full) => show("full") }

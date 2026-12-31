@@ -20,6 +20,11 @@ pub struct Mailbox {
 struct State {
     messages: VecDeque<Value>,
     closed: bool,
+    /// How many threads wait for a message, and for room. Nobody is woken
+    /// when there's nobody: that costs a system call for each message, and on
+    /// some systems it wakes others (issue #112).
+    readers: usize,
+    senders: usize,
 }
 
 impl State {
@@ -68,13 +73,19 @@ impl Mailbox {
     /// after a [`Mailbox::wake_all`].
     pub fn sleep_until_message(&self, stop: impl Fn() -> bool) {
         let asleep = |s: &mut State| !s.has_message() && !stop();
-        drop(self.arrived.wait_while(self.state(), asleep));
+        let mut state = self.state();
+        state.readers += 1;
+        let state = self.arrived.wait_while(state, asleep);
+        state.unwrap_or_else(|e| e.into_inner()).readers -= 1;
     }
 
     /// The same until there's room or the mailbox is closed.
     pub fn sleep_until_room(&self, stop: impl Fn() -> bool) {
         let asleep = |s: &mut State| !s.has_room(self.size) && !stop();
-        drop(self.room.wait_while(self.state(), asleep));
+        let mut state = self.state();
+        state.senders += 1;
+        let state = self.room.wait_while(state, asleep);
+        state.unwrap_or_else(|e| e.into_inner()).senders -= 1;
     }
 
     pub fn wake_all(&self) {
@@ -94,10 +105,13 @@ impl Mailbox {
             return Err((CantSend::Full, message));
         }
         state.messages.push_back(message);
+        let someone_waits = state.readers > 0;
         drop(state);
         // One message, one reader. If another reader takes it first, the one
         // that was woken waits again.
-        self.arrived.notify_one();
+        if someone_waits {
+            self.arrived.notify_one();
+        }
         Ok(())
     }
 
@@ -107,8 +121,9 @@ impl Mailbox {
         let mut state = self.state();
         let message = state.messages.pop_front();
         let closed = state.closed;
+        let someone_waits = state.senders > 0;
         drop(state);
-        if message.is_some() {
+        if message.is_some() && someone_waits {
             self.room.notify_one();
         }
         (message, closed)

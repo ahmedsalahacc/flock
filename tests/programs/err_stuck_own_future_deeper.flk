@@ -1,0 +1,25 @@
+import std.mailbox
+import std.pods
+fn inc(x: int) -> int { return x + 1 }
+
+// Found through the arguments of other pods. When that's handled, nothing is
+// left to warn about.
+fn through(box: Mailbox[Future[int]]) -> int {
+  return match box.recv() {
+    Some(f) => await pod[thread] inc(pod[thread] inc(f))
+    None => 0
+  }
+}
+fn any(box: Mailbox[Future[int]]) -> int {
+  return match box.recv() {
+    Some(f) => pods.await_any([f, f]).0
+    None => 0
+  }
+}
+let box: Mailbox[Future[int]] = mailbox.new(1)
+let p = pod[thread] through(box)
+box.send(p)
+show(await p else -1)
+let q = pod[thread] any(box)
+box.send(q)
+show(await q)

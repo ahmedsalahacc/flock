@@ -1,0 +1,4 @@
+import std.shared
+import std.pods
+let s = shared.new(0)
+s.update((n) => len(pods.pmap([1, 2], (x) => x + n)))

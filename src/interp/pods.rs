@@ -114,7 +114,7 @@ impl Interpreter {
                 option: self.option.clone(),
                 thread_id: id,
                 me: Some(cell.clone()),
-                updating: false,
+                updating: None,
                 // Its own, also when it runs on the stack of another pod.
                 depth: 1,
                 vm_on: self.vm_on,
@@ -179,8 +179,10 @@ impl Interpreter {
     /// used instead.
     pub(super) fn using_fallback(&self, cell: &FutureCell, e: Ctrl) -> R<()> {
         let Ctrl::Err(e) = e else { return Err(e) };
-        if e.kind == ErrorKind::Stuck {
-            return Err(Ctrl::Err(e)); // the whole program ends
+        // Stuck: the whole program ends. In an update of a `Shared`: `await`
+        // isn't allowed there, and `else` must not hide that.
+        if e.kind == ErrorKind::Stuck || self.updating.is_some() {
+            return Err(Ctrl::Err(e));
         }
         let id = cell.id;
         self.rt
@@ -190,10 +192,16 @@ impl Interpreter {
 
     /// `what` isn't allowed in an update of a `Shared` (see `updating`).
     pub(super) fn not_in_update(&self, what: &str, span: Span) -> R<()> {
-        match self.updating {
-            true => Err(rt(in_update_message(what), span)),
-            false => Ok(()),
-        }
+        let Some(update) = self.updating else {
+            return Ok(());
+        };
+        // Not a line inside `pods.await_all`, say: that's not the user's code.
+        let at = if crate::modules::in_std(span) {
+            update
+        } else {
+            span
+        };
+        Err(rt(in_update_message(what), at))
     }
 
     /// For a wait at `span` in this pod, or in the main program.
@@ -209,15 +217,17 @@ impl Interpreter {
         self.not_in_update("`await` a pod", span)?;
         let start = Instant::now();
         // With mailboxes, a pod can get hold of its own future.
-        let _awaits = match &self.me {
-            Some(me) if !cell.is_done() && self.rt.pool.has_mailboxes() => {
-                let awaits = Awaits::new(me, cell);
-                check_circle(me, cell, span)?;
-                Some(awaits)
-            }
-            _ => None,
-        };
         let waiter = self.waiter(span);
+        let mut _awaits = None;
+        if !cell.is_done() && self.rt.pool.pods_talk() {
+            _awaits = Some(Awaits::new(&waiter, cell));
+            if let Some(me) = &self.me {
+                if let Err(e) = check_circle(me, cell, span) {
+                    cell.set_awaited(); // the error is about this pod
+                    return Err(e.into());
+                }
+            }
+        }
         // `flock bench`: once a pod[gpu] has submitted its work (which is
         // timed there), waiting for the GPU and reading back is GPU time.
         let r = match self.rt.bench() {

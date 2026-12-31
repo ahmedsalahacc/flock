@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::pool::blocking;
-use super::{items, rt, Interpreter, Wait, R};
+use super::{check_circle, items, rt, Interpreter, Wait, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
@@ -216,9 +216,9 @@ impl Interpreter {
     /// Changes a `Shared` with `f`, and gives the new value.
     fn update_shared(&mut self, s: &Shared, f: &Value, span: Span) -> R<Value> {
         let turn = s.turn();
-        self.updating = true;
+        self.updating = Some(span);
         let new = self.call_each(f, [s.read()], span);
-        self.updating = false;
+        self.updating = None;
         let new = new?;
         s.set(new.clone());
         drop(turn);
@@ -228,7 +228,7 @@ impl Interpreter {
     /// Runs the `extern fn` called `name` (module-prefixed).
     pub(super) fn call_extern(&mut self, name: Extern, args: Vec<Value>, span: Span) -> R<Value> {
         let a = &args;
-        if let (true, Some(what)) = (self.updating, name.not_in_an_update()) {
+        if let (Some(_), Some(what)) = (self.updating, name.not_in_an_update()) {
             self.not_in_update(what, span)?;
         }
         Ok(match name {
@@ -818,7 +818,10 @@ impl Interpreter {
             }
 
             // ---------- std.shared ----------
-            Extern::SharedNew => Value::Shared(Arc::new(Shared::new(a[0].clone()))),
+            Extern::SharedNew => {
+                self.rt.pods_can_talk();
+                Value::Shared(Arc::new(Shared::new(a[0].clone())))
+            }
             Extern::SharedUpdate => {
                 self.update_shared(shared(&a[0]), &a[1], span)?;
                 Value::Unit
@@ -843,6 +846,15 @@ impl Interpreter {
                 let i = match cells.iter().position(|c| c.is_done()) {
                     Some(i) => i,
                     None => {
+                        // With mailboxes, they can all wait for this pod.
+                        if let (Some(me), true) = (&self.me, self.rt.pool.pods_talk()) {
+                            let circle = |c| check_circle(me, c, span).err();
+                            let circles: Option<Vec<_>> = cells.iter().map(circle).collect();
+                            if let Some(e) = circles.and_then(|all| all.into_iter().next()) {
+                                cells.iter().for_each(|c| c.set_awaited());
+                                return Err(e.into());
+                            }
+                        }
                         let signal = Arc::new(Signal::default());
                         let wait = Wait::AnyPod(cells.clone(), signal.clone());
                         self.waiter(span)

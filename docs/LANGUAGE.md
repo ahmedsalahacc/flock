@@ -651,7 +651,9 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 
 A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
-If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too. The same goes for `module.Closet` when two enums of that module have it, but not in a pattern: there, it's the one of the value being matched.
+If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. (Not in a pattern: there, it's the one of the value being matched.) Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too. The same goes for `module.Closet` when two enums of that module have it.
+
+A variant of another module's enum needs the module's name, also in a pattern: `Err(mailbox.Full)`. `Err(Full)` is a check error there, not a new variable called `Full`.
 
 ### Printing and comparing
 
@@ -1011,7 +1013,7 @@ How to split:
 
 ### Pods get snapshots
 
-The arguments are evaluated **when the pod starts**, and the pod gets its own copy. Changing a variable afterwards can't affect the pod, and the pod can't change anything outside itself. It can only return a value:
+The arguments are evaluated **when the pod starts**, and the pod gets its own copy. Changing a variable afterwards can't affect the pod, and the pod can't change anything of the caller's: what it works out comes back as its result. (Only a [mailbox](#mailboxes-pods-that-talk) or a [`Shared`](#shared-values) is the same one on both sides.)
 
 ```
 var data = [1, 2, 3]
@@ -1129,7 +1131,7 @@ await loader
 - **`for x in box` waits for each message** and ends when the mailbox is closed and empty. `box.recv()` takes a single one: `Some(x)`, or `None` at the end. A pod that waits uses no CPU, and other pods run meanwhile. `break` leaves the other messages in the mailbox.
 - **A message is read once.** With several readers, each message goes to one of them. If that reader fails, its message is gone.
 - **Order:** messages from one sender arrive in the order they were sent.
-- **A message is a copy**, like every value: changing an array after sending it doesn't change the message. The mailbox itself is different: a copy of it (an argument, a struct field) is the same mailbox. `==` asks if two are the same one.
+- **A message is a copy**, like every value: changing an array after sending it doesn't change the message. The mailbox itself is different: a copy of it (an argument, a struct field) is the same mailbox. `==` asks if two are the same one. (One whose messages lead back to itself is never freed.)
 - **For several kinds of messages**, use an enum: `Mailbox[Event]`. To get an answer, send a mailbox for it along.
 - **Only `pod[thread]` and the main program** can use a mailbox. An isolated pod runs in another process, and GPU code can't wait.
 
@@ -1169,7 +1171,7 @@ error[runtime]: the program is stuck: everything is waiting, and nothing is left
 - This is also how a program ends when a pod is still waiting for messages after the main program is done: close the mailbox when nothing more will come.
 - `await f else value` doesn't catch it: the program ends.
 - Flock can't see that some pods are stuck while another one still computes, sleeps or waits for input: that one could still send a message.
-- A future can go through a mailbox too, so a pod can get its own. Waiting for itself, directly or through other pods, is an error right away, also while other pods run.
+- A future can go through a mailbox (or a [`Shared`](#shared-values)) too, so a pod can get its own. Waiting for itself, directly or through other pods, is an error right away, also while other pods run.
 
 **GPU pods** can't use a mailbox themselves, but thread pods can pass their futures along. The data stays on the GPU:
 
@@ -1199,7 +1201,7 @@ show(hits.read())                // 100: no update gets lost
 - **`update` changes the value with a function.** One update runs at a time, and the others wait. Flock takes and releases the lock, so a program can't forget to. `update_get` does the same and gives the new value.
 - **`read` gives a copy.** It never waits: while an update runs, it gives the value from before it. Changing the copy doesn't change the shared value.
 - **The value can have any type**, also a struct. To change two things together, put them in one struct.
-- **If an update fails**, the value stays as it was. That's why adding to a big array in a `Shared` copies the array each time (about 75 µs for 100,000 ints).
+- **If an update fails**, the value stays as it was. That's why adding to a big array in a `Shared` copies the array each time (about 75 µs for 100,000 ints). To add many items, add them all in one update: only the first one copies.
 - **An update can't wait for other pods**, since they may be waiting for it: no `await`, no new pods, no mailbox and no other `Shared` inside. The checker finds this where the code shows it, otherwise it's a runtime error. So updates can never block each other forever.
 - **Only `pod[thread]` and the main program** can use one. `==` asks if two are the same `Shared`.
 
@@ -1222,7 +1224,7 @@ See [`std.shared`](STDLIB.md#stdshared), and `examples/phase9/counter.flk`.
 
 ### Under the hood
 
-**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. Neither does one that computes for a long time: when no pod could start for about 10 ms, more threads join in (up to 1,000 that compute like that). One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop that starts pods faster than they run waits for them: the main program while 256 haven't finished, a pod for a moment while 10,000 haven't. Each pod that waits holds a thread, and there are at most 10,000: past that, pods wait in the queue until one ends. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods, before others join in for pods that wait or take long. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
+**Thread pods:** a started pod waits in a queue, and a few threads (one per core) run what's in it. `await` of a pod that hasn't started runs it right there, on the waiting thread. A pod that has to wait for something else (a pod that is already running, `time.sleep`, input, files, an isolated pod, the GPU) doesn't hold up the others: another thread runs in its place meanwhile. Neither does one that computes for a long time: when no pod could start for about 10 ms, more threads join in (up to 1,000 that compute like that). One that takes futures as arguments isn't started until they're ready. So thousands of small pods are fine, and so are pods that wait for each other. A pod can recurse as deep as the main program, wherever it runs. A loop that starts pods faster than they run waits for them: the main program while 256 haven't finished (for 20 ms at most, once there's a [mailbox](#mailboxes-pods-that-talk) or a [`Shared`](#shared-values)), a pod for a moment while 10,000 haven't. Each pod that waits holds a thread, and there are at most 10,000: past that, pods wait in the queue until one ends. For testing or tuning, the environment variable `FLOCK_POD_THREADS` sets how many threads run pods, before others join in for pods that wait or take long. Shared values use atomic reference counts (`Arc`), which makes single-threaded code about 10% slower than in Phase 2.
 
 **Isolated pods:** the program starts itself again as `flock __worker`, sends it the program's source, the call, its arguments and the constants it can use as bytes on its stdin, and reads output lines and the result back from its stdout. For the next call, it only sends what that process doesn't have yet. The worker checks the same source, so every function, lambda and struct has the same number in both processes; that's how code is "sent": by number, with a lambda's captured values. A pod that never sends a result has crashed.
 
@@ -1360,7 +1362,7 @@ for i in 0..1000 {
 }
 ```
 
-Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another (for at most 20 ms once it has made a [mailbox](#mailboxes-pods-that-talk)). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
+Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another (for at most 20 ms, once there's a [mailbox](#mailboxes-pods-that-talk) or a [`Shared`](#shared-values)). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
 ### Fused kernels
 

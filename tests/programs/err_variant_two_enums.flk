@@ -1,0 +1,2 @@
+import "modules/two_enums" as shapes
+show(shapes.Dup(3))

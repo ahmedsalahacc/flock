@@ -1,0 +1,5 @@
+error[check]: an update of a `Shared` can't start a pod: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_std_call_pods.flk:4:25
+  |
+4 | s.update((n) => len(pods.pmap([1, 2], (x) => x + n)))
+  |                         ^
