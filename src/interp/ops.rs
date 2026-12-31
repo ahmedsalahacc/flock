@@ -293,7 +293,7 @@ pub(super) fn negate(v: &Value, span: Span) -> R<Value> {
 pub(super) fn global_error(v: &Value, name: &str, span: Span) -> Ctrl {
     rt(
         match v {
-            Value::Unsent => format!("`{name}` holds a future or a mailbox, which can't be used inside an isolated pod (pass an awaited value as an argument; for a mailbox, use `pod[thread]`)"),
+            Value::Unsent => format!("`{name}` holds a future, a mailbox or a `Shared`, which can't be used inside an isolated pod (pass a plain value as an argument, or use `pod[thread]`)"),
             Value::NotUsed => format!("internal error: `{name}` wasn't sent to this isolated pod (this is a bug in Flock)"),
             _ => format!("`{name}` is used before `let {name} = ...` has run (move that line above this use)"),
         },

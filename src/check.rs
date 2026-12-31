@@ -215,6 +215,9 @@ pub struct Checker {
     fn_defs: HashMap<u32, Arc<FnDef>>,
     /// `pod[gpu] f(...)` calls seen: (function slot, where).
     gpu_calls: Vec<(u32, Span)>,
+    /// The functions given to `shared.update` and `update_get`, for
+    /// `check_updates`.
+    updates: Vec<(ExprKind, Span)>,
     /// Every named function some `pod[...]` call runs (for `flock bench`).
     pod_fns: Vec<u32>,
     /// Functions compiled for the GPU, by global slot.
@@ -265,6 +268,7 @@ impl Unsendable {
         match self {
             Unsendable::Future => "a future",
             Unsendable::Handle(Handle::Mailbox) => "a mailbox",
+            Unsendable::Handle(Handle::Shared) => "a `Shared`",
         }
     }
 
@@ -310,6 +314,7 @@ impl Checker {
             interp_checks: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
+            updates: Vec::new(),
             pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
             prechecked: None,
@@ -1112,7 +1117,7 @@ impl Checker {
 
     /// The module whose functions are methods of values of type `t`:
     /// `std.list` for arrays, `std.string` for strings, `std.map` for maps,
-    /// `std.mailbox` for mailboxes,
+    /// `std.mailbox` for mailboxes, `std.shared` for a `Shared`,
     /// and the module that declares a struct or enum.
     fn home_module(&self, t: &Ty) -> Option<String> {
         let declared = |name: &str| name.rsplit_once('.').map(|(m, _)| m.to_string());
@@ -1121,6 +1126,7 @@ impl Checker {
             Ty::Str => Some("std.string".into()),
             Ty::Coll(crate::types::Coll::Map, _) => Some("std.map".into()),
             Ty::Handle(Handle::Mailbox, _) => Some("std.mailbox".into()),
+            Ty::Handle(Handle::Shared, _) => Some("std.shared".into()),
             Ty::Struct(id, _) => declared(&self.tt.structs[*id as usize].name),
             Ty::Enum(id, _) => declared(&self.tt.enums[*id as usize].name),
             _ => None,
@@ -1896,7 +1902,82 @@ impl Checker {
             }
         }
         self.compile_gpu_calls()?;
+        self.check_updates()?;
         Ok(CheckOutput { main })
+    }
+
+    /// `shared.update(s, f)`: `f` is checked at the end, when every function
+    /// it calls is known.
+    fn note_update(&mut self, callee: &Expr, args: &[Expr], span: Span) {
+        if let ExprKind::Var { name, .. } = &callee.kind {
+            if let "std.shared.update" | "std.shared.update_get" = self.global_name(name).as_str() {
+                if let Some(f) = args.get(1) {
+                    self.updates.push((f.kind.clone(), span));
+                }
+            }
+        }
+    }
+
+    /// An update of a `Shared` can't wait for other pods, which may wait for
+    /// the update to end. Found here when the code shows it; the rest (a
+    /// function in a variable, a lambda that `f` calls) when it runs.
+    fn check_updates(&mut self) -> CResult<()> {
+        for (f, span) in std::mem::take(&mut self.updates) {
+            let found = match &f {
+                ExprKind::Lambda(def) => self.waits_in(&def.body, &mut HashSet::new()),
+                ExprKind::Var {
+                    res: Res::Global(g),
+                    ..
+                } => {
+                    let mut seen = HashSet::from([*g]);
+                    let def = self.fn_defs.get(g);
+                    def.and_then(|def| self.waits_in(&def.body, &mut seen))
+                }
+                _ => None,
+            };
+            if let Some((what, at)) = found {
+                let mut e = FlockError::check(crate::interp::in_update_message(&what), at);
+                if at.line != span.line {
+                    e.notes.push(format!(
+                        "the update is at line {}",
+                        crate::modules::line_text(span)
+                    ));
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// The first thing in `body`, or in a function it calls, that an update
+    /// can't do.
+    fn waits_in(&self, body: &Block, seen: &mut HashSet<u32>) -> Option<(String, Span)> {
+        let mut d = Defs {
+            collect_calls: true,
+            pods: Some(Vec::new()),
+            ..Defs::default()
+        };
+        d.add_body(body);
+        if let Some((is_await, span)) = d.pods.iter().flatten().next() {
+            let what = if *is_await {
+                "`await` a pod"
+            } else {
+                "start a pod"
+            };
+            return Some((what.into(), *span));
+        }
+        d.calls.iter().find_map(|(res, _, span)| {
+            let Res::Global(g) = res else { return None };
+            let def = self.fn_defs.get(g)?;
+            if def.intrinsic {
+                let native = Extern::stored(def.name.as_deref()?)?;
+                return Some((native.not_in_an_update()?.into(), *span));
+            }
+            if !seen.insert(*g) {
+                return None;
+            }
+            self.waits_in(&def.body, seen)
+        })
     }
 
     fn compile_gpu_calls(&mut self) -> CResult<()> {
@@ -2034,6 +2115,7 @@ impl Checker {
                             "i64" | "integer" => " (did you mean `int`?)",
                             "f64" | "double" => " (did you mean `float`?)",
                             "boolean" => " (did you mean `bool`?)",
+                            "Shared" => " without the type of its value: write `Shared[int]`",
                             "Mailbox" => " without the type of its messages: write `Mailbox[int]`",
                             _ => "",
                         };
@@ -3565,6 +3647,7 @@ impl Checker {
                 self.method_arity = None;
                 let t = t?;
                 self.add_zero_type(callee, args, &t, span);
+                self.note_update(callee, args, span);
                 Ok(t)
             }
             ExprKind::Pod { kind, callee, args } => {
@@ -3830,7 +3913,7 @@ impl Checker {
 
     /// For `pod[isolated] f(args)` where `f` is a named function: its
     /// parameters and result must be sendable to another process, so they
-    /// can't contain a future or a mailbox. (For lambdas and other values this is
+    /// can't contain a future, a mailbox or a `Shared`. (For lambdas and other values this is
     /// checked when the pod starts.)
     fn check_sendable_call(&mut self, callee: &Expr, args: &[Expr]) -> CResult<()> {
         let ExprKind::Var { name, .. } = &callee.kind else {

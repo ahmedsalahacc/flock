@@ -1,0 +1,5 @@
+error[check]: a `Shared` can't be sent to an isolated pod: use `pod[thread]`
+ --> tests/programs/err_shared_isolated.flk:3:38
+  |
+3 | show(await pod[isolated] f(shared.new(1)))
+  |                                      ^

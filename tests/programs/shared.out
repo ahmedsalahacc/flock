@@ -1,0 +1,9 @@
+Stats { hits: 8000, pages: {"about": 4000, "home": 4000} }
+500 500
+<shared> <shared> Shared[int] true false
+[1] [1, 2]
+-1 500
+501
+old true
+new
+ids 502

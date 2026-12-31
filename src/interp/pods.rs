@@ -14,6 +14,7 @@ impl Interpreter {
         waits: Vec<bool>,
         span: Span,
     ) -> R<Value> {
+        self.not_in_update("start a pod", span)?;
         let id = self.rt.next_pod.fetch_add(1, Ordering::Relaxed);
         let what = match &f {
             Value::Func(c) => c.def.name.clone().unwrap_or_else(|| "a lambda".to_string()),
@@ -113,6 +114,7 @@ impl Interpreter {
                 option: self.option.clone(),
                 thread_id: id,
                 me: Some(cell.clone()),
+                updating: false,
                 // Its own, also when it runs on the stack of another pod.
                 depth: 1,
                 vm_on: self.vm_on,
@@ -186,6 +188,14 @@ impl Interpreter {
         Ok(())
     }
 
+    /// `what` isn't allowed in an update of a `Shared` (see `updating`).
+    pub(super) fn not_in_update(&self, what: &str, span: Span) -> R<()> {
+        match self.updating {
+            true => Err(rt(in_update_message(what), span)),
+            false => Ok(()),
+        }
+    }
+
     /// For a wait at `span` in this pod, or in the main program.
     pub(super) fn waiter(&self, span: Span) -> Waiter<'_> {
         Waiter {
@@ -196,6 +206,7 @@ impl Interpreter {
     }
 
     pub(super) fn await_future(&mut self, cell: &Arc<FutureCell>, span: Span) -> R<Value> {
+        self.not_in_update("`await` a pod", span)?;
         let start = Instant::now();
         // With mailboxes, a pod can get hold of its own future.
         let _awaits = match &self.me {
@@ -240,6 +251,11 @@ impl Interpreter {
             Ctrl::Err(Box::new(e))
         })
     }
+}
+
+/// The error for something that an update of a `Shared` can't do.
+pub(crate) fn in_update_message(what: &str) -> String {
+    format!("an update of a `Shared` can't {what}: other pods wait until the update ends. Do this before or after it")
 }
 
 /// Everything a pod needs to run, until it does.

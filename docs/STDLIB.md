@@ -257,6 +257,19 @@ Messages between pods that run at the same time (see [Mailboxes](LANGUAGE.md#mai
 
 They're usually called as methods: `box.send(1)`, `box.recv()`. `for x in box { ... }` goes through the messages until the mailbox is closed and empty. In a `match`, write the errors as `mailbox.Full`, `mailbox.Empty` and `mailbox.Closed`.
 
+## `std.shared`
+
+One value that several pods change (see [Shared values](LANGUAGE.md#shared-values)). `Shared[T]` is a built-in type.
+
+| Function | |
+|---|---|
+| `new(value)` | `Shared[T]`: a new shared value |
+| `update(s, f)` | changes the value: `f` gets it and gives the new one. One update runs at a time. If `f` fails, the value stays as it was |
+| `update_get(s, f)` | `T`: the same, and gives the new value |
+| `read(s)` | `T`: a copy of the value now; doesn't wait for a running update |
+
+They're usually called as methods: `hits.update((n) => n + 1)`.
+
 ## `std.pods`
 
 (`pod` is a keyword, so this module is `pods`.)
@@ -285,8 +298,8 @@ Every function has an **effect**, worked out by the checker from what it calls:
 | Effect | Means | Built-ins with it |
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
-| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `mailbox.send`, `mailbox.try_send`, `mailbox.close` |
+| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `shared.new`, `shared.read`, `thread_id`, `pod_id` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

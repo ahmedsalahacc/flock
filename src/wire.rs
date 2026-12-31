@@ -56,6 +56,8 @@ pub enum CantSend {
     Future,
     /// It's a mailbox, or holds one.
     Mailbox,
+    /// The same with a `Shared`.
+    Shared,
     /// It takes more than 4 GB.
     TooBig,
 }
@@ -69,6 +71,10 @@ impl CantSend {
             }
             CantSend::Mailbox => {
                 "a mailbox can't be sent to or from an isolated pod (only `pod[thread]` can use one)"
+                    .into()
+            }
+            CantSend::Shared => {
+                "a `Shared` can't be sent to or from an isolated pod (only `pod[thread]` can use one)"
                     .into()
             }
             CantSend::TooBig => format!("{what} too big to send: more than 4 GB"),
@@ -363,6 +369,7 @@ pub fn encode_value(e: &mut Enc, v: &Value) -> EResult {
             Value::NotUsed => e.u8(T_NOT_USED),
             Value::Future(_) => return Err(CantSend::Future),
             Value::Mailbox(_) => return Err(CantSend::Mailbox),
+            Value::Shared(_) => return Err(CantSend::Shared),
         }
     }
     // Small values add up without a length of their own.
@@ -764,7 +771,7 @@ pub fn encode_values(values: &[Value]) -> Result<Vec<u8>, CantSend> {
 
 /// Encode the globals `reached`, and those reached from their values, but
 /// not those in `kept`: how many, then each one's slot and value. One that
-/// can't be sent (it holds a future or a mailbox) becomes `Unsent`.
+/// can't be sent (it holds a future, a mailbox or a `Shared`) becomes `Unsent`.
 fn encode_globals(
     globals: &[Value],
     mut reached: Reached,
@@ -811,7 +818,7 @@ fn encode_globals(
                     forget.push(slot);
                 }
             }
-            Err(CantSend::Future | CantSend::Mailbox) => {
+            Err(CantSend::Future | CantSend::Mailbox | CantSend::Shared) => {
                 e.buf.truncate(start); // what was written before the failure
                 e.u8(T_UNSENT);
             }

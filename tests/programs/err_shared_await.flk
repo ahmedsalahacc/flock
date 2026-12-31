@@ -1,0 +1,4 @@
+import std.shared
+let s = shared.new(0)
+fn slow() -> int { return 1 }
+s.update((n) => n + await pod[thread] slow())

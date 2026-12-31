@@ -45,6 +45,7 @@ mod waiting;
 mod workers;
 
 use ops::*;
+pub(crate) use pods::in_update_message;
 pub use pool::{Pool, POD_STACK_SIZE};
 pub use runtime::*;
 use waiting::{check_circle, Awaits, Wait, Waiter};
@@ -92,6 +93,9 @@ pub struct Interpreter {
     thread_id: u64,
     /// The pod's own future; `None` for the main program.
     me: Option<Arc<FutureCell>>,
+    /// Is it in an update of a `Shared`? Nothing in there may wait for other
+    /// pods: they may be waiting for the update to end.
+    updating: bool,
     /// Nested calls, on either engine (1: the top level).
     depth: usize,
     /// The bytecode engine, if it's on.
@@ -111,6 +115,7 @@ impl Interpreter {
             option: None,
             thread_id: 0,
             me: None,
+            updating: false,
             depth: 1,
             vm_on: vm::enabled(),
             vm: vm::Vm::default(),

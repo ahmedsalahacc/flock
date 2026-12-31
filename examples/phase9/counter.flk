@@ -1,0 +1,31 @@
+// Several pods change one value. Each update runs alone, so none gets lost.
+//
+//   flock run examples/phase9/counter.flk
+import std.shared
+
+struct Stats { visits: int, pages: {str: int} }
+
+fn record(s: Stats, page: str) -> Stats {
+  var s = s
+  s.visits = s.visits + 1
+  s.pages[page] = 1 + match get(s.pages, page) { Some(n) => n, None => 0 }
+  return s
+}
+
+fn visit(stats: Shared[Stats], pages: [str], n: int) {
+  for i in 0..n {
+    stats.update((s) => record(s, pages[i % len(pages)]))
+  }
+}
+
+let stats = shared.new(Stats { visits: 0, pages: {:} })
+let pods = map(0..8, (i) => pod[thread] visit(stats, ["home", "about"], 1000))
+for p in pods { await p }
+show(stats.read())
+
+// `update_get` gives the new value: here, a different number for each caller.
+let ids = shared.new(0)
+fn next_id(ids: Shared[int]) -> int { return ids.update_get((n) => n + 1) }
+let a = pod[thread] next_id(ids)
+let b = pod[thread] next_id(ids)
+show("two ids, and they differ: {await a != await b}")

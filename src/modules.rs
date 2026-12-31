@@ -44,6 +44,7 @@ const STD: &[(&str, &str)] = &[
     ("env", include_str!("../std/env.flk")),
     ("time", include_str!("../std/time.flk")),
     ("mailbox", include_str!("../std/mailbox.flk")),
+    ("shared", include_str!("../std/shared.flk")),
     ("pods", include_str!("../std/pods.flk")),
 ];
 
