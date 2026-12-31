@@ -461,24 +461,91 @@ impl Checker {
     /// The variant a bare name like `Circle` refers to, if any. Two enums
     /// with a variant of that name: an error asking for `Enum.Variant`.
     /// Only variants the current module can see count (`visible_variants`).
-    fn variant_by_name(&self, name: &str, span: Span) -> CResult<Option<(u32, u32)>> {
-        match self.visible_variants(name).as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(*one)),
-            many => {
-                let enums: Vec<String> = many
-                    .iter()
-                    .map(|(e, _)| format!("`{}.{name}`", self.tt.enums[*e as usize].name))
-                    .collect();
-                err(
-                    format!(
-                        "`{name}` is a variant of more than one enum: write {}",
-                        enums.join(" or ")
-                    ),
-                    span,
-                )
+    fn variant_by_name(
+        &self,
+        name: &str,
+        like: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Option<(u32, u32)>> {
+        self.one_variant(name, name, self.visible_variants(name), like, span)
+    }
+
+    /// The only one of `found`, the variants that `written` can mean. If
+    /// there are several, the one of `like`, the type of the value a pattern
+    /// is for. An error if that's not known either.
+    fn one_variant(
+        &self,
+        written: &str,
+        name: &str,
+        found: Vec<(u32, u32)>,
+        like: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Option<(u32, u32)>> {
+        if found.len() <= 1 {
+            return Ok(found.first().copied());
+        }
+        match like.map(|t| self.tt.resolve(t)) {
+            None | Some(Ty::Var(_)) => {}
+            // If it's none of them, any will do: the pattern doesn't fit.
+            Some(t) => {
+                let fits = |(e, _): &&(u32, u32)| matches!(t, Ty::Enum(id, _) if id == *e);
+                return Ok(found.iter().find(fits).or(found.first()).copied());
             }
         }
+        let names: Vec<String> = found
+            .iter()
+            .map(|(e, _)| match self.how_to_write(*e, name) {
+                Some(w) => format!("`{w}`"),
+                None => format!("`{}.{name}`", self.tt.enums[*e as usize].name),
+            })
+            .collect();
+        err(
+            format!(
+                "`{written}` is a variant of more than one enum: write {}",
+                names.join(" or ")
+            ),
+            span,
+        )
+    }
+
+    /// The error for a pattern `name`, which isn't a variant here, if the
+    /// matched type `t` is another module's enum that has it.
+    fn hidden_variant(&self, name: &str, t: &Ty) -> Option<String> {
+        let Ty::Enum(e, _) = self.tt.resolve(t) else {
+            return None;
+        };
+        let info = &self.tt.enums[e as usize];
+        info.variants.iter().find(|v| v.name == name)?;
+        let hint = match self.how_to_write(e, name) {
+            Some(w) => format!(": write `{w}`"),
+            None => ": a variable needs another name".into(),
+        };
+        Some(format!("`{name}` is a variant of `{}`{hint}", info.name))
+    }
+
+    /// How code in this module writes the variant `name` of enum `e` when the
+    /// bare name isn't enough. `None` if it can't: the enum is private, or
+    /// its module isn't imported.
+    fn how_to_write(&self, e: u32, name: &str) -> Option<String> {
+        let stored = &self.tt.enums[e as usize].name;
+        let (module, short) = match stored.rsplit_once('.') {
+            Some((module, short)) => (Some(module), short),
+            None => (None, stored.as_str()),
+        };
+        if self.enum_visible(e) {
+            return Some(format!("{short}.{name}"));
+        }
+        let imports = self.imports.get(&self.module)?;
+        let alias = imports.iter().find_map(|(alias, i)| match i {
+            Imported::Module(key) if Some(key.as_str()) == module => Some(alias),
+            _ => None,
+        })?;
+        let found = self.module_variants(alias, name);
+        found.iter().find(|(id, _)| *id == e)?;
+        Some(match found.len() {
+            1 => format!("{alias}.{name}"),
+            _ => format!("{alias}.{short}.{name}"),
+        })
     }
 
     /// The variants named `name` that code in the current module can use by
@@ -616,35 +683,14 @@ impl Checker {
         like: Option<&Ty>,
         span: Span,
     ) -> CResult<Option<(u32, u32)>> {
-        let found = self.module_variants(alias, name);
-        if let ([_, _, ..], Some(Ty::Enum(id, _))) =
-            (found.as_slice(), like.map(|t| self.tt.resolve(t)))
-        {
-            if let Some(v) = found.iter().find(|(e, _)| *e == id) {
-                return Ok(Some(*v));
-            }
-        }
-        match found.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(*one)),
-            many => {
-                let enums: Vec<String> = many
-                    .iter()
-                    .map(|(e, _)| {
-                        let stored = &self.tt.enums[*e as usize].name;
-                        let short = stored.rsplit('.').next().unwrap_or(stored);
-                        format!("`{alias}.{short}.{name}`")
-                    })
-                    .collect();
-                err(
-                    format!(
-                        "`{alias}.{name}` is a variant of more than one enum: write {}",
-                        enums.join(" or ")
-                    ),
-                    span,
-                )
-            }
-        }
+        let written = format!("{alias}.{name}");
+        self.one_variant(
+            &written,
+            name,
+            self.module_variants(alias, name),
+            like,
+            span,
+        )
     }
 
     fn module_variants(&self, alias: &str, name: &str) -> Vec<(u32, u32)> {
@@ -2338,7 +2384,7 @@ impl Checker {
         if let Some(b) = Builtin::from_name(name) {
             return Ok((Res::Builtin(b), Ty::Unit, None));
         }
-        if let Some((e, v)) = self.variant_by_name(name, span)? {
+        if let Some((e, v)) = self.variant_by_name(name, None, span)? {
             return Ok((Res::Variant(e, v), Ty::Unit, None));
         }
         if self.top_vars.contains(&self.own_name(name)) {
@@ -2353,7 +2399,8 @@ impl Checker {
                 span,
             );
         }
-        if let Some(&(e, _)) = self.variant_names.get(name).and_then(|v| v.first()) {
+        let all = self.variant_names.get(name).cloned().unwrap_or_default();
+        if let Some(&(e, _)) = all.first() {
             // Another module's variant: it needs the module's name.
             let en = &self.tt.enums[e as usize].name;
             if let Some((module, _)) = en.rsplit_once('.') {
@@ -2361,17 +2408,20 @@ impl Checker {
                     .module_pubs
                     .get(module)
                     .is_some_and(|p| p.iter().any(|n| en.ends_with(&format!(".{n}"))));
-                // The name this file imports the module by, if it does.
-                let alias = self.imports.get(&self.module).and_then(|i| {
-                    i.iter().find_map(|(a, imp)| match imp {
-                        Imported::Module(k) if k == module => Some(a.clone()),
-                        _ => None,
-                    })
-                });
-                let hint = match (public, alias) {
-                    (true, Some(a)) => format!(": write `{a}.{name}`"),
-                    (true, None) => format!(": import module `{}` to use it", shown_module(module)),
-                    (false, _) => {
+                let hint = match self.how_to_write(e, name) {
+                    Some(_) if all.len() > 1 => {
+                        let ways = all.iter().filter_map(|(e, _)| self.how_to_write(*e, name));
+                        let ways: Vec<String> = ways.map(|w| format!("`{w}`")).collect();
+                        return err(
+                            format!("unknown name `{name}` here: write {}", ways.join(" or ")),
+                            span,
+                        );
+                    }
+                    Some(w) => format!(": write `{w}`"),
+                    None if public => {
+                        format!(": import module `{}` to use it", shown_module(module))
+                    }
+                    None => {
                         format!(", which is private to module `{}`", shown_module(module))
                     }
                 };
@@ -3486,7 +3536,7 @@ impl Checker {
                     // An enum variant with named fields: `Rect { width: 4.0, ... }`.
                     let found = match name.rsplit_once('.') {
                         Some((q, v)) => Some(self.qualified_variant(q, v, None, span)?),
-                        None => self.variant_by_name(name, span)?,
+                        None => self.variant_by_name(name, None, span)?,
                     };
                     let Some((en, v)) = found else {
                         return err(format!("unknown struct `{name}`"), span);
@@ -4060,7 +4110,7 @@ impl Checker {
         let span = p.span;
         // A bare name that is a variant without data: a variant pattern.
         if let PatternKind::Bind { name, .. } = &p.kind {
-            if let Some((e, v)) = self.variant_by_name(name, span)? {
+            if let Some((e, v)) = self.variant_by_name(name, Some(t), span)? {
                 let vi = &self.tt.enums[e as usize].variants[v as usize];
                 if vi.layout.arity > 0 {
                     let example = match &vi.layout.field_names {
@@ -4080,6 +4130,9 @@ impl Checker {
                     args: VariantPats::Unit,
                     resolved: (e, v),
                 };
+            } else if let Some(what) = self.hidden_variant(name, t) {
+                // As a new variable it would match everything.
+                return err(what, span);
             }
         }
         let simple = |this: &mut Self, want: Ty, what: &str| -> CResult<()> {
@@ -4170,7 +4223,7 @@ impl Checker {
             } => {
                 let (e, v) = match qualifier {
                     Some(q) => self.qualified_variant(q, name, Some(t), span)?,
-                    None => match self.variant_by_name(name, span)? {
+                    None => match self.variant_by_name(name, Some(t), span)? {
                         Some(found) => found,
                         None if self.struct_ids.contains_key(name.as_str()) => {
                             return err(
@@ -4178,7 +4231,11 @@ impl Checker {
                                 span,
                             )
                         }
-                        None => return err(format!("unknown variant `{name}`"), span),
+                        None => {
+                            let what = self.hidden_variant(name, t);
+                            let what = what.unwrap_or(format!("unknown variant `{name}`"));
+                            return err(what, span);
+                        }
                     },
                 };
                 *resolved = (e, v);

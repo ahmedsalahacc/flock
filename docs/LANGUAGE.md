@@ -650,7 +650,9 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 
 A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
-If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too. The same goes for `module.Closet` when two enums of that module have it, but not in a pattern: there, it's the one of the value being matched.
+If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. (Not in a pattern: there, it's the one of the value being matched.) Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too. The same goes for `module.Closet` when two enums of that module have it.
+
+A variant of another module's enum needs the module's name, also in a pattern: `Err(mailbox.Full)`. `Err(Full)` is a check error there, not a new variable called `Full`.
 
 ### Printing and comparing
 

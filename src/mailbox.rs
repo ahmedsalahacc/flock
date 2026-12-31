@@ -123,8 +123,11 @@ impl Mailbox {
             return Err(CantSend::Full);
         }
         state.messages.push_back(message);
+        let someone_waits = state.readers > 0;
         drop(state);
-        self.arrived.notify_one();
+        if someone_waits {
+            self.arrived.notify_one();
+        }
         Ok(())
     }
 
@@ -134,8 +137,9 @@ impl Mailbox {
         let mut state = self.state();
         let message = state.messages.pop_front();
         let closed = state.closed;
+        let someone_waits = state.senders > 0;
         drop(state);
-        if message.is_some() {
+        if message.is_some() && someone_waits {
             self.room.notify_one();
         }
         (message, closed)
