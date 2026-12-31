@@ -1364,6 +1364,8 @@ for i in 0..1000 {
 
 Only `await` copies a result back to the CPU. Queuing has limits so a loop can't run away: at most 16 `pod[gpu]` submissions wait on the GPU at once (the next one waits for the oldest to finish), and with 256 pods that haven't finished, the main program waits for one before it starts another (for at most 20 ms, once there's a [mailbox](#mailboxes-pods-that-talk) or a [`Shared`](#shared-values)). Arrays sent to the GPU are also remembered: passing the same array (here `xs` and `ys`) to several `pod[gpu]` calls uploads it once, and an awaited GPU result passed back in isn't uploaded again. (Changing an array makes a new one, so the GPU never sees a stale copy.) `flock run --trace` shows, for each GPU pod, how many arrays were uploaded, found already on the GPU, or chained from earlier pods. See `examples/phase6/train.flk`.
 
+The GPU can be lost while a program runs: its driver restarts, for example after a kernel that took too long, or the card is unplugged. Results that were still on it are errors at `await` (`else` works), and the next `pod[gpu]` call opens the GPU again, or another one if it's gone.
+
 ### Fused kernels
 
 Steps that feed one another are merged into one GPU kernel, so intermediate arrays are never written to GPU memory:
