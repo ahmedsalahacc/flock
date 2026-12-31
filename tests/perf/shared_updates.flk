@@ -1,0 +1,26 @@
+// limit: 15s
+// `read` gives the array without copying it: 1,000,000 times 100,000 ints would
+// be 800 GB. An update of a big map copies only the changed part.
+import std.shared
+
+let xs = shared.new(map(0..100_000, (i) => i))
+fn read(xs: Shared[[int]], n: int) -> int {
+  var total = 0
+  for i in 0..n { total = total + len(xs.read()) }
+  return total
+}
+let a = pod[thread] read(xs, 500_000)
+let b = pod[thread] read(xs, 500_000)
+show(await a + await b)
+
+let m = shared.new(fold(0..50_000, {:}, (m, i) => insert(m, i, i)))
+fn add(m: Shared[{int: int}], n: int) {
+  for i in 0..n {
+    m.update((m) => insert(m, i, match get(m, i) { Some(x) => x + 1, None => 0 }))
+  }
+}
+let c = pod[thread] add(m, 10_000)
+let d = pod[thread] add(m, 10_000)
+await c
+await d
+show(fold(values(m.read()), 0, (a, b) => a + b))

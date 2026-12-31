@@ -1,0 +1,28 @@
+// limit: 15s
+// Messages are passed on, not copied: 250,000 times an array of 100,000 ints
+// would be 200 GB. And of 3,000 readers that wait at one mailbox, a message
+// wakes one, not all.
+import std.mailbox
+import std.pods
+
+fn send_all(box: Mailbox[[int]], xs: [int], n: int) {
+  for i in 0..n { box.send(xs) }
+  box.close()
+}
+let big: Mailbox[[int]] = mailbox.new(100)
+let p = pod[thread] send_all(big, map(0..100_000, (i) => i), 250_000)
+var total = 0
+for xs in big { total = total + len(xs) }
+await p
+show(total)
+
+fn read(box: Mailbox[int]) -> int {
+  var sum = 0
+  for n in box { sum = sum + n }
+  return sum
+}
+let box: Mailbox[int] = mailbox.new(10)
+let readers = map(0..3000, (i) => pod[thread] read(box))
+for i in 0..30_000 { box.send(i) }
+box.close()
+show(fold(pods.await_all(readers), 0, (a, b) => a + b))

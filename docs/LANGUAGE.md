@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phases 1–7)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phases 1–8 and step A of Phase 9)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
@@ -1618,8 +1618,7 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 
 | Feature | Planned |
 |---|---|
-| Messages between running pods (mailboxes), and an opt-in shared value (`Shared[T]`) for thread pods | Phase 9 |
 | Games: window, input, 2D drawing, sound | Phase 9 |
 | Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |
 | Native compilation (`flock build`) | Phase 11 |
-| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, block comments, negative indexes | Not scheduled yet |
+| `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, mailboxes for isolated pods, block comments, negative indexes | Not scheduled yet |

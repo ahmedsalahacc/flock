@@ -176,7 +176,18 @@ for i in 0..1000 { w = pod[gpu] step(w, xs, ys) }      // queued on the GPU, no 
 show(await w)
 ```
 
-See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes) and [GPU pods](docs/LANGUAGE.md#gpu-pods-podgpu).
+Pods can also talk while they run: a `Mailbox` passes messages, and a `Shared` holds one value that several pods change.
+
+```
+let box: Mailbox[str] = mailbox.new(100)
+let loader = pod[thread] load(box)             // box.send(...), then box.close()
+for image in box { show("got {image}") }       // waits for each message
+
+let hits = shared.new(0)
+hits.update((n) => n + 1)                      // from any thread pod; no update gets lost
+```
+
+See [docs/LANGUAGE.md](docs/LANGUAGE.md#pods-running-calls-on-other-threads-and-processes), [mailboxes](docs/LANGUAGE.md#mailboxes-pods-that-talk), [shared values](docs/LANGUAGE.md#shared-values) and [GPU pods](docs/LANGUAGE.md#gpu-pods-podgpu).
 
 ## Speed
 
