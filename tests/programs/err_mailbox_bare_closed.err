@@ -1,0 +1,5 @@
+error[check]: unknown name `Closed` here: write `mailbox.SendError.Closed` or `mailbox.RecvError.Closed`
+ --> tests/programs/err_mailbox_bare_closed.flk:3:28
+  |
+3 | show(box.try_recv() == Err(Closed))
+  |                            ^^^^^^

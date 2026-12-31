@@ -198,15 +198,17 @@ impl Interpreter {
     pub(super) fn await_future(&mut self, cell: &Arc<FutureCell>, span: Span) -> R<Value> {
         let start = Instant::now();
         // With mailboxes, a pod can get hold of its own future.
-        let _awaits = match &self.me {
-            Some(me) if !cell.is_done() && self.rt.pool.has_mailboxes() => {
-                let awaits = Awaits::new(me, cell);
-                check_circle(me, cell, span)?;
-                Some(awaits)
-            }
-            _ => None,
-        };
         let waiter = self.waiter(span);
+        let mut _awaits = None;
+        if !cell.is_done() && self.rt.pool.has_mailboxes() {
+            _awaits = Some(Awaits::new(&waiter, cell));
+            if let Some(me) = &self.me {
+                if let Err(e) = check_circle(me, cell, span) {
+                    cell.set_awaited(); // the error is about this pod
+                    return Err(e.into());
+                }
+            }
+        }
         // `flock bench`: once a pod[gpu] has submitted its work (which is
         // timed there), waiting for the GPU and reading back is GPU time.
         let r = match self.rt.bench() {

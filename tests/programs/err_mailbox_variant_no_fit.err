@@ -1,0 +1,5 @@
+error[check]: `Closed` is a variant of `std.mailbox.SendError`, but the value being matched is an int
+ --> tests/programs/err_mailbox_variant_no_fit.flk:3:11
+  |
+3 | match 5 { mailbox.Closed => show(1)
+  |           ^^^^^^^

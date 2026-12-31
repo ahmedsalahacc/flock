@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::pool::blocking;
-use super::{items, rt, Interpreter, Wait, R};
+use super::{check_circle, items, rt, Interpreter, Wait, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
@@ -810,6 +810,15 @@ impl Interpreter {
                 let i = match cells.iter().position(|c| c.is_done()) {
                     Some(i) => i,
                     None => {
+                        // With mailboxes, they can all wait for this pod.
+                        if let (Some(me), true) = (&self.me, self.rt.pool.has_mailboxes()) {
+                            let circle = |c| check_circle(me, c, span).err();
+                            let circles: Option<Vec<_>> = cells.iter().map(circle).collect();
+                            if let Some(e) = circles.and_then(|all| all.into_iter().next()) {
+                                cells.iter().for_each(|c| c.set_awaited());
+                                return Err(e.into());
+                            }
+                        }
                         let signal = Arc::new(Signal::default());
                         let wait = Wait::AnyPod(cells.clone(), signal.clone());
                         self.waiter(span)

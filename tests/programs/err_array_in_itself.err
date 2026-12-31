@@ -1,0 +1,5 @@
+error[check]: a value of type [_] can't hold itself: its type would never end
+ --> tests/programs/err_array_in_itself.flk:2:8
+  |
+2 | a.push(a)
+  |        ^

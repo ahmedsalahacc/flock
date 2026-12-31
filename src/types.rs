@@ -255,6 +255,15 @@ impl TypeTable {
         }
     }
 
+    /// Would `a` and `b` only be the same type if it contained itself?
+    pub fn is_endless(&self, a: &Ty, b: &Ty) -> bool {
+        match (self.resolve(a), self.resolve(b)) {
+            (Ty::Var(v), Ty::Var(w)) if v == w => false,
+            (Ty::Var(v), t) | (t, Ty::Var(v)) => self.occurs(v, &t),
+            _ => false,
+        }
+    }
+
     fn occurs(&self, v: u32, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Var(w) => v == w,

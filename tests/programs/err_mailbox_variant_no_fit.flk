@@ -1,0 +1,4 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+match 5 { mailbox.Closed => show(1)
+ _ => show(2) }

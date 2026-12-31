@@ -1,0 +1,5 @@
+error[check]: a value of type Mailbox[_] can't hold itself: its type would never end
+ --> tests/programs/err_mailbox_in_itself.flk:3:8
+  |
+3 | a.send(a)
+  |        ^

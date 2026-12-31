@@ -1,0 +1,5 @@
+error[check]: `Null` is a variant of `std.json.Json`: write `json.Null`
+ --> tests/programs/err_json_bare_variant.flk:2:31
+  |
+2 | match json.parse("true") { Ok(Null) => show("null!")
+  |                               ^^^^
