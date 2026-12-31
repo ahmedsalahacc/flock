@@ -735,3 +735,28 @@ show(sum)",
         "4513500",
     );
 }
+
+// The same when a pod makes the program's first mailbox while the main
+// program is already waiting at that limit (issue #111).
+#[test]
+fn a_pod_makes_the_first_mailbox() {
+    check(
+        "first_mailbox",
+        "import std.mailbox
+import std.time
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 } }
+fn server() -> Mailbox[int] {
+  time.sleep(0.3)
+  let box: Mailbox[int] = mailbox.new(1)
+  for i in 0..20 { let _ = pod[thread] read(box) }
+  return box
+}
+let s = pod[thread] server()
+let readers = map(0..300, (i) => pod[thread] read(s))
+let box = await s
+for i in 0..320 { box.send(1) }
+show(fold(readers, 0, (n, r) => n + await r))",
+        "300",
+    );
+}
