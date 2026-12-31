@@ -1,0 +1,16 @@
+// limit: 15s
+// Room for one message: the sender and the reader each wait for the other at
+// nearly every message, but only for a moment. Sleeping each time took about
+// 25 µs a message on Linux.
+import std.mailbox
+
+fn send_all(box: Mailbox[int], n: int) {
+  for i in 0..n { box.send(i) }
+  box.close()
+}
+let box: Mailbox[int] = mailbox.new(1)
+let p = pod[thread] send_all(box, 1_000_000)
+var sum = 0
+for n in box { sum = sum + n }
+await p
+show(sum)
