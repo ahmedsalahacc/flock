@@ -97,6 +97,7 @@ pub fn run_worker() -> ExitCode {
         // the numbers it gave them, the start of `clock()`.
         let out = wire::LineFramer::new(stdout.clone());
         let rt = Runtime::with_pool(Box::new(out), req.trace, pool.clone());
+        rt.set_in_worker();
         let w = worker.get_or_insert_with(|| {
             stdlib::set_args(req.program_args.clone());
             Worker::new(req.repl)

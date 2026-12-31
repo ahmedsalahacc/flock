@@ -1,0 +1,6 @@
+import std.shared
+import std.pods
+let s = shared.new(0)
+// Found while it runs: shown at the update, not inside `pods.pmap`.
+let fns = [(n: int) => len(pods.pmap([1, 2], (x) => x + n))]
+s.update(fns[0])

@@ -1,0 +1,3 @@
+import std.mailbox
+let a = mailbox.new(1)
+a.send(a)

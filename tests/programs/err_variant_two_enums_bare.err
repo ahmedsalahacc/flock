@@ -1,0 +1,5 @@
+error[check]: `Dup` is a variant of `modules.two_enums.B`: write `shapes.B.Dup`
+ --> tests/programs/err_variant_two_enums_bare.flk:2:20
+  |
+2 | match shapes.b() { Dup(n) => show("X")
+  |                    ^^^

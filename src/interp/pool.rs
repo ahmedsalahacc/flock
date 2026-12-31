@@ -43,18 +43,18 @@
 //!
 //! With messages between pods, (3) still holds, but (2) doesn't: a program can
 //! make a circle itself, and gets an error then (see `waiting.rs`). The pool
-//! must not add one. So the main program waits only a moment while
-//! `MAX_LIVE_PODS` are unfinished, once there's a mailbox: they could all wait
-//! for a message that it sends later.
+//! must not add one. So once there's a mailbox or a `Shared`, the main program
+//! waits only a moment while `MAX_LIVE_PODS` are unfinished: they could all
+//! wait for something that it does later.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::pods::Pod;
-use super::waiting::{self, Entry, Verdict};
+use super::waiting::{self, Entry};
 use crate::value::FutureCell;
 
 /// Native stack of each pool thread: the same as the main interpreter
@@ -156,8 +156,9 @@ struct Shared {
     wake: Condvar,
     /// Ends the watching thread's wait when the pool is closed.
     closing: Condvar,
-    /// Has the program made a mailbox? Without one it can't get stuck.
-    mailboxes: AtomicBool,
+    /// Has the program made a mailbox or a `Shared`? Without one it can't get
+    /// stuck. (A future can get anywhere through a `Shared` too.)
+    pods_talk: AtomicBool,
 }
 
 #[derive(Default)]
@@ -195,14 +196,17 @@ struct State {
     started: usize,
     /// How many of them haven't ended.
     alive: usize,
+    /// How many there can be: `MAX_THREADS`.
+    most: usize,
     /// Why no thread could be started the last time, until one ends.
     full: Option<String>,
     /// The threads that run this program and don't wait for a pod or a
     /// message: the main one, and pool threads from the moment they take a
     /// pod until they look for work and find none. See `waiting.rs`.
     busy: usize,
-    /// The waits for a pod or a message now, by the address of their verdict.
-    waits: HashMap<usize, Entry>,
+    /// The waits for a pod or a message now, numbered as they start.
+    waits: BTreeMap<u64, Entry>,
+    next_wait: u64,
     closed: bool,
     /// No thread could be started: the queue is being emptied.
     giving_up: bool,
@@ -440,11 +444,12 @@ impl Pool {
             max,
             state: Mutex::new(State {
                 busy: 1, // the main program
+                most: MAX_THREADS,
                 ..State::default()
             }),
             wake: Condvar::new(),
             closing: Condvar::new(),
-            mailboxes: AtomicBool::new(false),
+            pods_talk: AtomicBool::new(false),
         }))
     }
 
@@ -453,28 +458,43 @@ impl Pool {
         self.0.state().started
     }
 
-    pub(super) fn mailbox_made(&self) {
-        self.0.mailboxes.store(true, Ordering::Relaxed);
+    pub(super) fn set_pods_talk(&self) {
+        self.0.pods_talk.store(true, Ordering::Relaxed);
     }
 
-    pub(super) fn has_mailboxes(&self) -> bool {
-        self.0.mailboxes.load(Ordering::Relaxed)
+    pub(super) fn pods_talk(&self) -> bool {
+        self.0.pods_talk.load(Ordering::Relaxed)
     }
 
-    /// This thread waits for a pod or a message from now on.
-    pub(super) fn wait_starts(&self, wait: Entry) {
-        let mut state = self.0.state();
-        let address = Arc::as_ptr(&wait.verdict) as usize;
-        state.waits.insert(address, wait);
+    /// `sleep` waits for a pod or a message: `blocking`, and `entry` says
+    /// what for (see `waiting.rs`).
+    pub(super) fn wait(&self, entry: Entry, sleep: impl FnOnce()) {
+        let pool = &self.0;
+        let has_place = THREAD.with(|t| !t.blocked.get() && t.pool.borrow().is_some());
+        let mut state = pool.state();
+        let number = state.next_wait;
+        state.next_wait += 1;
+        state.waits.insert(number, entry);
         state.busy -= 1;
-        drop(self.0.look_if_stuck(state));
-    }
-
-    /// The wait with this verdict is over.
-    pub(super) fn wait_ends(&self, verdict: &Arc<Verdict>) {
-        let mut state = self.0.state();
-        state.waits.remove(&(Arc::as_ptr(verdict) as usize));
+        let nothing_runs = state.busy == 0;
+        if has_place {
+            THREAD.with(|t| t.blocked.set(true));
+            state.give_up_place();
+            pool.staff(state);
+            if nothing_runs {
+                drop(pool.look_if_stuck(pool.state()));
+            }
+        } else {
+            drop(pool.look_if_stuck(state));
+        }
+        sleep();
+        let mut state = pool.state();
+        state.waits.remove(&number);
         state.busy += 1;
+        if has_place {
+            THREAD.with(|t| t.blocked.set(false));
+            state.take_place();
+        }
     }
 
     /// How many tasks are in the queue.
@@ -613,6 +633,13 @@ impl Shared {
         if state.busy > 0 || state.giving_up || state.called + state.starting > 0 {
             return state;
         }
+        // Has one been woken that hasn't got here yet? If so it's nearly always
+        // one that started to wait a moment ago, so those come first: there
+        // can be thousands of others.
+        let goes_on = |w: &Entry| w.verdict.get().is_some() || w.wait.is_over();
+        if state.waits.values().rev().any(goes_on) {
+            return state;
+        }
         if state.queue.iter().any(|t| t.pod().is_some()) {
             // A thread will take it, unless there can't be another one and
             // those there are all wait.
@@ -625,17 +652,17 @@ impl Shared {
                 None => state,
             };
         }
-        let goes_on = |w: &Entry| w.verdict.get().is_some() || w.wait.is_over();
-        if self.mailboxes.load(Ordering::Relaxed) && !state.waits.values().any(goes_on) {
+        if self.pods_talk.load(Ordering::Relaxed) {
             waiting::end_all(state.waits.values().collect());
         }
         state
     }
 
     fn start_thread(self: &Arc<Self>, state: &mut State, watches: bool) -> std::io::Result<()> {
-        if state.alive >= MAX_THREADS {
+        if state.alive >= state.most {
             return Err(std::io::Error::other(format!(
-                "{MAX_THREADS} pods are waiting at the same time, and each one holds a thread"
+                "{} pods are waiting at the same time, and each one holds a thread",
+                state.most
             )));
         }
         let pool = self.clone();
@@ -859,6 +886,30 @@ show(await f else 0 - 1, await pod[thread] inc(1) else 0 - 2)
         );
         rt.wait_for_pods().unwrap();
         assert_eq!(rt.pool.threads_started(), 0);
+    }
+
+    // Issue #113: when the main program had woken a reader and then waited
+    // before that one ran, everything seemed to wait, and the readers that
+    // had no thread yet failed.
+    #[test]
+    fn pods_wait_for_a_thread_while_others_go_on() {
+        for _ in 0..20 {
+            let mut s = crate::Session::new(Box::new(std::io::sink()), false, false);
+            s.interp.runtime().pool.0.state().most = 20;
+            s.run(
+                "import std.mailbox
+import std.time
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n, None => 0 } }
+let box: Mailbox[int] = mailbox.new(1)
+let readers = map(0..100, (i) => pod[thread] read(box))
+time.sleep(0.02)
+for i in 0..100 { box.send(1) }
+assert(fold(readers, 0, (n, r) => n + await r) == 100)
+",
+            )
+            .unwrap();
+            assert!(s.pod_threads_started() <= 25);
+        }
     }
 
     // Issue #94: each new pod woke a thread, although one was on its way.

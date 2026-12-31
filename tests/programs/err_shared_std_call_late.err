@@ -1,0 +1,5 @@
+error[runtime]: an update of a `Shared` can't start a pod: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_std_call_late.flk:6:9
+  |
+6 | s.update(fns[0])
+  |         ^

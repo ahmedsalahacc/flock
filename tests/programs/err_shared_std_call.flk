@@ -1,0 +1,5 @@
+import std.mailbox
+import std.shared
+let box: Mailbox[int] = mailbox.new(1)
+let s = shared.new(0)
+s.update((n) => match box.try_recv() { Ok(m) => m, Err(_) => n })

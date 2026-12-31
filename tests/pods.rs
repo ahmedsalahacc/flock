@@ -805,6 +805,37 @@ show(\"the end\")";
         &notes,
     );
 
+    // The main program is held at its 256th unfinished pod when the first
+    // mailbox is made (issue #111).
+    let at_the_limit = "fn late(i: int) -> int {
+  time.sleep(0.2)
+  let own: Mailbox[int] = mailbox.new(1)
+  return match own.recv() { Some(n) => n
+    None => 0 }
+}
+let ps = map(0..300, (i) => pod[thread] late(i))
+show(await ps[0])";
+    let imports = "import std.mailbox\nimport std.time\n";
+    let notes = ["pod #1 (`late`) waits for a message", "and 293 more"];
+    check_stuck(
+        "at_the_limit",
+        &format!("{imports}{at_the_limit}"),
+        "",
+        &notes,
+    );
+
+    // Those that wait with a pod on their stack are named too.
+    let nested = "fn down(n: int) -> int {
+  return if n == 0 { take(a, b) } else { await pod[thread] down(n - 1) }
+}
+show(await pod[thread] down(2))";
+    let notes = [
+        "pod #1 (`down`) waits for pod #2 (`down`) (line 12)",
+        "pod #2 (`down`) waits for pod #3 (`down`) (line 12)",
+        "pod #3 (`down`) waits for a message (line 5)",
+    ];
+    check_stuck("nested", &format!("{TAKE}{nested}"), "", &notes);
+
     // A pod that used a lot of stack ends its thread too.
     let deep = "fn down(n: int) -> int { return if n == 0 { 0 } else { 1 + down(n - 1) } }
 let d = pod[thread] down(9000)
@@ -931,4 +962,55 @@ let slows = map(0..20, (i) => pod[thread] slow(s))
 let failed = len(filter(map(fails, (f) => await f else -1), (n) => n == -1))
 show(fold(pods.await_all(adds), 0, (a, b) => a + b), len(pods.await_all(slows)), failed, s.read())";
     check("shared", source, "80000 20 20 80020");
+}
+
+// The same when a pod makes the program's first mailbox while the main
+// program is already waiting at that limit (issue #111).
+#[test]
+fn a_pod_makes_the_first_mailbox() {
+    check(
+        "first_mailbox",
+        "import std.mailbox
+import std.time
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 } }
+fn server() -> Mailbox[int] {
+  time.sleep(0.3)
+  let box: Mailbox[int] = mailbox.new(1)
+  for i in 0..20 { let _ = pod[thread] read(box) }
+  return box
+}
+let s = pod[thread] server()
+let readers = map(0..300, (i) => pod[thread] read(s))
+let box = await s
+for i in 0..320 { box.send(1) }
+show(fold(readers, 0, (n, r) => n + await r))",
+        "300",
+    );
+}
+
+// The main program waited, without a limit, while 256 pods were unfinished.
+// These end when it changes a `Shared`, and there's no mailbox (issue #111).
+#[test]
+fn many_pods_wait_for_the_main_program_to_change_a_shared_value() {
+    check(
+        "stop",
+        "import std.shared
+import std.time
+fn work(stop: Shared[bool], n: Shared[int]) {
+  while not stop.read() {
+    n.update((n) => n + 1)
+    time.sleep(0.02)
+  }
+}
+let stop = shared.new(false)
+let n = shared.new(0)
+let pods = map(0..257, (i) => pod[thread] work(stop, n))
+show(\"all started\")
+time.sleep(0.1)
+stop.update((_) => true)
+for p in pods { await p }
+show(\"stopped\")",
+        "all started\nstopped",
+    );
 }

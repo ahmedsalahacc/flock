@@ -95,7 +95,7 @@ pub struct Interpreter {
     me: Option<Arc<FutureCell>>,
     /// Is it in an update of a `Shared`? Nothing in there may wait for other
     /// pods: they may be waiting for the update to end.
-    updating: bool,
+    updating: Option<Span>,
     /// Nested calls, on either engine (1: the top level).
     depth: usize,
     /// The bytecode engine, if it's on.
@@ -115,7 +115,7 @@ impl Interpreter {
             option: None,
             thread_id: 0,
             me: None,
-            updating: false,
+            updating: None,
             depth: 1,
             vm_on: vm::enabled(),
             vm: vm::Vm::default(),

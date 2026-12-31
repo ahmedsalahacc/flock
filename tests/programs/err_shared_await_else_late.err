@@ -1,0 +1,5 @@
+error[runtime]: an update of a `Shared` can't `await` a pod: other pods wait until the update ends. Do this before or after it
+ --> tests/programs/err_shared_await_else_late.flk:7:29
+  |
+7 | let fns = [(n: int) => n + (await p else 1000)]
+  |                             ^^^^^

@@ -1,0 +1,12 @@
+import std.shared
+import std.time
+
+// A `Shared` can hand a pod its own future too.
+fn me(s: Shared[[Future[int]]]) -> int {
+  while len(s.read()) == 0 { time.sleep(0.01) }
+  return await s.read()[0]
+}
+let s: Shared[[Future[int]]] = shared.new([])
+let p = pod[thread] me(s)
+s.update((fs) => push(fs, p))
+show(await p)

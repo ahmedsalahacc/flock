@@ -1,0 +1,5 @@
+error[check]: `shapes.Dup` is a variant of more than one enum: write `shapes.A.Dup` or `shapes.B.Dup`
+ --> tests/programs/err_variant_two_enums.flk:2:12
+  |
+2 | show(shapes.Dup(3))
+  |            ^

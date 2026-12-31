@@ -1,8 +1,8 @@
 //! Waiting for a pod or a message, and noticing when that would never end.
 //!
-//! Without mailboxes no program can hang by itself (see `pool.rs`). With
-//! them it can: two pods wait for each other's message, or a sender failed
-//! before it closed the mailbox.
+//! Without mailboxes and `Shared` values no program can hang by itself (see
+//! `pool.rs`). With them it can: two pods wait for each other's message, or a
+//! sender failed before it closed the mailbox.
 //!
 //! *Everything waits.* Each wait that only another pod or the main program
 //! can end goes through [`Waiter::wait`], which writes it down in the pool.
@@ -15,14 +15,14 @@
 //! end with an error. So this is exact: a program that can go on is never
 //! stopped.
 //!
-//! *A circle of pods.* A future can get anywhere through a mailbox, also to
-//! the pod that it's the result of. A pod that waits for itself, directly or
+//! *A circle of pods.* A future can get anywhere through a mailbox or a
+//! `Shared`, also to the pod that it's the result of. A pod that waits for itself, directly or
 //! through others, is found when the last one starts to wait, while other
 //! pods still run ([`check_circle`]).
 
+use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-use super::pool::blocking;
 use super::Runtime;
 use crate::error::{FlockError, Span};
 use crate::mailbox::Mailbox;
@@ -96,41 +96,92 @@ const MAX_LINES: usize = 8;
 pub(super) struct Entry {
     pub(super) wait: Wait,
     pub(super) verdict: Arc<Verdict>,
-    /// Who waits: the main program, or this pod.
-    pod: Option<Arc<FutureCell>>,
+    who: Who,
+    span: Span,
+    /// The `await`s under this one on the same stack (each runs the pod it
+    /// awaits itself), the last ones, and how many more there are.
+    under: Vec<Await>,
+    more: usize,
+}
+
+/// Who waits.
+#[derive(Clone)]
+enum Who {
+    Main,
+    /// The function that an isolated pod's process runs.
+    IsolatedPod,
+    Pod(Arc<FutureCell>),
+}
+
+impl Who {
+    /// The main program first, then the pods as they were started.
+    fn order(&self) -> u64 {
+        match self {
+            Who::Main | Who::IsolatedPod => 0,
+            Who::Pod(cell) => cell.id,
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Who::Main => "the main program".into(),
+            Who::IsolatedPod => "the isolated pod".into(),
+            Who::Pod(cell) => pod_name(cell),
+        }
+    }
+}
+
+/// An `await` that isn't over.
+#[derive(Clone)]
+struct Await {
+    who: Who,
+    target: Arc<FutureCell>,
     span: Span,
 }
 
+thread_local! {
+    /// The `await`s on this thread's stack, in a program with mailboxes or `Shared` values.
+    static AWAITS: RefCell<Vec<Await>> = const { RefCell::new(Vec::new()) };
+}
+
 /// The program is stuck: tells all of `entries`.
-pub(super) fn end_all(mut sorted: Vec<&Entry>) {
-    sorted.sort_by_key(|e| e.pod.as_ref().map_or(0, |p| p.id));
-    let mut waits: Vec<String> = sorted
+pub(super) fn end_all(entries: Vec<&Entry>) {
+    // Who waits for what, and where. (Nowhere: the end of the program.)
+    let mut waits: Vec<(&Who, String, Option<Span>)> = Vec::new();
+    let mut more = 0;
+    for e in &entries {
+        let span = (!matches!(e.wait, Wait::AllPods(_))).then_some(e.span);
+        waits.push((&e.who, e.wait.describe(), span));
+        more += e.more;
+        for a in &e.under {
+            let what = format!("waits for {}", pod_name(&a.target));
+            waits.push((&a.who, what, Some(a.span)));
+        }
+    }
+    waits.sort_by_key(|(who, ..)| who.order());
+    let mut lines: Vec<String> = waits
         .iter()
         .take(MAX_LINES)
-        .map(|e| {
-            let who = match &e.pod {
-                Some(pod) => pod_name(pod),
-                None => "the main program".into(),
-            };
-            match e.wait {
-                Wait::AllPods(_) => format!("{who} {}", e.wait.describe()),
-                _ => format!("{who} {} (line {})", e.wait.describe(), line_text(e.span)),
-            }
+        .map(|(who, what, span)| match span {
+            Some(span) => format!("{} {what} (line {})", who.name(), line_text(*span)),
+            None => format!("{} {what}", who.name()),
         })
         .collect();
-    if sorted.len() > MAX_LINES {
-        waits.push(format!("and {} more", sorted.len() - MAX_LINES));
+    more += waits.len() - lines.len();
+    if more > 0 {
+        lines.push(format!("and {more} more"));
     }
+    let first_pod = waits.iter().find(|(who, ..)| matches!(who, Who::Pod(_)));
     let stuck = Arc::new(Stuck {
-        waits,
-        span: sorted.iter().find(|e| e.pod.is_some()).map(|e| e.span),
+        waits: lines,
+        span: first_pod.and_then(|(_, _, span)| *span),
     });
     // First all the verdicts: many can sleep at the same mailbox, and each
     // `wake` wakes all of those.
-    for e in &sorted {
+    for e in &entries {
         let _ = e.verdict.set(stuck.clone());
     }
-    for e in &sorted {
+    for e in &entries {
         e.wait.wake();
     }
 }
@@ -148,20 +199,33 @@ impl Waiter<'_> {
     /// keep a lock.
     pub(super) fn wait(&self, wait: Wait, sleep: impl FnOnce(&Verdict)) -> Result<(), FlockError> {
         let verdict = Arc::new(Verdict::new());
-        blocking(|| {
-            let pool = &self.rt.pool;
-            pool.wait_starts(Entry {
-                wait,
-                verdict: verdict.clone(),
-                pod: self.pod.cloned(),
-                span: self.span,
-            });
-            sleep(&verdict);
-            pool.wait_ends(&verdict);
+        let (under, more) = AWAITS.with_borrow(|awaits| {
+            // The last one is this wait itself, if it's an `await`.
+            let itself = matches!(wait, Wait::Pod(_)) as usize;
+            let under = &awaits[..awaits.len().saturating_sub(itself)];
+            let more = under.len().saturating_sub(MAX_LINES);
+            (under[more..].to_vec(), more)
         });
+        let entry = Entry {
+            wait,
+            verdict: verdict.clone(),
+            who: self.who(),
+            span: self.span,
+            under,
+            more,
+        };
+        self.rt.pool.wait(entry, || sleep(&verdict));
         match verdict.get() {
             None => Ok(()),
             Some(stuck) => Err(self.stuck_error(stuck)),
+        }
+    }
+
+    fn who(&self) -> Who {
+        match self.pod {
+            Some(cell) => Who::Pod(cell.clone()),
+            None if self.rt.in_worker() => Who::IsolatedPod,
+            None => Who::Main,
         }
     }
 
@@ -200,19 +264,35 @@ impl Waiter<'_> {
 /// once everything else waits.
 const MAX_CIRCLE: usize = 1000;
 
-/// While the pod `me` awaits `target`: written in its future, for the others.
-pub(super) struct Awaits<'a>(&'a FutureCell);
+/// While an `await` runs, in a program with mailboxes or `Shared` values: others can see what it
+/// waits for.
+pub(super) struct Awaits<'a>(Option<&'a FutureCell>);
 
 impl<'a> Awaits<'a> {
-    pub(super) fn new(me: &'a FutureCell, target: &Arc<FutureCell>) -> Awaits<'a> {
-        me.set_awaits(Some(target.clone()));
+    pub(super) fn new(waiter: &Waiter<'a>, target: &Arc<FutureCell>) -> Awaits<'a> {
+        let me = waiter.pod.map(|cell| &**cell);
+        if let Some(me) = me {
+            me.set_awaits(Some(target.clone()));
+        }
+        AWAITS.with_borrow_mut(|awaits| {
+            awaits.push(Await {
+                who: waiter.who(),
+                target: target.clone(),
+                span: waiter.span,
+            })
+        });
         Awaits(me)
     }
 }
 
 impl Drop for Awaits<'_> {
     fn drop(&mut self) {
-        self.0.set_awaits(None);
+        if let Some(me) = self.0 {
+            me.set_awaits(None);
+        }
+        // Freed after the borrow: it can be the last use of a future.
+        let last = AWAITS.with_borrow_mut(|awaits| awaits.pop());
+        drop(last);
     }
 }
 

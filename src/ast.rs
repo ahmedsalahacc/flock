@@ -412,6 +412,8 @@ pub struct Defs {
     /// Every `await` (true) and `pod[...]` (false), if set. Lambdas are left
     /// out then: they may run later, or never.
     pub pods: Option<Vec<(bool, Span)>>,
+    /// With `pods`: look into lambdas too, since they do run.
+    pub lambdas_run: bool,
     /// Every global slot named, if set (see [`FnDef::globals_used`]).
     pub globals: Option<std::collections::BTreeSet<u32>>,
 }
@@ -557,7 +559,7 @@ impl Defs {
                 }
                 fields.iter().for_each(|(_, x, _)| self.visit_expr(x));
             }
-            ExprKind::Lambda(_) if self.pods.is_some() => {}
+            ExprKind::Lambda(_) if self.pods.is_some() && !self.lambdas_run => {}
             ExprKind::Lambda(def) => {
                 self.lambdas.insert(def.lambda_id, def.clone());
                 self.visit_block(&def.body);

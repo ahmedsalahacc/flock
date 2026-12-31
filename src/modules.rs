@@ -146,6 +146,11 @@ pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
     Some((name, text, real))
 }
 
+/// Is `span` in a file of the standard library?
+pub fn in_std(span: Span) -> bool {
+    locate(span).is_some_and(|(name, ..)| name.starts_with("std/"))
+}
+
 /// The real line number of `span` in its own file (a module's lines are
 /// numbered from `i * MODULE_LINE` inside the combined program).
 pub fn real_line(span: Span) -> usize {

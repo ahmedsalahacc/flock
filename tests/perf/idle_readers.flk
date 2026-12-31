@@ -1,0 +1,28 @@
+// limit: 15s
+// Two pods send messages back and forth while 4,000 others wait for one that
+// comes at the end. Each time both of the two wait for a moment, the search
+// for a stuck program must not look at all the others.
+import std.mailbox
+
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n, None => 0 } }
+fn echo(from: Mailbox[int], to: Mailbox[int]) {
+  for n in from { to.send(n) }
+}
+
+let there: Mailbox[int] = mailbox.new(1)
+let back: Mailbox[int] = mailbox.new(1)
+let e = pod[thread] echo(there, back)
+let last: Mailbox[int] = mailbox.new(1)
+let idle = map(0..4000, (i) => pod[thread] read(last))
+var sum = 0
+for i in 0..80_000 {
+  there.send(i)
+  match back.recv() {
+    Some(n) => { sum = sum + n }
+    None => {}
+  }
+}
+there.close()
+await e
+for i in 0..4000 { last.send(1) }
+show(sum, fold(idle, 0, (n, p) => n + await p))
