@@ -38,7 +38,7 @@
 //! 3. *Running a pod on another's stack adds no wait.* A paused pod
 //!    continues only when the one above it on the same stack is done. The
 //!    one above is always the one it awaits, or an argument that one waits
-//!    for, so it would have waited for that anyway. This is why `await` never 
+//!    for, so it would have waited for that anyway. This is why `await` never
 //!    picks up any other pod: with `a` paused under `b`, and `b` waiting for
 //!    `a`, both would hang.
 //!
