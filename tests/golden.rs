@@ -1045,6 +1045,43 @@ fn bench_command() {
     );
 }
 
+// The Phase 9 demo: three pods share the words, so the order varies.
+#[test]
+fn mailbox_pipeline_example() {
+    let (ok, stdout, stderr) = flock_env(&["run", "examples/phase9/pipeline.flk"], &[]);
+    assert!(ok, "{stderr}");
+    let mut lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.split_off(9),
+        [
+            "9 words, 40 letters",
+            "the answer is 42, and frames were drawn meanwhile: true"
+        ]
+    );
+    lines.sort_unstable();
+    let words = "a: 1|birds: 5|evening: 7|feather: 7|flock: 5|in: 2|of: 2|the: 3|together: 8";
+    assert_eq!(lines.join("|"), words);
+}
+
+// Futures of `pod[gpu]`s go through a mailbox, and their data stays on the GPU.
+#[test]
+fn gpu_results_through_a_mailbox_stay_on_the_gpu() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let program = ["run", "--trace", "examples/phase9/gpu_pipeline.flk"];
+    let (ok, stdout, stderr) = flock_env(&program, &[]);
+    assert!(ok, "{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 8);
+    assert_eq!((lines[0], lines[7]), ("1.0 1.5 100000", "4.5 5.0 100000"));
+    let count = |what: &str| stderr.lines().filter(|l| l.contains(what)).count();
+    // The first stage uploads each frame, the second one uploads nothing.
+    assert_eq!(count(": 1 array(s) uploaded, 0 already"), 8, "{stderr}");
+    let second = ": 0 array(s) uploaded, 0 already on the GPU, 1 result(s)";
+    assert_eq!(count(second), 8, "{stderr}");
+}
+
 // A reader run as a plain call would wait for a sender that hasn't started,
 // so that column fails instead of hanging.
 #[test]

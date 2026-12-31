@@ -1,0 +1,71 @@
+// Pods connected by mailboxes: one reads the words, three count letters, and
+// the main program collects. They all run at the same time.
+//
+//   flock run examples/phase9/pipeline.flk
+import std.mailbox
+import std.string
+import std.time
+
+struct Counted { word: str, letters: int }
+
+fn read(text: str, words: Mailbox[str]) {
+  for word in string.split(text, " ") {
+    words.send(word)          // waits when the counters can't keep up
+  }
+  words.close()               // no more words: their loops end
+}
+
+fn count(words: Mailbox[str], out: Mailbox[Counted]) -> int {
+  var done = 0
+  for word in words {         // each word goes to one of the three counters
+    time.sleep(0.05)          // pretend this is hard
+    out.send(Counted { word: word, letters: len(word) })
+    done = done + 1
+  }
+  return done
+}
+
+fn close_after(counters: [Future[int]], out: Mailbox[Counted]) -> int {
+  var words = 0
+  for c in counters { words = words + await c }
+  out.close()
+  return words
+}
+
+let words: Mailbox[str] = mailbox.new(2)
+let out: Mailbox[Counted] = mailbox.new(10)
+
+let reader = pod[thread] read("birds of a feather flock together in the evening", words)
+let counters = map(0..3, (i) => pod[thread] count(words, out))
+let closer = pod[thread] close_after(counters, out)
+
+var letters = 0
+for c in out {
+  show("{c.word}: {c.letters}")
+  letters = letters + c.letters
+}
+await reader
+show("{await closer} words, {letters} letters")
+
+// A loop with something else to do doesn't wait: `try_recv` answers at once.
+fn slow(answer: Mailbox[int]) {
+  time.sleep(0.2)
+  answer.send(42)
+}
+
+let answer: Mailbox[int] = mailbox.new(1)
+let p = pod[thread] slow(answer)
+var frames = 0
+while true {
+  match answer.try_recv() {
+    Ok(n) => {
+      show("the answer is {n}, and frames were drawn meanwhile: {frames > 0}")
+      break
+    }
+    Err(mailbox.Empty) => {}
+    Err(mailbox.Closed) => { break }
+  }
+  frames = frames + 1         // draw the next frame here
+  time.sleep(0.016)
+}
+await p

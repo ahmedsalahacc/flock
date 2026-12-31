@@ -251,9 +251,11 @@ Messages between pods that run at the same time (see [Mailboxes](LANGUAGE.md#mai
 | `new(size)` | `Mailbox[T]`: a new mailbox with room for `size` messages (at least 1). Write the type if nothing else says it: `let box: Mailbox[int] = mailbox.new(100)` |
 | `send(box, message)` | puts a message in; waits while the mailbox is full. An error if it's closed |
 | `recv(box)` | `Option[T]`: takes the oldest message out; waits while there is none. `None`: the mailbox is closed and empty |
+| `try_send(box, message)` | `Result[(), SendError]`: like `send` without waiting; `Err(Full)` or `Err(Closed)` if it wasn't sent |
+| `try_recv(box)` | `Result[T, RecvError]`: like `recv` without waiting; `Err(Empty)` if there's no message now, `Err(Closed)` if none will come any more |
 | `close(box)` | nothing more can be sent; what's inside can still be read. Closing twice is fine |
 
-They're usually called as methods: `box.send(1)`, `box.recv()`.
+They're usually called as methods: `box.send(1)`, `box.recv()`. `for x in box { ... }` goes through the messages until the mailbox is closed and empty. In a `match`, write the errors as `mailbox.Full`, `mailbox.Empty` and `mailbox.Closed`.
 
 ## `std.pods`
 
@@ -283,8 +285,8 @@ Every function has an **effect**, worked out by the checker from what it calls:
 | Effect | Means | Built-ins with it |
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
-| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `mailbox.send`, `mailbox.close` |
+| nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `thread_id`, `pod_id` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `mailbox.send`, `mailbox.try_send`, `mailbox.close` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

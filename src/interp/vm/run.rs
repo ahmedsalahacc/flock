@@ -500,6 +500,7 @@ impl Interpreter {
                     reg!(t + 1) = match &v {
                         Value::Range(..) | Value::Array(_) | Value::Str(_) => Value::Int(0),
                         Value::Map(_) | Value::Set(_) => Value::Unit, // no key yet
+                        Value::Mailbox(_) => Value::Unit,
                         other => fail!(rt(
                             format!("cannot loop over a {}", other.type_name()),
                             span!()
@@ -685,7 +686,7 @@ fn next(over: &mut Value, at: &mut Value) -> Option<Value> {
     }
 }
 
-/// `next` for strings, maps and sets.
+/// `next` for strings, maps, sets and mailboxes.
 fn next_slowly(over: &Value, at: &mut Value) -> Option<Value> {
     let after = |k: &Value| (Bound::Excluded(Key(k.clone())), Bound::Unbounded);
     match over {
@@ -711,6 +712,7 @@ fn next_slowly(over: &Value, at: &mut Value) -> Option<Value> {
             *at = k.0.clone();
             Some(k.0.clone())
         }
+        Value::Mailbox(m) => m.recv(),
         _ => None,
     }
 }

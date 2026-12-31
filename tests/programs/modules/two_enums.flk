@@ -1,0 +1,4 @@
+pub enum A { X, Dup(int) }
+pub enum B { X, Dup(int) }
+pub fn a() -> A { return A.X }
+pub fn b() -> B { return B.Dup(3) }

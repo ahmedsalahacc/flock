@@ -1,0 +1,6 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(2)
+match box.try_recv() {
+  Ok(n) => show(n)
+  Err(mailbox.Empty) => show("empty")
+}

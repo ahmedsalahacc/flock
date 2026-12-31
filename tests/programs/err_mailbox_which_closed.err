@@ -1,0 +1,5 @@
+error[check]: `mailbox.Closed` is a variant of more than one enum: write `mailbox.SendError.Closed` or `mailbox.RecvError.Closed`
+ --> tests/programs/err_mailbox_which_closed.flk:3:35
+  |
+3 | show(box.try_recv() == Err(mailbox.Closed))
+  |                                   ^

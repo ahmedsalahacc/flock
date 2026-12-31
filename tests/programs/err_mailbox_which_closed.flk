@@ -1,0 +1,3 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(2)
+show(box.try_recv() == Err(mailbox.Closed))

@@ -11,6 +11,36 @@ pub extern fn send[T](box: Mailbox[T], message: T)
 // None: the mailbox is closed and empty.
 pub extern fn recv[T](box: Mailbox[T]) -> Option[T]
 
+// Why a message wasn't sent.
+pub enum SendError { Full, Closed }
+
+// 0: sent, 1: full, 2: closed.
+extern fn offer[T](box: Mailbox[T], message: T) -> int
+
+// Like `send`, but doesn't wait when the mailbox is full, and a closed one
+// isn't an error.
+pub fn try_send[T](box: Mailbox[T], message: T) -> Result[(), SendError] {
+  let r = offer(box, message)
+  if r == 0 { return Ok(()) }
+  return Err(if r == 1 { SendError.Full } else { SendError.Closed })
+}
+
+// Why there's no message.
+pub enum RecvError { Empty, Closed }
+
+// The oldest message, and whether the mailbox is closed.
+extern fn poll[T](box: Mailbox[T]) -> (Option[T], bool)
+
+// Like `recv`, but doesn't wait: `Err(Empty)` if there's no message now,
+// `Err(Closed)` if none will come any more.
+pub fn try_recv[T](box: Mailbox[T]) -> Result[T, RecvError] {
+  let (message, closed) = poll(box)
+  return match message {
+    Some(m) => Ok(m)
+    None => Err(if closed { RecvError.Closed } else { RecvError.Empty })
+  }
+}
+
 // Says that nothing more will be sent. Messages that are in the mailbox can
 // still be read.
 pub extern fn close[T](box: Mailbox[T])

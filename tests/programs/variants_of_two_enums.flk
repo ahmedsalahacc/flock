@@ -1,0 +1,17 @@
+// Two enums share a variant: a pattern takes the one of the value.
+import std.mailbox
+import "modules/two_enums" as shapes
+let box: Mailbox[int] = mailbox.new(1)
+import std.mailbox.{SendError, RecvError}
+box.close()
+match box.try_send(1) { Ok(_) => show("sent")
+  Err(Full) => show("full")
+  Err(Closed) => show("closed") }
+match box.try_recv() { Ok(_) => show("got")
+  Err(Empty) => show("empty")
+  Err(Closed) => show("closed") }
+show(box.try_recv() == Err(RecvError.Closed))
+match shapes.a() { shapes.X => show("X")
+ shapes.Dup(n) => show(n) }
+match shapes.b() { shapes.X => show("X")
+ shapes.Dup(n) => show(n) }

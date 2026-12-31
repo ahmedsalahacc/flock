@@ -1,0 +1,5 @@
+error[check]: the result of `.try_send(...)` (Result[(), std.mailbox.SendError]) is unused: use it, or discard it with `let _ = ...` (on its own line, a method call changes the value it's called on only when it returns the same type, here Mailbox[int])
+ --> tests/programs/err_mailbox_try_unused.flk:3:13
+  |
+3 | box.try_send(1)
+  |             ^

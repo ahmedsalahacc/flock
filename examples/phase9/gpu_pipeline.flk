@@ -1,0 +1,26 @@
+// Two stages on the GPU with a mailbox between them. It carries the futures,
+// not the results, so the data never leaves the GPU between the stages.
+//
+//   flock run examples/phase9/gpu_pipeline.flk
+import std.mailbox
+
+fn blur(xs: [f32]) -> [f32] { return map(xs, (x) => x * 0.5) }
+fn brighten(xs: [f32]) -> [f32] { return map(xs, (x) => x + 1.0) }
+
+fn first_stage(frames: int, size: int, out: Mailbox[Future[[f32]]]) {
+  for i in 0..frames {
+    let frame = map(0..size, (j) => f32(i + j % 2))
+    out.send(pod[gpu] blur(frame))       // the future: it doesn't wait for the GPU
+  }
+  out.close()
+}
+
+// Room for 4: a slow second stage holds the first one up, so the frames
+// don't fill the GPU's memory.
+let box: Mailbox[Future[[f32]]] = mailbox.new(4)
+let p = pod[thread] first_stage(8, 100_000, box)
+for blurred in box {
+  let frame = await pod[gpu] brighten(blurred)
+  show(frame[0], frame[1], len(frame))
+}
+await p

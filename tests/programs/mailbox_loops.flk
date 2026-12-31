@@ -1,0 +1,74 @@
+import std.mailbox
+import std.mailbox.{SendError}
+
+// A loop takes messages until the mailbox is closed and empty.
+fn produce(box: Mailbox[int], n: int) {
+  for i in 0..n { box.send(i) }
+  box.close()
+}
+let box: Mailbox[int] = mailbox.new(4)
+let p = pod[thread] produce(box, 1000)
+var sum = 0
+for n in box {
+  if n % 2 == 0 { continue }
+  sum = sum + n
+}
+await p
+show(sum)
+
+// `break` leaves the other messages where they are.
+let few = mailbox.new(5)
+for i in 0..5 { few.send(i) }
+few.close()
+for n in few { if n == 1 { break } }
+for n in few { show(n) }
+for n in few { show("nothing is left: {n}") }
+
+// Several pods share the messages of one mailbox.
+fn total(box: Mailbox[int]) -> int {
+  var sum = 0
+  for n in box { sum = sum + n }
+  return sum
+}
+let work: Mailbox[int] = mailbox.new(2)
+let readers = map(0..3, (i) => pod[thread] total(work))
+for i in 0..300 { work.send(i) }
+work.close()
+show(fold(readers, 0, (n, r) => n + await r))
+
+// Without waiting. A pattern knows which `Closed` it means from the value.
+fn sent(r: Result[(), SendError]) -> str {
+  return match r {
+    Ok(_) => "sent"
+    Err(mailbox.Full) => "full"
+    Err(mailbox.Closed) => "closed"
+  }
+}
+fn got(box: Mailbox[str]) -> str {
+  return match box.try_recv() {
+    Ok(m) => m
+    Err(mailbox.Empty) => "nothing yet"
+    Err(mailbox.Closed) => "nothing more"
+  }
+}
+let small: Mailbox[str] = mailbox.new(1)
+show(got(small), sent(small.try_send("a")), sent(small.try_send("b")))
+show(got(small), got(small), sent(small.try_send("c")))
+small.close()
+show(sent(small.try_send("d")), got(small), got(small))
+let _ = small.try_send("skipped on purpose")
+show(small.try_recv(), small.try_recv() == Err(mailbox.RecvError.Closed))
+
+// A message that is an array is a copy, and the loop's variable too.
+let lists: Mailbox[[int]] = mailbox.new(2)
+var xs = [1]
+lists.send(xs)
+xs.push(2)
+lists.send(xs)
+lists.close()
+for l in lists {
+  var l = l
+  l.push(0)
+  show(l)
+}
+show(xs)
