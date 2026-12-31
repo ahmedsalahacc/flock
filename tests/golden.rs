@@ -178,8 +178,28 @@ fn fix_repl_module_error_line() {
     );
 }
 
-// In the REPL every entry is on line 1, so two calls can have the same
-// span. A plain call must not be taken for an earlier line's method call
+// Issue #109: an error inside a function from an earlier entry was shown with
+// the text of the current one. Lines are numbered from the first entry on, also
+// after an entry that failed and in notes.
+#[test]
+fn fix_repl_error_in_an_earlier_entry() {
+    let input = "fn d(x: int) -> int {\n  return 10 % x\n}\n\noops\n\
+                 let zzzzzzzzzzzz = 1; show(d(0))\nshow(await pod[isolated] d(0))\n";
+    for (_, errors) in repl_with_each_engine(input) {
+        let shown = " --> <repl>:2:13\n  |\n2 |   return 10 % x\n  |             ^\n";
+        assert_eq!(errors.matches(shown).count(), 2, "{errors}");
+        assert!(
+            errors.contains(" --> <repl>:4:1\n  |\n4 | oops\n"),
+            "{errors}"
+        );
+        assert!(
+            errors.contains("started at line 6 and awaited at line 6"),
+            "{errors}"
+        );
+    }
+}
+
+// Every REPL entry was on line 1, so two calls could have the same span. A plain call must not be taken for an earlier line's method call
 // and turned into an update (#44 review).
 #[test]
 fn fix_repl_method_call_span_reused() {
