@@ -1,0 +1,5 @@
+error[runtime]: a mailbox can't be sent to or from an isolated pod (only `pod[thread]` can use one)
+ --> tests/programs/err_mailbox_iso_lambda.flk:3:46
+  |
+3 | fn go(b: Mailbox[int]) -> int { return await pod[isolated] (() => { b.send(1)
+  |                                              ^^^

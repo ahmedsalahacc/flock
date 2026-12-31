@@ -10,6 +10,7 @@ use super::{items, rt, Interpreter, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
+use crate::mailbox::Mailbox;
 use crate::value::{FutureCell, Key, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
@@ -68,6 +69,14 @@ fn float(v: &Value) -> f64 {
         Value::Float(x) => *x,
         Value::F32(x) => *x as f64,
         _ => f64::NAN,
+    }
+}
+
+/// The checker allows nothing else there.
+fn mailbox(v: &Value) -> &Mailbox {
+    match v {
+        Value::Mailbox(m) => m,
+        _ => unreachable!("a {} instead of a mailbox", v.type_name()),
     }
 }
 
@@ -715,6 +724,32 @@ impl Interpreter {
                     return Err(rt(format!("can't sleep for {s} seconds"), span));
                 }
                 blocking(|| std::thread::sleep(std::time::Duration::from_secs_f64(s)));
+                Value::Unit
+            }
+
+            // ---------- std.mailbox ----------
+            Extern::MailboxNew => {
+                let size = int(&a[0]);
+                if size < 1 {
+                    let what = format!("a mailbox needs room for at least 1 message, not {size}");
+                    return Err(rt(what, span));
+                }
+                self.rt.mailbox_made(span)?;
+                Value::Mailbox(Arc::new(Mailbox::new(size as usize)))
+            }
+            Extern::MailboxSend => {
+                let message = a[1].clone();
+                if mailbox(&a[0]).send(message).is_err() {
+                    return Err(rt("this mailbox is closed: nothing can be sent", span));
+                }
+                Value::Unit
+            }
+            Extern::MailboxRecv => match mailbox(&a[0]).recv() {
+                Some(message) => self.some(message),
+                None => self.none(),
+            },
+            Extern::MailboxClose => {
+                mailbox(&a[0]).close();
                 Value::Unit
             }
 

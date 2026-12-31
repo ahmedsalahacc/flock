@@ -1,0 +1,4 @@
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+box.close()
+box.send(1)

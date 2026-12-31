@@ -1,0 +1,5 @@
+error[check]: the result of `.recv(...)` (Option[int]) is unused: use it, or discard it with `let _ = ...` (on its own line, a method call changes the value it's called on only when it returns the same type, here Mailbox[int])
+ --> tests/programs/err_mailbox_unused.flk:3:9
+  |
+3 | box.recv()
+  |         ^

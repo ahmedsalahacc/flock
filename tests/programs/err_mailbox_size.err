@@ -1,0 +1,5 @@
+error[runtime]: a mailbox needs room for at least 1 message, not 0
+ --> tests/programs/err_mailbox_size.flk:2:36
+  |
+2 | let box: Mailbox[int] = mailbox.new(0)
+  |                                    ^

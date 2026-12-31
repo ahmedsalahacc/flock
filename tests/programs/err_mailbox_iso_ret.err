@@ -1,0 +1,5 @@
+error[check]: `f` returns a mailbox, which can't come back from an isolated pod
+ --> tests/programs/err_mailbox_iso_ret.flk:3:26
+  |
+3 | show(await pod[isolated] f())
+  |                          ^

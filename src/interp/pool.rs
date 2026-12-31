@@ -42,9 +42,9 @@
 //!    picks up any other pod: with `a` paused under `b`, and `b` waiting for
 //!    `a`, both would hang.
 //!
-//! With messages between pods (Phase 9), (3) still holds, but (2) doesn't: a
-//! program can then make a circle itself. The pool must not add one: the main
-//! program waits without a limit while `MAX_LIVE_PODS` are unfinished, and
+//! With messages between pods, (3) still holds, but (2) doesn't: a program can
+//! make a circle itself. The pool must not add one. So once there's a mailbox,
+//! the main program waits only a moment while `MAX_LIVE_PODS` are unfinished:
 //! they could all wait for a message that it sends later.
 
 use std::cell::{Cell, RefCell};

@@ -224,6 +224,11 @@ functions! {
         TimeNow "time.now" Nondet,
         TimeClock "time.clock" Nondet,
         TimeSleep "time.sleep" Io,
+        // std.mailbox (`new`: two calls give two mailboxes)
+        MailboxNew "mailbox.new" Nondet,
+        MailboxSend "mailbox.send" Io,
+        MailboxRecv "mailbox.recv" Nondet,
+        MailboxClose "mailbox.close" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

@@ -1,0 +1,16 @@
+// std.mailbox: messages between pods that run at the same time.
+
+// A new mailbox with room for `size` messages.
+pub extern fn new[T](size: int) -> Mailbox[T]
+
+// Puts a message in the mailbox. Waits while the mailbox is full.
+// An error if the mailbox is closed.
+pub extern fn send[T](box: Mailbox[T], message: T)
+
+// Takes the oldest message out of the mailbox. Waits while there is none.
+// None: the mailbox is closed and empty.
+pub extern fn recv[T](box: Mailbox[T]) -> Option[T]
+
+// Says that nothing more will be sent. Messages that are in the mailbox can
+// still be read.
+pub extern fn close[T](box: Mailbox[T])

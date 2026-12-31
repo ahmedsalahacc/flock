@@ -1,0 +1,5 @@
+error[check]: there's no function `send` to call on a Mailbox[int]: it's in `std.mailbox`, so add `import std.mailbox` (`x.send(...)` calls `send(x, ...)`)
+ --> tests/programs/err_mailbox_noimp.flk:1:26
+  |
+1 | fn f(b: Mailbox[int]) { b.send(1) }
+  |                          ^

@@ -1,0 +1,5 @@
+error[check]: this value (S) holds a mailbox, which can't be sent to an isolated pod: use `pod[thread]`
+ --> tests/programs/err_mailbox_iso_struct.flk:5:28
+  |
+5 | show(await pod[isolated] f(S { boxes: [box] }))
+  |                            ^

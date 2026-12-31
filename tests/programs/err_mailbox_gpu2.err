@@ -1,0 +1,6 @@
+error[check]: pod[gpu] functions take `f32` and `[f32]` parameters; `b` isn't one
+ --> tests/programs/err_mailbox_gpu2.flk:2:17
+  |
+2 | fn f(xs: [f32], b: Mailbox[f32]) -> [f32] { return xs }
+  |                 ^
+  = note: `f` runs on the GPU because of `pod[gpu]` at line 4

@@ -254,6 +254,29 @@ struct DeferredUnused {
     callee: Option<String>,
 }
 
+/// Something that can't be sent to or from an isolated pod.
+enum Unsendable {
+    Future,
+    Handle(Handle),
+}
+
+impl Unsendable {
+    fn a(&self) -> &'static str {
+        match self {
+            Unsendable::Future => "a future",
+            Unsendable::Handle(Handle::Mailbox) => "a mailbox",
+        }
+    }
+
+    /// What to do about it, for the end of an error message.
+    fn instead(&self) -> &'static str {
+        match self {
+            Unsendable::Future => "; await it first and pass the value",
+            Unsendable::Handle(_) => ": use `pod[thread]`",
+        }
+    }
+}
+
 impl Checker {
     pub fn new(repl: bool) -> Checker {
         Checker {
@@ -1037,6 +1060,7 @@ impl Checker {
 
     /// The module whose functions are methods of values of type `t`:
     /// `std.list` for arrays, `std.string` for strings, `std.map` for maps,
+    /// `std.mailbox` for mailboxes,
     /// and the module that declares a struct or enum.
     fn home_module(&self, t: &Ty) -> Option<String> {
         let declared = |name: &str| name.rsplit_once('.').map(|(m, _)| m.to_string());
@@ -1044,6 +1068,7 @@ impl Checker {
             Ty::Array(_) => Some("std.list".into()),
             Ty::Str => Some("std.string".into()),
             Ty::Coll(crate::types::Coll::Map, _) => Some("std.map".into()),
+            Ty::Handle(Handle::Mailbox, _) => Some("std.mailbox".into()),
             Ty::Struct(id, _) => declared(&self.tt.structs[*id as usize].name),
             Ty::Enum(id, _) => declared(&self.tt.enums[*id as usize].name),
             _ => None,
@@ -1077,9 +1102,6 @@ impl Checker {
         self.lookup_local(ci, name).is_none() && !self.globals.contains_key(&self.global_name(name))
     }
 
-    /// Does a value of type `t` hold a future anywhere: in an array, tuple,
-    /// type argument, struct field or enum variant? Such a value can't be
-    /// sent to another process.
     /// A value going into a string (`"{x}"`) can't be or hold a future.
     fn no_future_in_string(&self, t: &Ty, span: Span) -> CResult<()> {
         match self.tt.resolve(t) {
@@ -1087,7 +1109,7 @@ impl Checker {
                 "this is a future, not its value: `await` it to put the value in the string",
                 span,
             ),
-            _ if self.sends_future(t) => err(
+            _ if self.holds_future(t) => err(
                 format!(
                     "this holds a future ({}): `await` it to put the value in the string",
                     self.show(t)
@@ -1098,20 +1120,46 @@ impl Checker {
         }
     }
 
-    fn sends_future(&self, t: &Ty) -> bool {
-        fn go(c: &Checker, t: &Ty, seen: &mut Vec<(bool, u32)>) -> bool {
-            match c.tt.resolve(t) {
-                Ty::Future(_) => true,
-                Ty::Array(e) => go(c, &e, seen),
-                Ty::Tuple(ts) | Ty::Coll(_, ts) => ts.iter().any(|t| go(c, t, seen)),
-                Ty::Struct(id, args) | Ty::Enum(id, args) => {
-                    let is_enum = matches!(c.tt.resolve(t), Ty::Enum(..));
-                    if args.iter().any(|a| go(c, a, seen)) {
-                        return true;
+    /// Is a future in a value of type `t`?
+    fn holds_future(&self, t: &Ty) -> bool {
+        self.find_in(t, |t| matches!(t, Ty::Future(_))).is_some()
+    }
+
+    /// What's in a value of type `t` that can't be sent to another process,
+    /// if anything.
+    fn unsendable(&self, t: &Ty) -> Option<Unsendable> {
+        let cant = |t: &Ty| matches!(t, Ty::Future(_) | Ty::Handle(..));
+        self.find_in(t, cant).map(|t| match t {
+            Ty::Handle(h, _) => Unsendable::Handle(h),
+            _ => Unsendable::Future,
+        })
+    }
+
+    /// The first type for which `is` holds anywhere in a value of type `t`:
+    /// itself, in an array, tuple, type argument, struct field or enum
+    /// variant.
+    fn find_in(&self, t: &Ty, is: impl Fn(&Ty) -> bool) -> Option<Ty> {
+        fn go(
+            c: &Checker,
+            t: &Ty,
+            is: &dyn Fn(&Ty) -> bool,
+            seen: &mut Vec<(bool, u32)>,
+        ) -> Option<Ty> {
+            let t = c.tt.resolve(t);
+            if is(&t) {
+                return Some(t);
+            }
+            match t {
+                Ty::Array(e) => go(c, &e, is, seen),
+                Ty::Tuple(ts) | Ty::Coll(_, ts) => ts.iter().find_map(|t| go(c, t, is, seen)),
+                Ty::Struct(id, ref args) | Ty::Enum(id, ref args) => {
+                    let is_enum = matches!(t, Ty::Enum(..));
+                    if let Some(found) = args.iter().find_map(|a| go(c, a, is, seen)) {
+                        return Some(found);
                     }
                     // Each declaration once: recursive types stop here.
                     if seen.contains(&(is_enum, id)) {
-                        return false;
+                        return None;
                     }
                     seen.push((is_enum, id));
                     let fields: Vec<Ty> = if is_enum {
@@ -1127,12 +1175,12 @@ impl Checker {
                             .map(|(_, t)| t.clone())
                             .collect()
                     };
-                    fields.iter().any(|f| go(c, f, seen))
+                    fields.iter().find_map(|f| go(c, f, is, seen))
                 }
-                _ => false,
+                _ => None,
             }
         }
-        go(self, t, &mut Vec::new())
+        go(self, t, &is, &mut Vec::new())
     }
 
     /// Can values of these types be equal? Like `unify`, but ints and
@@ -1335,7 +1383,7 @@ impl Checker {
     fn first_param(&self, t: &Ty) -> Option<u32> {
         match self.tt.resolve(t) {
             Ty::Param(p) => Some(p),
-            Ty::Array(e) | Ty::Future(e) => self.first_param(&e),
+            Ty::Array(e) | Ty::Future(e) | Ty::Handle(_, e) => self.first_param(&e),
             Ty::Fn(ps, r) => ps
                 .iter()
                 .chain(std::iter::once(&*r))
@@ -1934,6 +1982,7 @@ impl Checker {
                             "i64" | "integer" => " (did you mean `int`?)",
                             "f64" | "double" => " (did you mean `float`?)",
                             "boolean" => " (did you mean `bool`?)",
+                            "Mailbox" => " without the type of its messages: write `Mailbox[int]`",
                             _ => "",
                         };
                         return err(format!("unknown type `{other}`{hint}"), t.span);
@@ -1950,6 +1999,18 @@ impl Checker {
                     }
                     match self.named_type(other, &tys, t.span)? {
                         Some(t) => t,
+                        // After the program's own types: it may have one
+                        // with this name.
+                        None if Handle::from_name(other).is_some() => {
+                            let handle = Handle::from_name(other).expect("just checked");
+                            let Ok([inner]) = <[Ty; 1]>::try_from(tys) else {
+                                return err(
+                                    format!("`{other}` takes one type, e.g. `{other}[int]`"),
+                                    t.span,
+                                );
+                            };
+                            Ty::Handle(handle, Box::new(inner))
+                        }
                         None => return err(format!("unknown type `{other}[...]`"), t.span),
                     }
                 }
@@ -2058,6 +2119,12 @@ impl Checker {
 
     fn mismatch(&self, expected: &Ty, found: &Ty, span: Span) -> FlockError {
         let (mut e, f) = (self.show(expected), self.show(found));
+        if self.tt.is_endless(expected, found) {
+            return FlockError::check(
+                format!("a value of type {f} can't hold itself: its type would never end"),
+                span,
+            );
+        }
         if let Some(k) = self.tt.allowed(expected) {
             if k != K_ANY {
                 e = describe_kinds(k).to_string();
@@ -3553,21 +3620,24 @@ impl Checker {
                     // What is actually sent: generic parameters are known now.
                     let sent = std::mem::take(&mut self.pod_arg_types);
                     for (ty, a) in sent.iter().zip(args.iter()) {
-                        if self.sends_future(ty) {
+                        if let Some(what) = self.unsendable(ty) {
                             return err(
                                 format!(
-                                    "this value ({}) holds a future, which can't be sent to an isolated pod; await it first and pass the value",
-                                    self.show(ty)
+                                    "this value ({}) holds {}, which can't be sent to an isolated pod{}",
+                                    self.show(ty),
+                                    what.a(),
+                                    what.instead()
                                 ),
                                 a.span,
                             );
                         }
                     }
-                    if self.sends_future(&t) {
+                    if let Some(what) = self.unsendable(&t) {
                         return err(
                             format!(
-                                "this pod's result ({}) holds a future, which can't come back from an isolated pod",
-                                self.show(&t)
+                                "this pod's result ({}) holds {}, which can't come back from an isolated pod",
+                                self.show(&t),
+                                what.a()
                             ),
                             span,
                         );
@@ -3708,7 +3778,7 @@ impl Checker {
 
     /// For `pod[isolated] f(args)` where `f` is a named function: its
     /// parameters and result must be sendable to another process, so they
-    /// can't contain a future. (For lambdas and other values this is
+    /// can't contain a future or a mailbox. (For lambdas and other values this is
     /// checked when the pod starts.)
     fn check_sendable_call(&mut self, callee: &Expr, args: &[Expr]) -> CResult<()> {
         let ExprKind::Var { name, .. } = &callee.kind else {
@@ -3726,16 +3796,23 @@ impl Checker {
             return Ok(());
         };
         for (p, a) in params.iter().zip(args) {
-            if self.sends_future(p) {
+            if let Some(what) = self.unsendable(p) {
                 return err(
-                    "a future can't be sent to an isolated pod; await it first and pass the value",
+                    format!(
+                        "{} can't be sent to an isolated pod{}",
+                        what.a(),
+                        what.instead()
+                    ),
                     a.span,
                 );
             }
         }
-        if self.sends_future(&ret) {
+        if let Some(what) = self.unsendable(&ret) {
             return err(
-                format!("`{name}` returns a future, which can't come back from an isolated pod"),
+                format!(
+                    "`{name}` returns {}, which can't come back from an isolated pod",
+                    what.a()
+                ),
                 callee.span,
             );
         }

@@ -13,6 +13,7 @@ pub mod error;
 pub mod gpu;
 pub mod interp;
 pub mod lexer;
+pub mod mailbox;
 pub mod modules;
 pub mod parser;
 pub mod place;

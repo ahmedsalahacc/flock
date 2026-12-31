@@ -637,3 +637,126 @@ let n = await f";
     let started = threads_started(chain);
     assert!(started <= cores + 2, "{started} threads");
 }
+
+// The main program waited, without a limit, while 256 pods were unfinished.
+// All of these wait for a message that it sends after starting them.
+#[test]
+fn many_pods_wait_for_a_message_from_the_main_program() {
+    check(
+        "many_readers",
+        "import std.mailbox
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 - 1000 } }
+let box = mailbox.new(1)
+let readers = map(0..1000, (i) => pod[thread] read(box))
+for i in 0..1000 { box.send(i) }
+show(fold(readers, 0, (n, r) => n + await r))",
+        "499500",
+    );
+}
+
+// Each side waits for the other in turn, also when the pod runs on the stack
+// of the one that awaits it.
+#[test]
+fn pods_that_talk_to_each_other() {
+    check(
+        "ping_pong",
+        "import std.mailbox
+fn pong(ping: Mailbox[int], pong: Mailbox[int]) -> int {
+  var n = 0
+  while true {
+    match ping.recv() {
+      Some(x) => { pong.send(x + 1)
+        n = n + 1 }
+      None => { return n }
+    }
+  }
+  return n
+}
+fn play(rounds: int) -> int {
+  let a: Mailbox[int] = mailbox.new(1)
+  let b: Mailbox[int] = mailbox.new(1)
+  let other = pod[thread] pong(a, b)
+  var x = 0
+  for i in 0..rounds {
+    a.send(x)
+    match b.recv() { Some(y) => { x = y }
+      None => {} }
+  }
+  a.close()
+  return x + await other
+}
+show(play(2000))
+show(fold(map(0..20, (i) => pod[thread] play(100)), 0, (n, p) => n + await p))",
+        "4000\n4000",
+    );
+}
+
+// A pod in the middle of a chain of small mailboxes is full and empty all the
+// time, and several pods wait at each one.
+#[test]
+fn a_chain_of_full_mailboxes() {
+    check(
+        "stages",
+        "import std.mailbox
+fn stage(from: Mailbox[int], to: Mailbox[int]) {
+  while true {
+    match from.recv() {
+      Some(x) => to.send(x + 1)
+      None => { return }
+    }
+  }
+}
+fn feed(to: Mailbox[int], n: int) {
+  for i in 0..n { to.send(i) }
+  to.close()
+}
+let first: Mailbox[int] = mailbox.new(2)
+var from = first
+let feeder = pod[thread] feed(first, 3000)
+fn close_after(stages: [Future[()]], box: Mailbox[int]) {
+  for s in stages { await s }
+  box.close()
+}
+for i in 0..5 {
+  let to: Mailbox[int] = mailbox.new(2)
+  let input = from
+  let stages = map(0..4, (i) => pod[thread] stage(input, to))
+  let _ = pod[thread] close_after(stages, to)
+  from = to
+}
+var sum = 0
+var going = true
+while going {
+  match from.recv() { Some(x) => { sum = sum + x }
+    None => { going = false } }
+}
+show(sum)",
+        "4513500",
+    );
+}
+
+// The same when a pod makes the program's first mailbox while the main
+// program is already waiting at that limit (issue #111).
+#[test]
+fn a_pod_makes_the_first_mailbox() {
+    check(
+        "first_mailbox",
+        "import std.mailbox
+import std.time
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 } }
+fn server() -> Mailbox[int] {
+  time.sleep(0.3)
+  let box: Mailbox[int] = mailbox.new(1)
+  for i in 0..20 { let _ = pod[thread] read(box) }
+  return box
+}
+let s = pod[thread] server()
+let readers = map(0..300, (i) => pod[thread] read(s))
+let box = await s
+for i in 0..320 { box.send(1) }
+show(fold(readers, 0, (n, r) => n + await r))",
+        "300",
+    );
+}

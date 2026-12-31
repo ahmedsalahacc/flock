@@ -1045,6 +1045,25 @@ fn bench_command() {
     );
 }
 
+// A reader run as a plain call would wait for a sender that hasn't started,
+// so that column fails instead of hanging.
+#[test]
+fn bench_with_a_mailbox() {
+    let bench = ["bench", "tests/bench/mailbox.flk"];
+    let (ok, stdout, stderr) = flock_env(&bench, &[("FLOCK_GPU", "off")]);
+    assert!(ok, "{stderr}");
+    let output = stdout.lines().find(|l| l.starts_with("output")).unwrap();
+    assert_eq!(
+        output.split_whitespace().collect::<Vec<_>>(),
+        ["output", "-", "failed", "same", "same", "-"],
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("a program with a mailbox needs pods that run at the same time"),
+        "{stdout}"
+    );
+}
+
 // The Phase 6 demo: GPU -> isolated -> thread, where the isolated detector
 // crashes on some frames and only those frames are lost.
 #[test]
