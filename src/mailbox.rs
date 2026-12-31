@@ -21,6 +21,11 @@ pub struct Mailbox {
 struct State {
     messages: VecDeque<Value>,
     closed: bool,
+    /// How many threads wait for a message, and for room. Nobody is woken
+    /// when there's nobody: that costs a system call for each message, and on
+    /// some systems it wakes others (issue #112).
+    readers: usize,
+    senders: usize,
 }
 
 /// The mailbox was closed: nothing can be sent any more.
@@ -50,19 +55,27 @@ impl Mailbox {
             // Not with the lock: `blocking` may have to start a thread.
             drop(state);
             state = blocking(|| {
-                self.room
-                    .wait_while(self.state(), |s| full(s))
-                    .unwrap_or_else(|e| e.into_inner())
+                let mut state = self.state();
+                state.senders += 1;
+                let mut state = self
+                    .room
+                    .wait_while(state, |s| full(s))
+                    .unwrap_or_else(|e| e.into_inner());
+                state.senders -= 1;
+                state
             });
         }
         if state.closed {
             return Err(Closed);
         }
         state.messages.push_back(message);
+        let someone_waits = state.readers > 0;
         drop(state);
         // One message, one reader. If another reader takes it first, the one
         // that was woken waits again.
-        self.arrived.notify_one();
+        if someone_waits {
+            self.arrived.notify_one();
+        }
         Ok(())
     }
 
@@ -74,14 +87,20 @@ impl Mailbox {
         if nothing(&state) {
             drop(state);
             state = blocking(|| {
-                self.arrived
-                    .wait_while(self.state(), |s| nothing(s))
-                    .unwrap_or_else(|e| e.into_inner())
+                let mut state = self.state();
+                state.readers += 1;
+                let mut state = self
+                    .arrived
+                    .wait_while(state, |s| nothing(s))
+                    .unwrap_or_else(|e| e.into_inner());
+                state.readers -= 1;
+                state
             });
         }
         let message = state.messages.pop_front();
+        let someone_waits = state.senders > 0;
         drop(state);
-        if message.is_some() {
+        if message.is_some() && someone_waits {
             self.room.notify_one();
         }
         message
