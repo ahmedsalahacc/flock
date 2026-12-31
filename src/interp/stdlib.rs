@@ -10,7 +10,7 @@ use super::{items, rt, Interpreter, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
-use crate::mailbox::Mailbox;
+use crate::mailbox::{CantSend, Mailbox};
 use crate::value::{FutureCell, Key, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
@@ -748,6 +748,20 @@ impl Interpreter {
                 Some(message) => self.some(message),
                 None => self.none(),
             },
+            // 0: sent, 1: it's full, 2: it's closed.
+            Extern::MailboxOffer => Value::Int(match mailbox(&a[0]).try_send(a[1].clone()) {
+                Ok(()) => 0,
+                Err(CantSend::Full) => 1,
+                Err(CantSend::Closed) => 2,
+            }),
+            Extern::MailboxPoll => {
+                let (message, closed) = mailbox(&a[0]).try_recv();
+                let message = match message {
+                    Some(message) => self.some(message),
+                    None => self.none(),
+                };
+                pair(message, Value::Bool(closed))
+            }
             Extern::MailboxClose => {
                 mailbox(&a[0]).close();
                 Value::Unit

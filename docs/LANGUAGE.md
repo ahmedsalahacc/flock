@@ -650,7 +650,7 @@ The data is checked like a function's arguments: `Circle("big")` is a type error
 
 A variant's name can't also be the name of a struct, a function, a built-in function (`min`, `len`, ...), or a variable, parameter or loop variable, since one would hide the other.
 
-If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too.
+If two enums have a variant with the same name (`Room.Closet` and `Furniture.Closet`), a bare `Closet` is a check error that asks which one you mean. Write `Enum.Variant` to say which: `Room.Closet`, `Room.Circle(2.0)`, `Room.Rect { width: 4.0, length: 5.0 }`. The full name always works, even when the bare one would too. The same goes for `module.Closet` when two enums of that module have it, but not in a pattern: there, it's the one of the value being matched.
 
 ### Printing and comparing
 
@@ -1120,13 +1120,12 @@ fn load(box: Mailbox[str]) {
 
 let box: Mailbox[str] = mailbox.new(100)   // room for 100 messages
 let loader = pod[thread] load(box)
-show(box.recv(), box.recv())               // Some("image 1") Some("image 2")
-show(box.recv(), box.recv())               // Some("image 3") None
+for image in box { show("got {image}") }   // ends when the mailbox is closed and empty
 await loader
 ```
 
 - **`send` waits while the mailbox is full**, so a fast sender can't fill the memory. Sending to a closed mailbox is an error.
-- **`recv` waits for a message.** It gives `None` once the mailbox is closed and empty. A pod that waits uses no CPU, and other pods run meanwhile.
+- **`for x in box` waits for each message** and ends when the mailbox is closed and empty. `box.recv()` takes a single one: `Some(x)`, or `None` at the end. A pod that waits uses no CPU, and other pods run meanwhile. `break` leaves the other messages in the mailbox.
 - **A message is read once.** With several readers, each message goes to one of them. If that reader fails, its message is gone.
 - **Order:** messages from one sender arrive in the order they were sent.
 - **A message is a copy**, like every value: changing an array after sending it doesn't change the message. The mailbox itself is different: a copy of it (an argument, a struct field) is the same mailbox. `==` asks if two are the same one.
@@ -1134,7 +1133,36 @@ await loader
 - **Only `pod[thread]` and the main program** can use a mailbox. An isolated pod runs in another process, and GPU code can't wait.
 - A program that waits for a message nobody will send doesn't end. Close the mailbox when you're done sending.
 
-See [`std.mailbox`](STDLIB.md#stdmailbox) for the functions.
+`try_send` and `try_recv` never wait. Both give a `Result`, so a program can't overlook that nothing was sent (an unused `Result` is a check error):
+
+```
+match box.try_send(frame) {
+  Ok(_) => show("sent")
+  Err(e) => show("skipped: {e}")           // Full or Closed
+}
+let _ = box.try_send(frame)                // skip it on purpose
+
+while playing {
+  match box.try_recv() {
+    Ok(m) => handle(m)
+    Err(mailbox.Empty) => {}               // nothing yet
+    Err(mailbox.Closed) => { playing = false }
+  }
+  draw()                                   // something else to do meanwhile
+}
+```
+
+With nothing else to do, wait instead: a loop around `try_recv` keeps a core busy.
+
+**GPU pods** can't use a mailbox themselves, but thread pods can pass their futures along. The data stays on the GPU:
+
+```
+let box: Mailbox[Future[[f32]]] = mailbox.new(4)
+let p = pod[thread] first_stage(box)       // box.send(pod[gpu] blur(frame))
+for blurred in box { show(await pod[gpu] edges(blurred)) }
+```
+
+See [`std.mailbox`](STDLIB.md#stdmailbox) for the functions, and `examples/phase9/`: `pipeline.flk` and `gpu_pipeline.flk`.
 
 ### Seeing what happens
 

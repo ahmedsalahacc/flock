@@ -56,6 +56,8 @@
     {"module":"mailbox","name":"new","kind":"function","signature":"new[T](size: int) -> Mailbox[T]","doc":"A new mailbox with room for `size` messages."},
     {"module":"mailbox","name":"send","kind":"function","signature":"send[T](box: Mailbox[T], message: T)","doc":"Puts a message in the mailbox. Waits while the mailbox is full. An error if the mailbox is closed."},
     {"module":"mailbox","name":"recv","kind":"function","signature":"recv[T](box: Mailbox[T]) -> Option[T]","doc":"Takes the oldest message out of the mailbox. Waits while there is none. None: the mailbox is closed and empty."},
+    {"module":"mailbox","name":"try_send","kind":"function","signature":"try_send[T](box: Mailbox[T], message: T) -> Result[(), SendError]","doc":"Like `send`, but doesn't wait when the mailbox is full, and a closed one isn't an error."},
+    {"module":"mailbox","name":"try_recv","kind":"function","signature":"try_recv[T](box: Mailbox[T]) -> Result[T, RecvError]","doc":"Like `recv`, but doesn't wait: `Err(Empty)` if there's no message now, `Err(Closed)` if none will come any more."},
     {"module":"mailbox","name":"close","kind":"function","signature":"close[T](box: Mailbox[T])","doc":"Says that nothing more will be sent. Messages that are in the mailbox can still be read."},
     {"module":"map","name":"entries","kind":"function","signature":"entries[K, V](m: {K: V}) -> [(K, V)]","doc":"The `(key, value)` pairs, in key order."},
     {"module":"map","name":"merge","kind":"function","signature":"merge[K, V](a: {K: V}, b: {K: V}) -> {K: V}","doc":"Both maps' keys; where both have a key, `b`'s value wins."},

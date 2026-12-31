@@ -228,6 +228,8 @@ functions! {
         MailboxNew "mailbox.new" Nondet,
         MailboxSend "mailbox.send" Io,
         MailboxRecv "mailbox.recv" Nondet,
+        MailboxOffer "mailbox.offer" Io,
+        MailboxPoll "mailbox.poll" Nondet,
         MailboxClose "mailbox.close" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,

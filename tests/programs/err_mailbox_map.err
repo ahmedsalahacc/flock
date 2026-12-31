@@ -1,0 +1,5 @@
+error[check]: cannot map over a Mailbox[int] (use an array, range, string, map or set)
+ --> tests/programs/err_mailbox_map.flk:3:10
+  |
+3 | show(map(box, (n) => n))
+  |          ^^^

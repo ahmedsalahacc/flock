@@ -128,6 +128,13 @@ impl Interpreter {
                             }
                         }
                     }
+                    Value::Mailbox(m) => {
+                        while let Some(message) = m.recv() {
+                            if self.loop_body(slot, message, body)? {
+                                break;
+                            }
+                        }
+                    }
                     other => {
                         return Err(rt(
                             format!("cannot loop over a {}", other.type_name()),

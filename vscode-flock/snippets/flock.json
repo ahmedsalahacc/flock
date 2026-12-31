@@ -274,6 +274,16 @@
     "body": "mailbox.recv(${1:box})",
     "description": "recv[T](box: Mailbox[T]) -> Option[T]\n\nTakes the oldest message out of the mailbox. Waits while there is none. None: the mailbox is closed and empty. (needs import std.mailbox)"
   },
+  "mailbox.try_send": {
+    "prefix": "try_send",
+    "body": "mailbox.try_send(${1:box}, ${2:message})",
+    "description": "try_send[T](box: Mailbox[T], message: T) -> Result[(), SendError]\n\nLike `send`, but doesn't wait when the mailbox is full, and a closed one isn't an error. (needs import std.mailbox)"
+  },
+  "mailbox.try_recv": {
+    "prefix": "try_recv",
+    "body": "mailbox.try_recv(${1:box})",
+    "description": "try_recv[T](box: Mailbox[T]) -> Result[T, RecvError]\n\nLike `recv`, but doesn't wait: `Err(Empty)` if there's no message now, `Err(Closed)` if none will come any more. (needs import std.mailbox)"
+  },
   "mailbox.close": {
     "prefix": "close",
     "body": "mailbox.close(${1:box})",

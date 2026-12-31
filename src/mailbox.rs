@@ -27,6 +27,13 @@ struct State {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed;
 
+/// Why a message can't be sent now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CantSend {
+    Full,
+    Closed,
+}
+
 impl Mailbox {
     /// `size` is at least 1.
     pub fn new(size: usize) -> Mailbox {
@@ -85,6 +92,34 @@ impl Mailbox {
             self.room.notify_one();
         }
         message
+    }
+
+    /// `send` without waiting.
+    pub fn try_send(&self, message: Value) -> Result<(), CantSend> {
+        let mut state = self.state();
+        if state.closed {
+            return Err(CantSend::Closed);
+        }
+        if state.messages.len() >= self.size {
+            return Err(CantSend::Full);
+        }
+        state.messages.push_back(message);
+        drop(state);
+        self.arrived.notify_one();
+        Ok(())
+    }
+
+    /// `recv` without waiting: the oldest message if there's one, and whether
+    /// the mailbox is closed.
+    pub fn try_recv(&self) -> (Option<Value>, bool) {
+        let mut state = self.state();
+        let message = state.messages.pop_front();
+        let closed = state.closed;
+        drop(state);
+        if message.is_some() {
+            self.room.notify_one();
+        }
+        (message, closed)
     }
 
     /// Nothing more can be sent. What's inside can still be read.

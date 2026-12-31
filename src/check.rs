@@ -607,24 +607,65 @@ impl Checker {
     }
 
     /// `alias.Variant` where `alias` is an imported module with a public
-    /// enum that has that variant.
-    fn module_variant(&self, alias: &str, name: &str) -> Option<(u32, u32)> {
+    /// enum that has that variant. If several have it, the one of `like`,
+    /// the type of the value a pattern is for; otherwise that's an error.
+    fn module_variant(
+        &self,
+        alias: &str,
+        name: &str,
+        like: Option<&Ty>,
+        span: Span,
+    ) -> CResult<Option<(u32, u32)>> {
+        let found = self.module_variants(alias, name);
+        if let ([_, _, ..], Some(Ty::Enum(id, _))) =
+            (found.as_slice(), like.map(|t| self.tt.resolve(t)))
+        {
+            if let Some(v) = found.iter().find(|(e, _)| *e == id) {
+                return Ok(Some(*v));
+            }
+        }
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            many => {
+                let enums: Vec<String> = many
+                    .iter()
+                    .map(|(e, _)| {
+                        let stored = &self.tt.enums[*e as usize].name;
+                        let short = stored.rsplit('.').next().unwrap_or(stored);
+                        format!("`{alias}.{short}.{name}`")
+                    })
+                    .collect();
+                err(
+                    format!(
+                        "`{alias}.{name}` is a variant of more than one enum: write {}",
+                        enums.join(" or ")
+                    ),
+                    span,
+                )
+            }
+        }
+    }
+
+    fn module_variants(&self, alias: &str, name: &str) -> Vec<(u32, u32)> {
         let Some(Imported::Module(key)) = self.imports.get(&self.module).and_then(|i| i.get(alias))
         else {
-            return None;
+            return Vec::new();
         };
-        let pubs = self.module_pubs.get(key)?;
-        self.variant_names
-            .get(name)?
-            .iter()
+        let (Some(pubs), Some(all)) = (self.module_pubs.get(key), self.variant_names.get(name))
+        else {
+            return Vec::new();
+        };
+        all.iter()
             .copied()
-            .find(|(e, _)| {
+            .filter(|(e, _)| {
                 let enum_name = &self.tt.enums[*e as usize].name;
                 enum_name
                     .strip_prefix(key.as_str())
                     .and_then(|n| n.strip_prefix('.'))
                     .is_some_and(|n| pubs.iter().any(|p| p == n))
             })
+            .collect()
     }
 
     /// A type or struct name as written: `Point`, or `geo.Point` from an
@@ -786,10 +827,17 @@ impl Checker {
         Ok(())
     }
 
-    /// `Shape.Circle`: the variant `Circle` of enum `Shape`.
-    fn qualified_variant(&self, enum_name: &str, name: &str, span: Span) -> CResult<(u32, u32)> {
+    /// `Shape.Circle`: the variant `Circle` of enum `Shape`. (`like`: see
+    /// `module_variant`.)
+    fn qualified_variant(
+        &self,
+        enum_name: &str,
+        name: &str,
+        like: Option<&Ty>,
+        span: Span,
+    ) -> CResult<(u32, u32)> {
         // `geo.Ring`: `geo` is a module, not an enum.
-        if let Some(v) = self.module_variant(enum_name, name) {
+        if let Some(v) = self.module_variant(enum_name, name, like, span)? {
             return Ok(v);
         }
         let Some(&e) = self.enum_ids.get(&self.type_name(enum_name, span)?) else {
@@ -851,8 +899,12 @@ impl Checker {
         {
             if let ExprKind::Var { name: alias, .. } = &inner.kind {
                 if !self.is_local(alias) && self.is_module_alias(alias) {
-                    let (en, v) =
-                        self.qualified_variant(&format!("{alias}.{enum_name}"), name, e.span)?;
+                    let (en, v) = self.qualified_variant(
+                        &format!("{alias}.{enum_name}"),
+                        name,
+                        None,
+                        e.span,
+                    )?;
                     e.kind = ExprKind::Var {
                         name: name.clone(),
                         res: Res::Variant(en, v),
@@ -867,7 +919,7 @@ impl Checker {
         // `math.sqrt`: a name from an imported module.
         if !self.is_local(qual) {
             // `geo.Ring`: a variant of a public enum of the module.
-            if let Some(v) = self.module_variant(qual, name) {
+            if let Some(v) = self.module_variant(qual, name, None, e.span)? {
                 e.kind = ExprKind::Var {
                     name: name.clone(),
                     res: Res::Variant(v.0, v.1),
@@ -888,7 +940,7 @@ impl Checker {
         {
             return Ok(());
         }
-        let (en, v) = self.qualified_variant(qual, name, e.span)?;
+        let (en, v) = self.qualified_variant(qual, name, None, e.span)?;
         e.kind = ExprKind::Var {
             name: name.clone(),
             res: Res::Variant(en, v),
@@ -2460,7 +2512,12 @@ impl Checker {
                 slot,
             } => {
                 let it = self.check_expr(iter, None)?;
-                let elem = self.elem_of(&it, iter.span, "loop over")?;
+                let elem = match self.tt.resolve(&it) {
+                    // The messages until it's closed. (Only loops: `map` and
+                    // others take a value, which this isn't.)
+                    Ty::Handle(Handle::Mailbox, message) => *message,
+                    _ => self.elem_of(&it, iter.span, "loop over")?,
+                };
                 self.not_a_variant(var, "a loop variable", stmt.span)?;
                 self.ctx().scopes.push(HashMap::new());
                 *slot = self.declare_local(var, elem, false);
@@ -3412,7 +3469,8 @@ impl Checker {
                 let struct_id = match name.split_once('.') {
                     Some((_, rest)) if rest.contains('.') => None,
                     Some((alias, rest))
-                        if !self.is_local(alias) && self.module_variant(alias, rest).is_some() =>
+                        if !self.is_local(alias)
+                            && !self.module_variants(alias, rest).is_empty() =>
                     {
                         None
                     }
@@ -3421,7 +3479,7 @@ impl Checker {
                 let Some(id) = struct_id else {
                     // An enum variant with named fields: `Rect { width: 4.0, ... }`.
                     let found = match name.rsplit_once('.') {
-                        Some((q, v)) => Some(self.qualified_variant(q, v, span)?),
+                        Some((q, v)) => Some(self.qualified_variant(q, v, None, span)?),
                         None => self.variant_by_name(name, span)?,
                     };
                     let Some((en, v)) = found else {
@@ -4105,7 +4163,7 @@ impl Checker {
                 resolved,
             } => {
                 let (e, v) = match qualifier {
-                    Some(q) => self.qualified_variant(q, name, span)?,
+                    Some(q) => self.qualified_variant(q, name, Some(t), span)?,
                     None => match self.variant_by_name(name, span)? {
                         Some(found) => found,
                         None if self.struct_ids.contains_key(name.as_str()) => {

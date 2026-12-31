@@ -1,0 +1,5 @@
+error[check]: this `match` doesn't handle `Err(Closed)` (add an arm for it, or `_ => ...` at the end for everything else)
+ --> tests/programs/err_mailbox_missing_arm.flk:3:1
+  |
+3 | match box.try_recv() {
+  | ^^^^^
