@@ -129,7 +129,7 @@ impl Interpreter {
                         }
                     }
                     Value::Mailbox(m) => {
-                        while let Some(message) = m.recv() {
+                        while let Some(message) = self.receive(&m, iter.span)? {
                             if self.loop_body(slot, message, body)? {
                                 break;
                             }

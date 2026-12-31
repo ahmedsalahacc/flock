@@ -1,0 +1,6 @@
+error[runtime]: the program is stuck: everything is waiting, and nothing is left to wake it
+ --> tests/programs/err_stuck_recv.flk:3:14
+  |
+3 | show(box.recv())
+  |              ^
+  = note: the main program waits for a message (line 3)

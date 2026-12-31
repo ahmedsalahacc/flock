@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use super::pool::blocking;
-use super::{items, rt, Interpreter, R};
+use super::{items, rt, Interpreter, Wait, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
 use crate::mailbox::{CantSend, Mailbox};
-use crate::value::{FutureCell, Key, Value};
+use crate::value::{FutureCell, Key, Signal, Value};
 
 /// `flock run main.flk a b`: the words after the file, for `env.args()`.
 static ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -73,7 +73,7 @@ fn float(v: &Value) -> f64 {
 }
 
 /// The checker allows nothing else there.
-fn mailbox(v: &Value) -> &Mailbox {
+fn mailbox(v: &Value) -> &Arc<Mailbox> {
     match v {
         Value::Mailbox(m) => m,
         _ => unreachable!("a {} instead of a mailbox", v.type_name()),
@@ -189,6 +189,21 @@ fn bounds(a: i64, b: i64, n: usize) -> (usize, usize) {
 }
 
 impl Interpreter {
+    /// Takes the oldest message out, once there is one. `None`: the mailbox is
+    /// closed and empty.
+    pub(super) fn receive(&self, m: &Arc<Mailbox>, span: Span) -> R<Option<Value>> {
+        loop {
+            match m.try_recv() {
+                (Some(message), _) => return Ok(Some(message)),
+                (None, true) => return Ok(None),
+                (None, false) => {}
+            }
+            self.waiter(span).wait(Wait::Message(m.clone()), |stuck| {
+                m.sleep_until_message(|| stuck.get().is_some())
+            })?;
+        }
+    }
+
     /// Runs the `extern fn` called `name` (module-prefixed).
     pub(super) fn call_extern(&mut self, name: Extern, args: Vec<Value>, span: Span) -> R<Value> {
         let a = &args;
@@ -738,21 +753,32 @@ impl Interpreter {
                 Value::Mailbox(Arc::new(Mailbox::new(size as usize)))
             }
             Extern::MailboxSend => {
-                let message = a[1].clone();
-                if mailbox(&a[0]).send(message).is_err() {
-                    return Err(rt("this mailbox is closed: nothing can be sent", span));
+                let m = mailbox(&a[0]);
+                let mut message = a[1].clone();
+                loop {
+                    message = match m.try_send(message) {
+                        Ok(()) => break,
+                        Err((CantSend::Full, message)) => message,
+                        Err((CantSend::Closed, _)) => {
+                            let what = "this mailbox is closed: nothing can be sent";
+                            return Err(rt(what, span));
+                        }
+                    };
+                    self.waiter(span).wait(Wait::Room(m.clone()), |stuck| {
+                        m.sleep_until_room(|| stuck.get().is_some())
+                    })?;
                 }
                 Value::Unit
             }
-            Extern::MailboxRecv => match mailbox(&a[0]).recv() {
+            Extern::MailboxRecv => match self.receive(mailbox(&a[0]), span)? {
                 Some(message) => self.some(message),
                 None => self.none(),
             },
             // 0: sent, 1: it's full, 2: it's closed.
             Extern::MailboxOffer => Value::Int(match mailbox(&a[0]).try_send(a[1].clone()) {
                 Ok(()) => 0,
-                Err(CantSend::Full) => 1,
-                Err(CantSend::Closed) => 2,
+                Err((CantSend::Full, _)) => 1,
+                Err((CantSend::Closed, _)) => 2,
             }),
             Extern::MailboxPoll => {
                 let (message, closed) = mailbox(&a[0]).try_recv();
@@ -783,7 +809,14 @@ impl Interpreter {
                 // another could be done first.
                 let i = match cells.iter().position(|c| c.is_done()) {
                     Some(i) => i,
-                    None => blocking(|| FutureCell::wait_any(&cells)),
+                    None => {
+                        let signal = Arc::new(Signal::default());
+                        let wait = Wait::AnyPod(cells.clone(), signal.clone());
+                        self.waiter(span)
+                            .wait(wait, |_| FutureCell::sleep_until_any(&cells, &signal))?;
+                        let first = cells.iter().position(|c| c.is_done());
+                        first.expect("one is done")
+                    }
                 };
                 let v = self.await_future(&cells[i], span)?;
                 pair(Value::Int(i as i64), v)

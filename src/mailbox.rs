@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-use crate::interp::pool::blocking;
 use crate::value::Value;
 
 pub struct Mailbox {
@@ -23,9 +22,15 @@ struct State {
     closed: bool,
 }
 
-/// The mailbox was closed: nothing can be sent any more.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Closed;
+impl State {
+    fn has_message(&self) -> bool {
+        self.closed || !self.messages.is_empty()
+    }
+
+    fn has_room(&self, size: usize) -> bool {
+        self.closed || self.messages.len() < size
+    }
+}
 
 /// Why a message can't be sent now.
 #[derive(Debug, PartialEq, Eq)]
@@ -49,21 +54,44 @@ impl Mailbox {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Puts a message in, once there's room.
-    pub fn send(&self, message: Value) -> Result<(), Closed> {
-        let full = |s: &State| !s.closed && s.messages.len() >= self.size;
+    /// For a wait for a message: is it over?
+    pub fn has_message(&self) -> bool {
+        self.state().has_message()
+    }
+
+    /// For a wait for room: is it over?
+    pub fn has_room(&self) -> bool {
+        self.state().has_room(self.size)
+    }
+
+    /// Waits until there's a message or the mailbox is closed, or `stop`
+    /// after a [`Mailbox::wake_all`].
+    pub fn sleep_until_message(&self, stop: impl Fn() -> bool) {
+        let asleep = |s: &mut State| !s.has_message() && !stop();
+        drop(self.arrived.wait_while(self.state(), asleep));
+    }
+
+    /// The same until there's room or the mailbox is closed.
+    pub fn sleep_until_room(&self, stop: impl Fn() -> bool) {
+        let asleep = |s: &mut State| !s.has_room(self.size) && !stop();
+        drop(self.room.wait_while(self.state(), asleep));
+    }
+
+    pub fn wake_all(&self) {
+        // With the lock, nobody is between looking and falling asleep.
+        let _state = self.state();
+        self.arrived.notify_all();
+        self.room.notify_all();
+    }
+
+    /// Puts a message in, if there's room now. Otherwise it comes back.
+    pub fn try_send(&self, message: Value) -> Result<(), (CantSend, Value)> {
         let mut state = self.state();
-        if full(&state) {
-            // Not with the lock: `blocking` may have to start a thread.
-            drop(state);
-            state = blocking(|| {
-                self.room
-                    .wait_while(self.state(), |s| full(s))
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-        }
         if state.closed {
-            return Err(Closed);
+            return Err((CantSend::Closed, message));
+        }
+        if state.messages.len() >= self.size {
+            return Err((CantSend::Full, message));
         }
         state.messages.push_back(message);
         drop(state);
@@ -73,44 +101,8 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Takes the oldest message out, once there is one. `None`: the mailbox
-    /// is closed and empty.
-    pub fn recv(&self) -> Option<Value> {
-        let nothing = |s: &State| !s.closed && s.messages.is_empty();
-        let mut state = self.state();
-        if nothing(&state) {
-            drop(state);
-            state = blocking(|| {
-                self.arrived
-                    .wait_while(self.state(), |s| nothing(s))
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-        }
-        let message = state.messages.pop_front();
-        drop(state);
-        if message.is_some() {
-            self.room.notify_one();
-        }
-        message
-    }
-
-    /// `send` without waiting.
-    pub fn try_send(&self, message: Value) -> Result<(), CantSend> {
-        let mut state = self.state();
-        if state.closed {
-            return Err(CantSend::Closed);
-        }
-        if state.messages.len() >= self.size {
-            return Err(CantSend::Full);
-        }
-        state.messages.push_back(message);
-        drop(state);
-        self.arrived.notify_one();
-        Ok(())
-    }
-
-    /// `recv` without waiting: the oldest message if there's one, and whether
-    /// the mailbox is closed.
+    /// Takes the oldest message out if there's one now. Also says whether the
+    /// mailbox is closed.
     pub fn try_recv(&self) -> (Option<Value>, bool) {
         let mut state = self.state();
         let message = state.messages.pop_front();

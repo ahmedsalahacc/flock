@@ -1,0 +1,10 @@
+import std.mailbox
+fn produce(box: Mailbox[int], xs: [int]) {
+  for i in 0..6 { box.send(xs[i]) }
+  box.close()
+}
+let box: Mailbox[int] = mailbox.new(100)
+let p = pod[thread] produce(box, [1, 2, 3])
+var sum = 0
+for n in box { sum = sum + n }
+show(sum)

@@ -458,7 +458,7 @@ impl Interpreter {
                     match outside!(self.await_future(&cell, span!())) {
                         Ok(v) => reg!(d) = v,
                         Err(e) => {
-                            self.using_fallback(&cell, e)?;
+                            check!(self.using_fallback(&cell, e));
                             pc += 1;
                         }
                     }
@@ -510,8 +510,18 @@ impl Interpreter {
                 }
                 Op::Next(t, var, back) => {
                     let (over, at) = st[base + t as usize..].split_at_mut(1);
-                    let Some(v) = next(&mut over[0], &mut at[0]) else {
-                        continue;
+                    let v = match next(&mut over[0], &mut at[0]) {
+                        Some(v) => v,
+                        None => {
+                            // A mailbox's messages may have to be waited for.
+                            let Value::Mailbox(m) = &over[0] else {
+                                continue;
+                            };
+                            match check!(self.receive(m, span!())) {
+                                Some(message) => message,
+                                None => continue,
+                            }
+                        }
                     };
                     set(&mut reg!(var), v);
                     pc -= back as usize;
@@ -686,7 +696,7 @@ fn next(over: &mut Value, at: &mut Value) -> Option<Value> {
     }
 }
 
-/// `next` for strings, maps, sets and mailboxes.
+/// `next` for strings, maps and sets.
 fn next_slowly(over: &Value, at: &mut Value) -> Option<Value> {
     let after = |k: &Value| (Bound::Excluded(Key(k.clone())), Bound::Unbounded);
     match over {
@@ -712,7 +722,6 @@ fn next_slowly(over: &Value, at: &mut Value) -> Option<Value> {
             *at = k.0.clone();
             Some(k.0.clone())
         }
-        Value::Mailbox(m) => m.recv(),
         _ => None,
     }
 }

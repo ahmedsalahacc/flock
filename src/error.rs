@@ -26,6 +26,9 @@ pub enum ErrorKind {
     /// Found by the checker before the program runs (types, scoping, unused values).
     Check,
     Runtime,
+    /// A runtime error: the program is stuck (see `interp/waiting.rs`). Not
+    /// for `await f else v`: the whole program ends.
+    Stuck,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +66,13 @@ impl FlockError {
         }
     }
 
+    pub fn stuck(message: impl Into<String>, span: Span) -> Self {
+        FlockError {
+            kind: ErrorKind::Stuck,
+            ..FlockError::runtime(message, span)
+        }
+    }
+
     /// Render like:
     /// ```text
     /// error[runtime]: division by zero
@@ -81,7 +91,7 @@ impl FlockError {
         let kind = match self.kind {
             ErrorKind::Syntax => "syntax",
             ErrorKind::Check => "check",
-            ErrorKind::Runtime => "runtime",
+            ErrorKind::Runtime | ErrorKind::Stuck => "runtime",
         };
         let line_text = source
             .lines()

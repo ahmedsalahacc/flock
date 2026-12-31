@@ -735,3 +735,172 @@ show(sum)",
         "4513500",
     );
 }
+
+/// Runs `src` in each way: it must stop because it's stuck, with these lines
+/// in its error (after `= note: `) and this output.
+fn check_stuck(name: &str, src: &str, out: &str, notes: &[&str]) {
+    for run in RUNS {
+        let mut program = Program::start(name, src, run, 60);
+        let mut lines = Vec::new();
+        while let Some(line) = program.line() {
+            lines.push(line);
+        }
+        assert!(!program.child.wait().unwrap().success(), "{name}: {run:?}");
+        let errors = program.errors.join().unwrap();
+        let _ = std::fs::remove_file(&program.file);
+        lines.sort();
+        assert_eq!(lines.join("\n"), out, "{name} with {run:?}: {errors}");
+        assert_eq!(
+            errors.matches("the program is stuck").count(),
+            1,
+            "{run:?}: {errors}"
+        );
+        assert!(!errors.contains("warning"), "{run:?}: {errors}");
+        for note in notes {
+            assert!(errors.contains(note), "no {note:?} with {run:?}: {errors}");
+        }
+    }
+}
+
+const TAKE: &str = "import std.mailbox
+import std.pods
+import std.time
+fn take(from: Mailbox[int], to: Mailbox[int]) -> int {
+  match from.recv() { Some(n) => { to.send(n)
+    return n }
+    None => { return 0 } }
+}
+let a: Mailbox[int] = mailbox.new(1)
+let b: Mailbox[int] = mailbox.new(1)
+";
+
+// These hung forever.
+#[test]
+fn stuck_programs_end_with_an_error() {
+    let each_other = "let p = pod[thread] take(a, b)
+let q = pod[thread] take(b, a)
+show(await p + await q)";
+    let notes = [
+        "pod #1 (`take`) waits for a message (line 5)",
+        "pod #2 (`take`) waits for a message (line 5)",
+    ];
+    check_stuck("each_other", &format!("{TAKE}{each_other}"), "", &notes);
+
+    // Nothing goes on with the `else` value.
+    let with_else = "show(await pod[thread] take(a, b) else 5)";
+    check_stuck("with_else", &format!("{TAKE}{with_else}"), "", &notes[..1]);
+
+    // One pod after the other was awaited before it could start.
+    let any = "show(pods.await_any(map(0..20, (i) => pod[thread] take(a, b))))";
+    let notes = ["the main program waits for one of several pods", "13 more"];
+    check_stuck("any", &format!("{TAKE}{any}"), "", &notes);
+
+    let at_the_end = "for i in 0..3 { let _ = pod[thread] take(a, b) }
+show(\"the end\")";
+    let notes = ["the main program has ended", "pod #3 (`take`) waits"];
+    check_stuck(
+        "at_the_end",
+        &format!("{TAKE}{at_the_end}"),
+        "the end",
+        &notes,
+    );
+
+    // A pod that used a lot of stack ends its thread too.
+    let deep = "fn down(n: int) -> int { return if n == 0 { 0 } else { 1 + down(n - 1) } }
+let d = pod[thread] down(9000)
+time.sleep(0.3)
+let p = pod[thread] take(a, b)
+show(await p + await d)";
+    check_stuck(
+        "deep",
+        &format!("{TAKE}{deep}"),
+        "",
+        &["waits for a message"],
+    );
+}
+
+// Everything waits for a moment, but one of them goes on by itself.
+#[test]
+fn programs_that_wait_for_the_outside_are_not_stuck() {
+    let source = "import std.mailbox
+import std.pods
+import std.time
+fn slow(n: int) -> int { time.sleep(0.05)
+  return n }
+fn late(to: Mailbox[int], n: int) {
+  time.sleep(0.05)
+  to.send(await pod[isolated] slow(n))
+}
+fn relay(from: Mailbox[int], to: Mailbox[int]) {
+  for n in from { to.send(n + 1) }
+  to.close()
+}
+let a: Mailbox[int] = mailbox.new(1)
+let b: Mailbox[int] = mailbox.new(1)
+let r = pod[thread] relay(a, b)
+for i in 0..3 {
+  let l = pod[thread] late(a, i)
+  show(b.recv())
+  await l
+}
+fn close(a: Mailbox[int]) -> int { a.close()
+  return 5 }
+show(pods.await_timeout(r, 0.05) == None)
+show(await pod[thread] close(a), b.recv())
+await r";
+    let expected = "Some(1)\nSome(2)\nSome(3)\ntrue\n5 None";
+    check("outside", source, expected);
+}
+
+// Two pods that got each other's future.
+#[test]
+fn a_circle_of_pods_is_an_error() {
+    let source = "import std.mailbox
+import std.time
+fn wait(box: Mailbox[Future[int]]) -> int {
+  return match box.recv() { Some(f) => await f
+    None => 0 }
+}
+fn busy() -> int { time.sleep(3.0)
+  return 1 }
+let b = pod[thread] busy()
+let boxes: [Mailbox[Future[int]]] = map(0..3, (i) => mailbox.new(1))
+let pods = map(boxes, (box) => pod[thread] wait(box))
+for i in 0..3 { boxes[i].send(pods[(i + 1) % 3]) }
+show(await pods[0] else -1, await pods[1] else -1, await pods[2] else -1, clock() < 2.5)";
+    check("circle", source, "-1 -1 -1 true");
+}
+
+// Issue #99: with about 16,000 threads, the next one took the process down.
+#[test]
+fn more_pods_wait_than_there_can_be_threads() {
+    let naps = "import std.time
+import std.pods
+fn nap(i: int) -> int { time.sleep(0.2)
+  return i }
+fn go(n: int) -> int { return len(pods.await_all(map(0..n, (i) => pod[thread] nap(i)))) }
+show(await pod[thread] go(30000))";
+    let (out, _) = Program::start("naps", naps, ("", "vm"), 100).end();
+    assert_eq!(out, "30000");
+
+    // The sender is behind the readers in the queue, so it can't start.
+    let source = "import std.mailbox
+fn read(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 } }
+fn send(box: Mailbox[int]) -> int { for i in 0..12000 { box.send(1) }
+  return 0 }
+let box: Mailbox[int] = mailbox.new(1)
+let readers = map(0..12000, (i) => pod[thread] read(box))
+let s = pod[thread] send(box)
+show(await readers[0])";
+    let mut program = Program::start("readers", source, ("", "vm"), 100);
+    assert_eq!(program.line(), None);
+    assert!(!program.child.wait().unwrap().success());
+    let errors = program.errors.join().unwrap();
+    let _ = std::fs::remove_file(&program.file);
+    assert!(errors.contains("the program is stuck"), "{errors}");
+    assert!(
+        errors.contains("could not start a thread for the pod"),
+        "{errors}"
+    );
+}

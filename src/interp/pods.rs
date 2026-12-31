@@ -112,6 +112,7 @@ impl Interpreter {
                 variants: self.variants.clone(),
                 option: self.option.clone(),
                 thread_id: id,
+                me: Some(cell.clone()),
                 // Its own, also when it runs on the stack of another pod.
                 depth: 1,
                 vm_on: self.vm_on,
@@ -147,7 +148,7 @@ impl Interpreter {
         let mut failed = None;
         for (v, wait) in args.into_iter().zip(waits) {
             match v {
-                Value::Future(c) if *wait => match wait_value(&c) {
+                Value::Future(c) if *wait => match wait_value(&c, &self.waiter(span)) {
                     Ok(v) => values.push(v),
                     Err(e) => {
                         failed = Some(e);
@@ -176,25 +177,47 @@ impl Interpreter {
     /// used instead.
     pub(super) fn using_fallback(&self, cell: &FutureCell, e: Ctrl) -> R<()> {
         let Ctrl::Err(e) = e else { return Err(e) };
+        if e.kind == ErrorKind::Stuck {
+            return Err(Ctrl::Err(e)); // the whole program ends
+        }
         let id = cell.id;
         self.rt
             .trace(|| format!("pod #{id} failed ({}); using the `else` value", e.message));
         Ok(())
     }
 
-    pub(super) fn await_future(&mut self, cell: &FutureCell, span: Span) -> R<Value> {
+    /// For a wait at `span` in this pod, or in the main program.
+    pub(super) fn waiter(&self, span: Span) -> Waiter<'_> {
+        Waiter {
+            rt: &self.rt,
+            pod: self.me.as_ref(),
+            span,
+        }
+    }
+
+    pub(super) fn await_future(&mut self, cell: &Arc<FutureCell>, span: Span) -> R<Value> {
         let start = Instant::now();
+        // With mailboxes, a pod can get hold of its own future.
+        let _awaits = match &self.me {
+            Some(me) if !cell.is_done() && self.rt.pool.has_mailboxes() => {
+                let awaits = Awaits::new(me, cell);
+                check_circle(me, cell, span)?;
+                Some(awaits)
+            }
+            _ => None,
+        };
+        let waiter = self.waiter(span);
         // `flock bench`: once a pod[gpu] has submitted its work (which is
         // timed there), waiting for the GPU and reading back is GPU time.
         let r = match self.rt.bench() {
             Some(b) if cell.kind == PodKind::Gpu => {
-                let _ = wait_ready(cell);
+                let _ = wait_ready(cell, &waiter);
                 let gpu_wait = Instant::now();
-                let r = wait_value(cell);
+                let r = wait_value(cell, &waiter);
                 b.record(&cell.what, 0, gpu_wait.elapsed());
                 r
             }
-            _ => wait_value(cell),
+            _ => wait_value(cell, &waiter),
         };
         let me = self.thread_id;
         self.rt.trace(|| {
@@ -326,7 +349,7 @@ impl Pod {
                 started.elapsed().as_secs_f64() * 1000.0
             )
         });
-        let failed = r.is_err();
+        let failed = matches!(&r, Err(e) if e.kind != ErrorKind::Stuck);
         done.cell.complete_if_empty(r);
         let cell = done.cell.clone();
         drop(done);
@@ -345,7 +368,14 @@ impl Pod {
         let mut args = Vec::with_capacity(self.args.len());
         for (v, wait) in std::mem::take(&mut self.args).into_iter().zip(&self.waits) {
             args.push(match (v, wait) {
-                (Value::Future(cell), true) => wait_argument(&cell, to_gpu, span)?,
+                (Value::Future(cell), true) => {
+                    let waiter = Waiter {
+                        rt: &self.interp.rt,
+                        pod: Some(&self.done.cell),
+                        span,
+                    };
+                    wait_argument(&cell, to_gpu, &waiter)?
+                }
                 (v, _) => crate::gpu::device::GpuArg::Value(v),
             });
         }
@@ -386,19 +416,27 @@ impl Pod {
 
 /// Waits for a pod, running it here if nobody has started it. A pod[gpu]'s
 /// result stays on the GPU.
-fn wait_ready(cell: &FutureCell) -> crate::value::Ready {
+fn wait_ready(cell: &Arc<FutureCell>, waiter: &Waiter) -> crate::value::Ready {
     if !cell.is_done() {
         pool::run_here(cell);
     }
+    if !cell.is_done() {
+        // Said before the pod is done: it looks when it fails.
+        cell.set_awaited();
+        if let Err(e) = waiter.wait_for(cell) {
+            return crate::value::Ready::Value(Err(e));
+        }
+    }
     match cell.value_now() {
         Some(r) => crate::value::Ready::Value(r),
+        // On the GPU, or being read back from it.
         None => pool::blocking(|| cell.wait_ready()),
     }
 }
 
 /// The same, for the value: a pod[gpu]'s result is read back.
-fn wait_value(cell: &FutureCell) -> Result<Value, FlockError> {
-    match wait_ready(cell) {
+fn wait_value(cell: &Arc<FutureCell>, waiter: &Waiter) -> Result<Value, FlockError> {
+    match wait_ready(cell, waiter) {
         crate::value::Ready::Value(r) => r,
         crate::value::Ready::Gpu(_) => pool::blocking(|| cell.wait()),
     }
@@ -407,14 +445,14 @@ fn wait_value(cell: &FutureCell) -> Result<Value, FlockError> {
 /// A pod's future argument, once ready. For a pod[gpu], an earlier
 /// pod[gpu]'s result stays on the GPU; otherwise it's read back.
 pub(super) fn wait_argument(
-    cell: &FutureCell,
+    cell: &Arc<FutureCell>,
     to_gpu: bool,
-    span: Span,
+    waiter: &Waiter,
 ) -> Result<crate::gpu::device::GpuArg, FlockError> {
     use crate::gpu::device::GpuArg;
-    let r = match wait_ready(cell) {
+    let r = match wait_ready(cell, waiter) {
         crate::value::Ready::Gpu(g) if to_gpu => return Ok(GpuArg::Gpu(g)),
-        crate::value::Ready::Gpu(_) => wait_value(cell),
+        crate::value::Ready::Gpu(_) => wait_value(cell, waiter),
         crate::value::Ready::Value(r) => r,
     };
     r.map(GpuArg::Value).map_err(|mut e| {
@@ -424,7 +462,7 @@ pub(super) fn wait_argument(
             cell.id,
             cell.what,
             crate::modules::line_text(cell.span),
-            crate::modules::line_text(span)
+            crate::modules::line_text(waiter.span)
         ));
         e
     })

@@ -126,7 +126,8 @@ pub fn run_worker() -> ExitCode {
         rt.flush();
         // The pod isn't finished until the pods it started are. They can
         // leave a line without its end too (`io.print`).
-        rt.wait_for_pods();
+        let end = rt.wait_for_pods();
+        let result = result.and_then(|v| end.map(|()| v));
         rt.flush();
         send_result(&send, result, span);
         // Waiting for the next call, hold on to nothing of this one.
