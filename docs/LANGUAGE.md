@@ -1,6 +1,6 @@
 # Flock Language Reference
 
-This describes **everything Flock supports today (Phases 1–7)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
+This describes **everything Flock supports today (Phases 1–8 and step A of Phase 9)**. The standard library is described in [STDLIB.md](STDLIB.md). Features planned for later phases are listed at the end.
 
 - [Running Flock](#running-flock)
 - [Program structure](#program-structure)
