@@ -298,7 +298,7 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
 
    Measured (2-core VM): 3.4 µs per pod when starting many (46 µs before; target 5), 6.7 µs one at a time (67 µs; target 25), `fib(16)` with a pod per call 5 ms (227 ms), 10,000 `await_any` calls with a slow pod in them 0.04 s (10.7 s).
 
-   With Phase 9's mailboxes, the main program waits at most 20 ms while 256 pods are unfinished: all of them could be waiting for a message that it sends later.
+   With Phase 9's mailboxes and shared values, pods could be waiting for something that the main program does later. So pods that have used one don't count for the 256, and the main program goes on when all the others wait too, or when none has started or finished for a second.
 5. ✅ **GPU buffer pool**. PRs:
    - ✅ Reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now; OpenGL still takes turns). Measured on a software GPU: tiny calls 10–25% faster, 4 buffers made in 1,000 calls instead of 4,000. `train.flk` is about the same there: nearly all its time is the kernels.
    - Submitting several chained steps together moved to Phase 10. On an Apple M4, 250 chained steps on 100,000 numbers take 34–37 ms, against 107–122 ms with an `await` after each step.

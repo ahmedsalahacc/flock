@@ -1,6 +1,9 @@
 //! What the main program and all its pods share: where output goes, which
 //! pods are running, the program's source and `flock bench`'s times.
 
+use std::sync::MutexGuard;
+use std::time::Duration;
+
 use super::*;
 
 /// State shared by the main interpreter and every pod it starts.
@@ -46,8 +49,9 @@ pub struct Runtime {
 /// next (write a file, `exit`).
 ///
 /// Once the program has made a mailbox or a `Shared`, they may all be waiting
-/// for something that the main program does next. So it waits only a moment then, like a
-/// pod does (see `MANY_PODS`).
+/// for something that the main program does next. So pods that have used one
+/// don't count, and it goes on when all the others wait, or nothing has
+/// happened for `PATIENCE`.
 pub const MAX_LIVE_PODS: usize = 256;
 
 /// See [`Runtime::start_pod`].
@@ -59,11 +63,21 @@ const FREE_ENOUGH: usize = MAX_LIVE_PODS / 2;
 const MANY_PODS: usize = 10_000;
 
 /// How long that moment is, at most.
-const A_MOMENT: std::time::Duration = std::time::Duration::from_millis(20);
+const A_MOMENT: Duration = Duration::from_millis(20);
+
+/// How long the main program waits for other pods when none of them starts or
+/// finishes, in a program whose pods can talk. They may compute for long, or
+/// wait for the main program in a way that can't be seen: a loop that sleeps
+/// until a file is there, say.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Pods that haven't finished.
 pub(super) struct Live {
     count: usize,
+    /// How many of them have used a mailbox or a `Shared`.
+    talking: usize,
+    /// How many have finished so far.
+    finished: u64,
     /// How many are many now: `MANY_PODS`, or more after waiting for them
     /// didn't help. Otherwise a pod that starts 100,000 pods which all have
     /// to wait would lose a moment with each.
@@ -71,8 +85,10 @@ pub(super) struct Live {
     /// The same for the main program, from `MAX_LIVE_PODS` on, when pods can
     /// talk.
     many_for_main: usize,
-    /// Has the program made a mailbox or a `Shared`? Then pods may be waiting for
-    /// something that the main program does later.
+    /// The same, for the pods that haven't talked.
+    many_quiet: usize,
+    /// Has the program made a mailbox or a `Shared`? Then pods may be waiting
+    /// for something that the main program does later.
     pods_talk: bool,
 }
 
@@ -80,20 +96,50 @@ impl Default for Live {
     fn default() -> Live {
         Live {
             count: 0,
+            talking: 0,
+            finished: 0,
             many: MANY_PODS,
             many_for_main: MAX_LIVE_PODS,
+            many_quiet: MAX_LIVE_PODS,
             pods_talk: false,
         }
     }
 }
 
+impl Live {
+    /// The pods that haven't used a mailbox or a `Shared`.
+    fn quiet(&self) -> usize {
+        self.count - self.talking
+    }
+
+    /// There's one fewer that counts. Does the main program have to know?
+    fn one_less_quiet(&mut self) -> bool {
+        let n = self.quiet();
+        let tell = n == self.many_quiet - 1 || n == self.many_quiet / 2;
+        if n == FREE_ENOUGH {
+            self.many_quiet = MAX_LIVE_PODS;
+        }
+        tell
+    }
+}
+
 /// Counts a pod as live until it has finished.
-pub(super) struct LivePod(pub(super) Arc<Runtime>);
+pub(super) struct LivePod {
+    pub(super) rt: Arc<Runtime>,
+    cell: Arc<FutureCell>,
+}
 
 impl Drop for LivePod {
     fn drop(&mut self) {
-        let mut live = self.0.live();
+        let mut live = self.rt.live();
         live.count -= 1;
+        live.finished += 1;
+        let mut tell = false;
+        if self.cell.has_talked() {
+            live.talking -= 1;
+        } else {
+            tell = live.one_less_quiet();
+        }
         if live.count == MANY_PODS / 2 {
             live.many = MANY_PODS;
         }
@@ -102,12 +148,8 @@ impl Drop for LivePod {
         }
         // Someone may wait for one of these, and then looks for itself.
         let n = live.count;
-        if matches!(n, 0 | FREE_ENOUGH)
-            || n == MAX_LIVE_PODS - 1
-            || n == live.many / 2
-            || n == live.many_for_main / 2
-        {
-            self.0.live_changed.notify_all();
+        if tell || n == 0 || n == live.many / 2 || n == live.many_for_main / 2 {
+            self.rt.live_changed.notify_all();
         }
     }
 }
@@ -197,31 +239,18 @@ impl Runtime {
         self.testing.store(true, Ordering::Relaxed);
     }
 
-    fn live(&self) -> std::sync::MutexGuard<'_, Live> {
+    fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Counts a new pod. First waits for others to finish if there are too
     /// many: the main program while there are [`MAX_LIVE_PODS`], a pod for a
     /// moment while there are [`MANY_PODS`].
-    pub(super) fn start_pod(self: &Arc<Self>, from_main: bool) -> LivePod {
+    pub(super) fn start_pod(self: &Arc<Self>, cell: &Arc<FutureCell>, from_main: bool) -> LivePod {
         let mut live = self.live();
         if from_main {
-            // Any free slot will do, but tiny pods finish faster than the
-            // main program wakes up: give them a moment to free several.
-            const SHORT: std::time::Duration = std::time::Duration::from_micros(200);
-            while live.count >= MAX_LIVE_PODS && !live.pods_talk {
-                live = self
-                    .live_changed
-                    .wait_while(live, |l| l.count >= MAX_LIVE_PODS && !l.pods_talk)
-                    .unwrap_or_else(|e| e.into_inner());
-                live = self
-                    .live_changed
-                    .wait_timeout_while(live, SHORT, |l| l.count > FREE_ENOUGH && !l.pods_talk)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-            }
-            // (They may have started to while this waited.)
+            live = self.wait_for_quiet_pods(live);
+            // The others may be waiting for the main program: only a moment.
             if live.pods_talk && live.count >= live.many_for_main {
                 live = self
                     .live_changed
@@ -247,7 +276,74 @@ impl Runtime {
         live.count += 1;
         self.peak_live
             .fetch_max(live.count as u64, Ordering::Relaxed);
-        LivePod(self.clone())
+        LivePod {
+            rt: self.clone(),
+            cell: cell.clone(),
+        }
+    }
+
+    /// The main program waits while there are too many pods that haven't used
+    /// a mailbox or a `Shared`.
+    fn wait_for_quiet_pods<'a>(&'a self, mut live: MutexGuard<'a, Live>) -> MutexGuard<'a, Live> {
+        // Any free slot will do, but tiny pods finish faster than the main
+        // program wakes up: give them a moment to free several.
+        const SHORT: Duration = Duration::from_micros(200);
+        // How often to look whether the others go on.
+        const LOOK: Duration = Duration::from_millis(2);
+        let mut last = None; // what had happened, and when
+        while live.quiet() >= live.many_quiet {
+            if live.pods_talk {
+                let finished = live.finished;
+                drop(live); // the pool's lock comes first
+                let taken = self.pool.others_go_on();
+                live = self.live();
+                let now = taken.map(|taken| (taken, finished));
+                let since = match last {
+                    Some((what, since)) if what == now => since,
+                    _ => Instant::now(),
+                };
+                last = Some((now, since));
+                if now.is_none() || since.elapsed() > PATIENCE {
+                    // Not again for the next one.
+                    if live.quiet() >= live.many_quiet {
+                        live.many_quiet *= 2;
+                        live.many_for_main = live.many_for_main.max(live.many_quiet);
+                    }
+                    break;
+                }
+            }
+            let (many, talk) = (live.many_quiet, live.pods_talk);
+            let too_many = |l: &mut Live| l.quiet() >= many && l.pods_talk == talk;
+            live = match talk {
+                true => {
+                    let waited = self.live_changed.wait_timeout_while(live, LOOK, too_many);
+                    waited.unwrap_or_else(|e| e.into_inner()).0
+                }
+                false => {
+                    let waited = self.live_changed.wait_while(live, too_many);
+                    waited.unwrap_or_else(|e| e.into_inner())
+                }
+            };
+            if live.quiet() < many {
+                let not_enough = |l: &mut Live| l.quiet() > many / 2 && l.pods_talk == talk;
+                let waited = self
+                    .live_changed
+                    .wait_timeout_while(live, SHORT, not_enough);
+                live = waited.unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+        live
+    }
+
+    /// `cell`'s pod uses a mailbox or a `Shared` for the first time.
+    #[cold]
+    pub(super) fn pod_talks(&self, cell: &FutureCell) {
+        let mut live = self.live();
+        cell.set_talked();
+        live.talking += 1;
+        if live.one_less_quiet() {
+            self.live_changed.notify_all();
+        }
     }
 
     /// The program makes a mailbox. Not with `flock bench`'s plain calls: a
@@ -381,7 +477,7 @@ impl Runtime {
         }
     }
 
-    pub(super) fn failed(&self) -> std::sync::MutexGuard<'_, Vec<Arc<FutureCell>>> {
+    pub(super) fn failed(&self) -> MutexGuard<'_, Vec<Arc<FutureCell>>> {
         self.failed.lock().unwrap_or_else(|e| e.into_inner())
     }
 

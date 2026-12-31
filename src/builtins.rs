@@ -258,6 +258,22 @@ impl Extern {
         }
     }
 
+    /// Does it use a mailbox or a `Shared`? (Not `new`: that's for later.)
+    pub fn talks(self) -> bool {
+        use Extern::*;
+        matches!(
+            self,
+            MailboxSend
+                | MailboxRecv
+                | MailboxOffer
+                | MailboxPoll
+                | MailboxClose
+                | SharedUpdate
+                | SharedUpdateGet
+                | SharedRead
+        )
+    }
+
     /// The function behind an `extern fn`, by the name the checker stores
     /// it under: `std.<module>.<name>`.
     pub fn stored(name: &str) -> Option<Extern> {

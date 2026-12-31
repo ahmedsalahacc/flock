@@ -991,6 +991,41 @@ show(fold(readers, 0, (n, r) => n + await r))",
     );
 }
 
+// More than 256 pods wait for the main program without using a mailbox or a
+// `Shared` themselves: as arguments of each other, and through a pod of their
+// own while another one computes without end.
+#[test]
+fn many_pods_wait_for_the_main_program_through_others() {
+    check(
+        "through_others",
+        "import std.mailbox
+import std.shared
+import std.time
+fn first(box: Mailbox[int]) -> int { return match box.recv() { Some(n) => n
+  None => 0 } }
+fn inc(x: int) -> int { return x + 1 }
+fn through(box: Mailbox[int]) -> int {
+  let p = pod[thread] first(box)
+  time.sleep(0.001)
+  return await p
+}
+fn spin(stop: Shared[bool]) { while not stop.read() {} }
+let box: Mailbox[int] = mailbox.new(1)
+var f = pod[thread] first(box)
+for i in 0..1000 { f = pod[thread] inc(f) }
+box.send(1)
+show(await f)
+let stop = shared.new(false)
+let s = pod[thread] spin(stop)
+let pods = map(0..300, (i) => pod[thread] through(box))
+for i in 0..300 { box.send(1) }
+stop.update((_) => true)
+await s
+show(fold(pods, 0, (n, p) => n + await p))",
+        "1001\n300",
+    );
+}
+
 // The main program waited, without a limit, while 256 pods were unfinished.
 // These end when it changes a `Shared`, and there's no mailbox (issue #111).
 #[test]

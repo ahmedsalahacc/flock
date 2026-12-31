@@ -201,6 +201,7 @@ impl Interpreter {
     /// closed and empty.
     pub(super) fn receive(&self, m: &Arc<Mailbox>, span: Span) -> R<Option<Value>> {
         self.not_in_update("use a mailbox", span)?;
+        self.note_talk();
         loop {
             match m.try_recv() {
                 (Some(message), _) => return Ok(Some(message)),
@@ -210,6 +211,15 @@ impl Interpreter {
             self.waiter(span).wait(Wait::Message(m.clone()), |stuck| {
                 m.sleep_until_message(|| stuck.get().is_some())
             })?;
+        }
+    }
+
+    /// This pod uses a mailbox or a `Shared`.
+    #[inline]
+    fn note_talk(&self) {
+        match &self.me {
+            Some(me) if !me.has_talked() => self.rt.pod_talks(me),
+            _ => {}
         }
     }
 
@@ -230,6 +240,9 @@ impl Interpreter {
         let a = &args;
         if let (Some(_), Some(what)) = (self.updating, name.not_in_an_update()) {
             self.not_in_update(what, span)?;
+        }
+        if name.talks() {
+            self.note_talk();
         }
         Ok(match name {
             // ---------- std.string ----------
