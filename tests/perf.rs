@@ -142,6 +142,24 @@ fn speed_gate_on(engine: &str) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// Review of PR #106: the check of what an update of a `Shared` calls went
+// through the same functions again for each update.
+#[test]
+fn many_updates_of_shared_values_are_checked_fast() {
+    let n = 3000;
+    let mut source = String::from("import std.shared\nfn f0(x: int) -> int { return x }\n");
+    for i in 1..n {
+        source += &format!("fn f{i}(x: int) -> int {{ return f{}(x) }}\n", i - 1);
+    }
+    source += "fn never(s: Shared[int]) {\n";
+    source += &format!("  s.update((n) => f{}(n))\n", n - 1).repeat(n);
+    source += "}\nshow(1)\n";
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many_updates.flk");
+    fs::write(&path, source).unwrap();
+    let r = run(&path, Duration::from_secs(15), "vm");
+    assert_eq!(r.stdout, "1\n", "after {:?}: {}", r.took, r.stderr);
+}
+
 // Review of PR #12: a program that never finishes must be stopped at its
 // limit, not hang `cargo test`.
 #[test]
