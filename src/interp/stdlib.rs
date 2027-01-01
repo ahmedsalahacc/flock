@@ -10,7 +10,7 @@ use super::{check_circle, items, rt, Interpreter, Wait, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
-use crate::game::{self, Scene};
+use crate::game::{self, sound, Scene};
 use crate::mailbox::{CantSend, Mailbox};
 use crate::shared::Shared;
 use crate::value::{FutureCell, Key, Signal, Value};
@@ -36,7 +36,7 @@ pub fn set_in_worker() {
 
 /// A Result for a file operation: `Ok(v)`, or `Err` with a message that
 /// doesn't depend on the OS's wording.
-fn io_error(e: std::io::Error, path: &str) -> String {
+pub(crate) fn io_error(e: std::io::Error, path: &str) -> String {
     use std::io::ErrorKind::*;
     match e.kind() {
         NotFound => format!("{path}: there is no such file or folder"),
@@ -764,6 +764,18 @@ impl Interpreter {
                     }
                     Err(e) => self.err(Value::str(&e)),
                 }
+            }
+            Extern::GameReadSound => match sound::load(text(&a[0])) {
+                Ok((id, seconds)) => self.ok(pair(Value::Int(id), Value::Float(seconds))),
+                Err(e) => self.err(Value::str(&e)),
+            },
+            Extern::GamePlaySound => {
+                sound::play_one(&a[0]).map_err(|e| rt(e, span))?;
+                Value::Unit
+            }
+            Extern::GamePlaySounds => {
+                sound::play(&a[0]).map_err(|e| rt(e, span))?;
+                Value::Unit
             }
             // ---------- std.fs ----------
             Extern::FsReadFile => match blocking(|| std::fs::read_to_string(text(&a[0]))) {

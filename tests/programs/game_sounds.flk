@@ -1,0 +1,38 @@
+// Sounds are values: made, compared and sent to pods without being played.
+import std.game
+import std.game.{Sound}
+
+let beep = game.tone(440.0, 0.1)
+show(beep)
+show(beep == game.tone(440.0, 0.1), beep == game.tone(441.0, 0.1))
+
+let quiet = game.at_volume(beep, 0.25)
+show(quiet.volume, beep.volume)
+show(game.at_volume(beep, 2.0) == beep, game.at_volume(beep, -1.0).volume)
+
+fn load(name: str) -> Sound {
+  return match game.load_sound("tests/sounds/{name}") {
+    Ok(s) => s,
+    Err(e) => {
+      show(e)
+      beep
+    },
+  }
+}
+
+// The same file is the same sound, also in another process.
+let wav = load("tone.wav")
+show(wav == load("tone.wav"), wav == load("tone.ogg"), wav == load("tone.mp3"))
+show(wav.seconds, wav.volume, wav.file != 0)
+show(await pod[isolated] load("tone.wav") == wav)
+
+// Nothing to hear: a file that this process didn't load, and no pitch.
+game.play_sound(Sound { file: 12345, pitch: 0.0, seconds: 1.0, volume: 1.0 })
+game.play_sound(game.tone(-5.0, 1.0))
+
+let _ = load("missing.wav")
+let _ = load("tone_opus.ogg")
+match game.load_sound("tests/programs/game_sounds.flk") {
+  Ok(_) => show("loaded?"),
+  Err(e) => show(e),
+}

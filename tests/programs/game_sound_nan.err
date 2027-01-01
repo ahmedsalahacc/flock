@@ -1,0 +1,5 @@
+error[runtime]: a sound has NaN as its pitch
+ --> tests/programs/game_sound_nan.flk:6:16
+  |
+6 | game.play_sound(half(0.0))
+  |                ^

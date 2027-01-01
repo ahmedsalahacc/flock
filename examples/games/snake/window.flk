@@ -60,7 +60,12 @@ fn update(p: Play, input: Input, dt: float) -> Step[Play] {
     n.turns = list.drop(n.turns, 1)
   }
   n.game = rules.step(n.game)
-  if n.game.score > p.game.score { n.eaten = Some((middle(p.game.food), n.time)) }
+  if n.game.score > p.game.score {
+    n.eaten = Some((middle(p.game.food), n.time))
+    // A bit higher each time.
+    return game.go_on(n).with_sound(game.tone(330.0 + 15.0 * float(min(n.game.score, 40)), 0.08))
+  }
+  if n.game.status == rules.Lost { return game.go_on(n).with_sound(game.tone(130.0, 0.4)) }
   return game.go_on(n)
 }
 

@@ -272,7 +272,7 @@ They're usually called as methods: `hits.update((n) => n + 1)`.
 
 ## `std.game`
 
-2D games. Sound and recordings are next (see [ROADMAP](../ROADMAP.md)).
+2D games. Recordings are next (see [ROADMAP](../ROADMAP.md)).
 
 A game is three things: a state, `update`, which gives the next state, and `draw`, which gives the shapes to show. `run` opens the window and calls them:
 
@@ -308,7 +308,7 @@ fn main() {
 | Function | What it does |
 |---|---|
 | `run(window, state, update, draw)` | runs a game until its window is closed |
-| `run_steps(window, state, update, draw)` | the same, but `update` gives a `Step`: `go_on(state)`, or `stop(state)` to end the game |
+| `run_steps(window, state, update, draw)` | the same, but `update` gives a `Step`: `go_on(state)`, or `stop(state)` to end the game, and can [play sounds](#sound) |
 | `play(state, inputs, update)` | runs `update` once for each input, without a window: to test a game. Start from `NO_INPUT` |
 | `input.is_held(key)` | is the key down? |
 | `input.was_pressed(key)`, `input.was_released(key)` | did it go down, or up, just now? True for one update |
@@ -452,9 +452,56 @@ let shapes = [
 
 The zoom must be above 0. A `World` inside another one is drawn as if for the window, and the outer camera then looks at that, at most 16 deep.
 
+### Sound
+
+A `Sound` is a value that says what to play: a file, or a tone that Flock makes itself. Copy it, compare it or keep it in the state of a game; nothing is heard until it's played.
+
+```
+import std.game
+import std.time
+
+let beep = game.tone(440.0, 0.2)                 // 440 Hz for 0.2 seconds
+game.play_sound(beep)
+game.play_sound(game.at_volume(beep, 0.3))       // quieter, at the same time
+time.sleep(beep.seconds)                         // or the program ends before you hear it
+
+match game.load_sound("jump.ogg") {
+  Ok(jump) => {
+    game.play_sound(jump)
+    time.sleep(jump.seconds)
+  },
+  Err(e) => show("no jump sound:", e),
+}
+```
+
+| Function | What it does |
+|---|---|
+| `tone(pitch, seconds)` | a `Sound`: a beep. `pitch` is in Hz; 440.0 is an A, and twice as much is an octave higher. It fades in and out for 5 ms, so it doesn't click. A pitch of 0 or less, or above 20,000, is silent |
+| `load_sound(path)` | reads a WAV, OGG Vorbis or MP3 file, as a `Result[Sound, str]`. It decodes the whole file, so a bad file is an error here and not later. At most 10 minutes long, and no more samples than 10 minutes of stereo at 48,000 Hz |
+| `at_volume(sound, volume)` | the same sound with this volume, from 0.0 (silent) to 1.0 (as it was made) |
+| `play_sound(sound)` | plays it over the sounds that still play. Waits until it has started (the first time, the audio device is opened), not until it ends |
+
+In a game, `update` says what to play, so it stays pure. `run_steps` plays it:
+
+```
+fn update(g: Game, input: Input, dt: float) -> Step[Game] {
+  if input.was_pressed(game.Space) { return game.go_on(jump(g)).with_sound(JUMP) }
+  return game.go_on(g)
+}
+```
+
+`step.with_sound(sound)` adds one sound to a step; the field `step.sounds` has them all.
+
+`sound.seconds` is how long a sound is. Loading the same contents again gives an equal `Sound`, also in another run of the program.
+
+- At most 64 sounds play at once. While they do, new ones aren't played.
+- When the program ends, its sounds stop.
+- Without speakers, or with a broken audio driver, a program runs as usual, but silent. It prints one warning.
+- A loaded file stays in memory until the program ends. Each process has its own files: in a `pod[isolated]` that didn't load the file itself, playing it does nothing.
+
 ### A Flock without `std.game`
 
-A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text or read images give an error.
+A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text, read files or play give an error. With `--no-default-features --features game` it only has no sound: `load_sound` gives an `Err`, and the rest is silent.
 
 ## `std.pods`
 
@@ -485,7 +532,7 @@ Every function has an **effect**, worked out by the checker from what it calls:
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
 | nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `shared.new`, `shared.read`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.run`, `game.run_steps`, `game.save_picture`, `game.load_image`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.run`, `game.run_steps`, `game.save_picture`, `game.load_image`, `game.load_sound`, `game.play_sound`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

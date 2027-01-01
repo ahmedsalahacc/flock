@@ -349,7 +349,7 @@ In five PRs, each with something to try:
 1. ✅ Drawing: shapes, colors, text, and pictures as PNG files (`examples/phase9/shapes.flk`).
 2. ✅ The window: keyboard, mouse, the game loop, and Pong (`examples/phase9/pong.flk`).
 3. ✅ Images, many dots at once, ready-made particles and the camera, with Snake (`examples/games/snake/window.flk`, `examples/phase9/particles.flk`).
-4. Sound.
+4. ✅ Sound: tones and WAV, OGG and MP3 files (`examples/phase9/sounds.flk`, and in Pong and Snake).
 5. Recording and replaying games, collisions, a timer and tile maps.
 
 A window, keyboard/mouse input, 2D drawing and sound, so Flock can be used to write small games. It's also the most visible demo of Flock's model: game logic stays pure, and heavy work moves to pods without changing results.

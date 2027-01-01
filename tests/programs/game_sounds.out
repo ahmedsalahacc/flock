@@ -1,0 +1,10 @@
+std.game.Sound { file: 0, pitch: 440.0, seconds: 0.1, volume: 1.0 }
+true false
+0.25 1.0
+true 0.0
+true false false
+0.25002267573696146 1.0 true
+true
+tests/sounds/missing.wav: there is no such file or folder
+tests/sounds/tone_opus.ogg: the sound in this OGG file isn't Vorbis
+tests/programs/game_sounds.flk: it isn't a WAV, OGG or MP3 file

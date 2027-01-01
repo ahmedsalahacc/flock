@@ -14,8 +14,10 @@ name = "game_window"
 harness = false
 
 [features]
-default = ["game"]
+default = ["game", "sound"]
 game = ["dep:png", "dep:ab_glyph", "dep:winit"]
+# Sound in std.game. On Linux it needs ALSA (libasound2-dev) to build.
+sound = ["game", "dep:rodio", "dep:hound", "dep:lewton", "dep:nanomp3", "dep:alsa"]
 
 [dependencies]
 # pod[gpu]: runs WGSL compute shaders on Vulkan, Metal, DX12 or OpenGL.
@@ -26,8 +28,18 @@ pollster = "1.0"
 png = { version = "0.18", optional = true }
 ab_glyph = { version = "0.2", optional = true }
 winit = { version = "0.30.13", optional = true }
+# std.game: playing sounds, and reading WAV, OGG and MP3 files. rodio's own
+# decoders aren't used: most of them have the MPL license, these don't.
+rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
+hound = { version = "3.5", optional = true }
+lewton = { version = "0.10", optional = true }
+nanomp3 = { version = "0.2", optional = true }
 # Maps and sets: persistent sorted trees, so copies are cheap and pod-safe.
 imbl = "7"
+
+# To keep ALSA's own messages off stderr. The version that rodio uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = { version = "0.11", optional = true }
 
 # tests/game_pictures.rs: to read the pictures.
 [dev-dependencies]

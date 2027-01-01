@@ -106,13 +106,20 @@ pub fn was_pressed(input: Input, key: Key) -> bool { return contains(input.press
 // Did `key` go up just now?
 pub fn was_released(input: Input, key: Key) -> bool { return contains(input.released, key) }
 
-// What `update` gives to `run_steps`: the next state, and whether to stop.
-pub struct Step[S] { state: S, quit: bool }
+// What `update` gives to `run_steps`: the next state, whether to stop, and
+// what to play.
+pub struct Step[S] { state: S, quit: bool, sounds: [Sound] }
 
 // The game goes on with `state`.
-pub fn go_on[S](state: S) -> Step[S] { return Step { state: state, quit: false } }
+pub fn go_on[S](state: S) -> Step[S] { return Step { state: state, quit: false, sounds: [] } }
 // The game ends with `state`.
-pub fn stop[S](state: S) -> Step[S] { return Step { state: state, quit: true } }
+pub fn stop[S](state: S) -> Step[S] { return Step { state: state, quit: true, sounds: [] } }
+// The same step, with one more sound to play: `go_on(state).with_sound(beep)`.
+pub fn with_sound[S](step: Step[S], sound: Sound) -> Step[S] {
+  var out = step
+  out.sounds.push(sound)
+  return out
+}
 
 // The seconds between two updates: `dt`, always the same.
 pub let STEP = 1.0 / 60.0
@@ -157,6 +164,7 @@ pub fn run_steps[S](
     for i in 0..updates {
       let step = update(s, if i == 0 { first } else { later }, STEP)
       s = step.state
+      if len(step.sounds) > 0 { play_sounds(step.sounds) }
       if step.quit {
         going = false
         break
@@ -314,5 +322,46 @@ pub fn to_window(camera: Camera, window: Window, at: Vec2) -> Vec2 {
     y: (at.y - camera.center.y) * camera.zoom + float(window.height) / 2.0,
   }
 }
+
+// ---------- sound ----------
+
+// What to play, as a plain value: it can be copied, compared and sent to pods.
+// Make one with `tone` or `load_sound`.
+pub struct Sound {
+  file: int,        // which loaded file (the same contents, the same number), 0 for a tone
+  pitch: float,     // of a tone, in Hz; 0.0 for a file
+  seconds: float,   // how long it is
+  volume: float,    // from 0.0 to 1.0
+}
+
+// A beep. `pitch` is in Hz: 440.0 is the A that orchestras tune to, and twice
+// the pitch is an octave higher.
+pub fn tone(pitch: float, seconds: float) -> Sound {
+  return Sound { file: 0, pitch: pitch, seconds: seconds, volume: 1.0 }
+}
+
+// Reads a WAV, OGG Vorbis or MP3 file of at most 10 minutes. Load sounds
+// before the game starts: it reads the whole file.
+pub fn load_sound(path: str) -> Result[Sound, str] {
+  return match read_sound(path) {
+    Ok((file, seconds)) => Ok(Sound { file: file, pitch: 0.0, seconds: seconds, volume: 1.0 }),
+    Err(e) => Err(e),
+  }
+}
+extern fn read_sound(path: str) -> Result[(int, float), str]
+
+// The same sound with this volume, from 0.0 (silent) to 1.0 (as it was made).
+pub fn at_volume(sound: Sound, volume: float) -> Sound {
+  var s = sound
+  s.volume = clamp(volume, 0.0, 1.0)
+  return s
+}
+
+// Plays a sound now, over the ones that still play. Waits until it has
+// started, not until it ends: use `time.sleep(sound.seconds)` for that.
+pub extern fn play_sound(sound: Sound)
+
+// Starts these sounds without waiting for anything.
+extern fn play_sounds(sounds: [Sound])
 
 import std.math.{clamp, pi, tau}
