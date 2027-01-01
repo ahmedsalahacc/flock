@@ -179,7 +179,7 @@ fn line(input: &Input) -> String {
 fn read(line: &str) -> Option<Input> {
     let list = |s: &str| match s {
         "-" => Some(Vec::new()),
-        s => s.split(',').map(|n| key(n)).collect(),
+        s => s.split(',').map(key).collect(),
     };
     let words: Vec<&str> = line.split(' ').collect();
     let [updates, held, pressed, released, x, y, scroll] = words[..] else {
