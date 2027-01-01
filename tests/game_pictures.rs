@@ -249,3 +249,24 @@ fn camera() {
     assert_eq!(p.at(160, 74), [240, 110, 170, 255]);
     assert_eq!(p.at(3, 3), RED);
 }
+
+// The speed gate for drawing, like tests/perf.rs: the limit is loose, and
+// there to catch something that turns quadratic.
+#[test]
+fn many_shapes_are_drawn_fast() {
+    if !has_gpu() {
+        return;
+    }
+    let source = std::fs::read_to_string("tests/pictures/speed.flk").unwrap();
+    let limit = source.lines().next().unwrap();
+    let limit = limit.strip_prefix("// limit: ").unwrap();
+    let limit: u64 = limit.strip_suffix('s').unwrap().parse().unwrap();
+    let start = std::time::Instant::now();
+    draw("speed", "vm");
+    let took = start.elapsed();
+    eprintln!("50,000 shapes and 100,000 dots, 3 times: {took:.2?}");
+    assert!(
+        took.as_secs() < limit,
+        "took {took:?}, the limit is {limit} s"
+    );
+}

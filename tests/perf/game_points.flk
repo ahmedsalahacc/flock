@@ -1,0 +1,18 @@
+// limit: 5s
+// A frame's `Points` are read without looking at each dot: these are
+// 1,000,000,000 of them. The last shape is an error, so nothing is drawn and no
+// GPU is needed.
+import std.game
+import std.game.{Shape}
+import std.math
+import std.vec.{vec2}
+
+let xs = map(0..100_000, (i) => f32(i % 400))
+let ys = map(0..100_000, (i) => f32(i % 300))
+var shapes: [Shape] = []
+for _ in 0..10_000 { shapes.push(game.Points(xs, ys, 1.0, game.RED)) }
+shapes.push(game.Circle(vec2(0.0, math.inf), 1.0, game.RED))
+match game.save_picture("not_made.png", game.window("t", 10, 10), shapes) {
+  Ok(_) => show("saved?")
+  Err(e) => show(e)
+}
