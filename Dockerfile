@@ -15,9 +15,10 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY std std
+# Without sound: a container has no speakers, and sound needs ALSA to build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
+    cargo build --release --locked --no-default-features --features game \
  && cp target/release/flock /usr/local/bin/flock
 
 # ---- runtime, without a GPU driver ----

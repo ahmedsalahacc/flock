@@ -134,6 +134,26 @@
     "body": "game.save_picture(${1:path}, ${2:window}, ${3:shapes})",
     "description": "save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]\n\nWrites what the window would show to a PNG file. Needs a GPU, but no screen. (needs import std.game)"
   },
+  "game.tone": {
+    "prefix": "tone",
+    "body": "game.tone(${1:pitch}, ${2:seconds})",
+    "description": "tone(pitch: float, seconds: float) -> Sound\n\nA beep. `pitch` is in Hz: 440.0 is the A that orchestras tune to, and twice the pitch is an octave higher. (needs import std.game)"
+  },
+  "game.load_sound": {
+    "prefix": "load_sound",
+    "body": "game.load_sound(${1:path})",
+    "description": "load_sound(path: str) -> Result[Sound, str]\n\nReads a WAV, OGG Vorbis or MP3 file of at most 10 minutes. Load sounds before the game starts: it reads the whole file. (needs import std.game)"
+  },
+  "game.at_volume": {
+    "prefix": "at_volume",
+    "body": "game.at_volume(${1:sound}, ${2:volume})",
+    "description": "at_volume(sound: Sound, volume: float) -> Sound\n\nThe same sound with this volume, from 0.0 (silent) to 1.0 (as it was made). (needs import std.game)"
+  },
+  "game.play_sound": {
+    "prefix": "play_sound",
+    "body": "game.play_sound(${1:sound})",
+    "description": "play_sound(sound: Sound)\n\nPlays a sound now, over the ones that still play. Waits until it has started, not until it ends: use `time.sleep(sound.seconds)` for that. (needs import std.game)"
+  },
   "io.print": {
     "prefix": "print",
     "body": "io.print(${1:text})",

@@ -2,6 +2,9 @@
 
 use crate::value::Value;
 
+#[path = "silent.rs"]
+pub mod sound;
+
 const WITHOUT: &str =
     "this build of Flock has no std.game: it was built without the `game` feature";
 

@@ -1,8 +1,9 @@
-// std.game: 2D games. So far it draws: a list of shapes becomes a picture.
+// std.game: 2D games. So far it draws (a list of shapes becomes a picture) and plays sounds.
 //
 // (0, 0) is the top left corner, and y grows downwards. Shapes are drawn in
 // order: a later one covers the ones before it.
 
+import std.math.{clamp}
 import std.vec.{Vec2}
 
 // A color. Each part goes from 0 to 255, and `a` is how solid it is: 0 can't
@@ -55,3 +56,44 @@ extern fn measure(text: str, size: float) -> (float, float)
 
 // Writes what the window would show to a PNG file. Needs a GPU, but no screen.
 pub extern fn save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]
+
+// ---------- sound ----------
+
+// What to play, as a plain value: it can be copied, compared and sent to pods.
+// Make one with `tone` or `load_sound`.
+pub struct Sound {
+  file: int,        // which loaded file (the same contents, the same number), 0 for a tone
+  pitch: float,     // of a tone, in Hz; 0.0 for a file
+  seconds: float,   // how long it is
+  volume: float,    // from 0.0 to 1.0
+}
+
+// A beep. `pitch` is in Hz: 440.0 is the A that orchestras tune to, and twice
+// the pitch is an octave higher.
+pub fn tone(pitch: float, seconds: float) -> Sound {
+  return Sound { file: 0, pitch: pitch, seconds: seconds, volume: 1.0 }
+}
+
+// Reads a WAV, OGG Vorbis or MP3 file of at most 10 minutes. Load sounds
+// before the game starts: it reads the whole file.
+pub fn load_sound(path: str) -> Result[Sound, str] {
+  return match read_sound(path) {
+    Ok((file, seconds)) => Ok(Sound { file: file, pitch: 0.0, seconds: seconds, volume: 1.0 }),
+    Err(e) => Err(e),
+  }
+}
+extern fn read_sound(path: str) -> Result[(int, float), str]
+
+// The same sound with this volume, from 0.0 (silent) to 1.0 (as it was made).
+pub fn at_volume(sound: Sound, volume: float) -> Sound {
+  var s = sound
+  s.volume = clamp(volume, 0.0, 1.0)
+  return s
+}
+
+// Plays a sound now, over the ones that still play. Waits until it has
+// started, not until it ends: use `time.sleep(sound.seconds)` for that.
+pub extern fn play_sound(sound: Sound)
+
+// Starts these sounds without waiting for anything.
+extern fn play_sounds(sounds: [Sound])

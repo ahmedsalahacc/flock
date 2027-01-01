@@ -36,9 +36,13 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # std.game plays sounds with ALSA.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Without std.game.
       - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+      # Without its sound, like in the Dockerfile.
+      - run: cargo clippy --all-targets --locked --no-default-features --features game -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -52,10 +56,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # A software GPU (Mesa) so the pod[gpu] tests run on Linux too;
-      # Windows has WARP built in, macOS has Metal.
-      - name: Install a software GPU (Linux)
+      # Windows has WARP built in, macOS has Metal. ALSA: for std.game's sound.
+      - name: Install a software GPU and ALSA (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 libasound2-dev
       - name: GPUs visible to Flock
         run: cargo run --locked -q -- gpus
       - run: cargo test --locked
@@ -69,6 +73,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # std.game plays sounds with ALSA.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo doc --no-deps --locked
 
   docker:

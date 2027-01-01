@@ -24,6 +24,7 @@ cargo run --release -- run examples/phase6/pipeline.flk     # GPU -> isolated ->
 cargo run --release -- run examples/phase6/train.flk        # chained GPU steps vs awaiting each one
 cargo run --release -- bench examples/phase6/softmax.flk    # the same program inline / thread / isolated / gpu
 cargo run -- run examples/phase9/shapes.flk                 # draws shapes and text to shapes.png
+cargo run -- run examples/phase9/sounds.flk                 # plays a short melody
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
 cargo run -- check examples/phase2/type_err.flk   # a type error, found before running
@@ -37,6 +38,12 @@ Install `flock` on your PATH so you can drop `cargo run --`:
 cargo install --path .
 flock check examples/phase2/ok.flk
 flock run examples/phase2/fib.flk
+```
+
+On Linux, sound in `std.game` needs ALSA: `sudo apt install libasound2-dev` (Debian, Ubuntu) or `sudo dnf install alsa-lib-devel` (Fedora) before you build. To build without sound, and without that package:
+
+```bash
+cargo build --release --no-default-features --features game
 ```
 
 ### With Docker
@@ -224,13 +231,14 @@ src/
   interp/      the tree-walker (tree.rs), the bytecode VM (vm.rs, vm/), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
-  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), drawing with wgpu (render.rs)
+  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), drawing with wgpu (render.rs), sound (sound.rs)
   bench.rs     flock bench: one run per placement, and the report
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`
   programs/    NAME.flk + NAME.out (expected stdout) [+ NAME.err (expected error)]
   gpu/         programs that run on a GPU (skipped when none is available; required on CI)
   pictures/    programs that draw with std.game, and what their pictures must look like
+  sounds/      small WAV, OGG and MP3 files
   bench/       a small program for the `flock bench` test
 examples/phase0/ ... examples/phase6/
 docs/LANGUAGE.md  the language reference
