@@ -20,3 +20,7 @@ pub fn picture(scene: &Scene) -> Result<Vec<u8>, String> {
 pub fn text_size(_text: &str, _size: f64) -> Result<[f64; 2], String> {
     Err(WITHOUT.into())
 }
+
+pub fn read_image(_file: std::fs::File) -> Result<[i64; 3], String> {
+    Err(WITHOUT.into())
+}

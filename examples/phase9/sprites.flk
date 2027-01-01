@@ -1,0 +1,167 @@
+// Draws sprites.png, a file with 8 sprites of 16 x 16 pixels. Each letter is a
+// pixel. Run it from the folder that has `examples` in it.
+import std.game
+import std.game.{Color, Shape}
+import std.list
+import std.math
+import std.vec.{vec2}
+
+let SHIP = [
+  ".......ww.......",
+  ".......ww.......",
+  "......wbbw......",
+  "......wbbw......",
+  ".....wwbbww.....",
+  ".....wwbbww.....",
+  ".....wwwwww.....",
+  "....wwwwwwww....",
+  "r..wwwwwwwwww..r",
+  "w.wwwggwwggwww.w",
+  "wwwwwggwwggwwwww",
+  "wwwwwwwwwwwwwwww",
+  "ww..wwwwwwww..ww",
+  "w....oo..oo....w",
+  ".....oo..oo.....",
+  "......o..o......",
+]
+
+let ALIEN = [
+  "................",
+  "...p........p...",
+  "....p......p....",
+  "...pppppppppp...",
+  "..pppppppppppp..",
+  ".ppwwppppppwwpp.",
+  ".ppwkppppppwkpp.",
+  "pppwkppppppwkppp",
+  "pppppppppppppppp",
+  "p.pppppppppppp.p",
+  "p.pppkkkkkkppp.p",
+  "p.p.pppppppp.p.p",
+  "....pp....pp....",
+  "...pp......pp...",
+  "................",
+  "................",
+]
+
+let COIN = [
+  "................",
+  ".....yyyyyy.....",
+  "...yyooooooyy...",
+  "..yooyyyyyyooy..",
+  "..yoyywwyyyyoy..",
+  ".yoyywyyyyyyyoy.",
+  ".yoyywyyooyyyoy.",
+  ".yoyyyyyooyyyoy.",
+  ".yoyyyyyooyyyoy.",
+  ".yoyyyyyooyyyoy.",
+  ".yoyyyyyyyyyyoy.",
+  "..yoyyyyyyyyoy..",
+  "..yooyyyyyyooy..",
+  "...yyooooooyy...",
+  ".....yyyyyy.....",
+  "................",
+]
+
+let HEART = [
+  "................",
+  "..rrrr....rrrr..",
+  ".rrrrrr..rrrrrr.",
+  "rrrwwrrrrrrrrrrr",
+  "rrwwrrrrrrrrrrrr",
+  "rrwrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrrrr",
+  "rrrrrrrrrrrrrrrr",
+  ".rrrrrrrrrrrrrr.",
+  "..rrrrrrrrrrrr..",
+  "...rrrrrrrrrr...",
+  "....rrrrrrrr....",
+  ".....rrrrrr.....",
+  "......rrrr......",
+  ".......rr.......",
+  "................",
+]
+
+let BRICK = [
+  "okkkkkkkokkkkkkk",
+  "orrrrrrkorrrrrrk",
+  "orrrrrrkorrrrrrk",
+  "orrrrrrkorrrrrrk",
+  "kkkokkkkkkkokkkk",
+  "rrkorrrrrrkorrrr",
+  "rrkorrrrrrkorrrr",
+  "rrkorrrrrrkorrrr",
+  "okkkkkkkokkkkkkk",
+  "orrrrrrkorrrrrrk",
+  "orrrrrrkorrrrrrk",
+  "orrrrrrkorrrrrrk",
+  "kkkokkkkkkkokkkk",
+  "rrkorrrrrrkorrrr",
+  "rrkorrrrrrkorrrr",
+  "rrkorrrrrrkorrrr",
+]
+
+let GRASS = [
+  "gggggggggggggggg",
+  "gGggGgggGggGgggG",
+  "GGgGGGgGGGGGGgGG",
+  "GGGGGGGGGGGGGGGG",
+  "nGGnGGGnnGGnGGGn",
+  "nnnnnnnnnnnnnnnn",
+  "nnnNnnnnnnnnNnnn",
+  "nnnnnnnnNnnnnnnn",
+  "nNnnnnnnnnnnnnnn",
+  "nnnnnNnnnnnnnnNn",
+  "nnnnnnnnnnNnnnnn",
+  "nnnNnnnnnnnnnnnn",
+  "nnnnnnnNnnnnNnnn",
+  "nNnnnnnnnnnnnnnn",
+  "nnnnnNnnnnNnnnnn",
+  "nnnnnnnnnnnnnnnn",
+]
+
+// One half see-through color, and one solid one.
+let GLASS = map(0..16, (_) => "cccccccccccccccc")
+let BLOCK = map(0..16, (_) => "bbbbbbbbbbbbbbbb")
+
+fn color(letter: str) -> Color {
+  return match letter {
+    "w" => game.WHITE
+    "k" => game.rgb(40, 30, 50)
+    "r" => game.RED
+    "o" => game.ORANGE
+    "y" => game.YELLOW
+    "g" => game.rgb(120, 220, 90)
+    "G" => game.GREEN
+    "n" => game.rgb(130, 85, 50)
+    "N" => game.rgb(95, 60, 35)
+    "p" => game.PURPLE
+    "c" => game.rgba(100, 220, 255, 128)
+    _ => game.BLUE
+  }
+}
+
+fn pixels(sprite: [str], left: int, top: int) -> [Shape] {
+  var out: [Shape] = []
+  for (y, line) in sprite.enumerate() {
+    for x in 0..len(line) {
+      if line[x] != "." {
+        let at = vec2(float(left + x), float(top + y))
+        out.push(game.Rect(at, vec2(1.0, 1.0), color(line[x])))
+      }
+    }
+  }
+  return out
+}
+
+let sprites = [SHIP, ALIEN, COIN, HEART, BRICK, GRASS, GLASS, BLOCK]
+var shapes: [Shape] = []
+for (i, sprite) in sprites.enumerate() {
+  for p in pixels(sprite, i % 4 * 16, math.div(i, 4) * 16) { shapes.push(p) }
+}
+var window = game.window("sprites", 64, 32)
+window.background = game.rgba(0, 0, 0, 0)
+match game.save_picture("examples/phase9/assets/sprites.png", window, shapes) {
+  Ok(_) => show("saved sprites.png"),
+  Err(e) => show("no picture:", e),
+}

@@ -224,7 +224,7 @@ src/
   interp/      the tree-walker (tree.rs), the bytecode VM (vm.rs, vm/), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
-  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), drawing with wgpu (render.rs)
+  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), images (images.rs), many dots and particles (dots.rs), drawing with wgpu (render.rs)
   bench.rs     flock bench: one run per placement, and the report
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`

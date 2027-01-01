@@ -1,0 +1,58 @@
+// Effects at several ages. The dots are large and few, so that small
+// differences between GPUs don't matter.
+import std.env
+import std.game
+import std.game.{Effect, Shape}
+import std.math
+import std.vec.{vec2}
+
+// One particle that goes to the right, 60 pixels each second.
+var one = game.effect(1)
+one.speed = (60.0, 60.0)
+one.spread = 0.0
+one.life = (1.0, 1.0)
+one.size = (10.0, 10.0)
+one.color = (game.WHITE, game.RED)
+
+var steady = one
+steady.steady = true
+let year = 365.0 * 86400.0
+
+var burst = game.effect(40)
+burst.life = (0.5, 1.5)
+burst.speed = (20.0, 60.0)
+burst.size = (4.0, 12.0)
+burst.gravity = vec2(0.0, 40.0)
+burst.color = (game.YELLOW, game.rgba(230, 57, 70, 128))
+var other = burst
+other.seed = -12345678901
+
+var stream = burst
+stream.steady = true
+stream.area = vec2(60.0, 4.0)
+stream.direction = math.pi / 2.0
+stream.spread = 0.3
+stream.gravity = vec2(0.0, 0.0)
+
+let shapes: [Shape] = [
+  // At its start, halfway, and after its end.
+  game.Particles(one, vec2(10.0, 10.0), 0.0),
+  game.Particles(one, vec2(10.0, 30.0), 0.5),
+  game.Particles(one, vec2(10.0, 50.0), 1.0),
+  game.Particles(one, vec2(10.0, 50.0), -0.1),
+  // After whole lives, it's at the same place again: also after a year.
+  game.Particles(steady, vec2(90.0, 10.0), 10.25),
+  game.Particles(steady, vec2(90.0, 30.0), year + 0.25),
+  // At the start, none of these have begun.
+  game.Particles(stream, vec2(120.0, 50.0), 0.0),
+  game.Particles(burst, vec2(50.0, 110.0), 0.4),
+  game.Particles(burst, vec2(130.0, 110.0), 1.0),
+  game.Particles(other, vec2(210.0, 110.0), 1.0),
+  game.Particles(stream, vec2(200.0, 10.0), 30.0),
+]
+var window = game.window("particles", 260, 170)
+window.background = game.rgb(20, 24, 48)
+match game.save_picture(env.args()[0], window, shapes) {
+  Ok(_) => {}
+  Err(e) => show(e)
+}

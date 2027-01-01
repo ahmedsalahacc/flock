@@ -239,6 +239,7 @@ functions! {
         // std.game
         GameMeasure "game.measure" Pure,
         GameSavePicture "game.save_picture" Io,
+        GameReadImage "game.read_image" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

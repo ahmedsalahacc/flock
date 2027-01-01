@@ -1,0 +1,89 @@
+// Images, dots, particles and cameras that can't be drawn are errors before
+// the GPU is needed.
+import std.game
+import std.game.{Camera, Effect, Image, Shape}
+import std.math
+import std.string
+import std.vec.{vec2}
+
+fn draw(shapes: [Shape]) -> str {
+  return match game.save_picture("not_made.png", game.window("t", 10, 10), shapes) {
+    Ok(_) => "saved?"
+    Err(e) => e
+  }
+}
+fn sprite(image: Image) -> Shape { return game.Sprite(image, vec2(5.0, 5.0), 1.0, 0.0) }
+
+// Files.
+for path in ["no_such.png", "tests/programs/game_errors.flk"] {
+  match game.load_image(path) {
+    Ok(_) => show("loaded?")
+    Err(e) => show(e)
+  }
+}
+
+fn load() -> Image {
+  return match game.load_image("examples/phase9/assets/sprites.png") {
+    Ok(image) => image
+    Err(_) => Image { id: 0, x: 0, y: 0, width: 0, height: 0, smooth: true }
+  }
+}
+let sheet = load()
+assert(load() == sheet)
+show(sheet.width, sheet.height, sheet.smooth, sheet.sharp().smooth)
+
+// Another process doesn't have the pixels, until it loads them itself. Then
+// it's the same image.
+show(await pod[isolated] draw([sprite(sheet)]))
+fn load_too(other: Image) -> bool { return load() == other }
+show(await pod[isolated] load_too(sheet))
+
+// An image made by hand.
+var image = sheet
+image.id = 5
+show(draw([sprite(image)]))
+image = sheet
+image.x = 1
+show(draw([sprite(image)]))
+image = sheet
+image.height = -1
+show(draw([sprite(image)]))
+image.y = 9223372036854775807
+image.height = 9223372036854775807
+show(draw([sprite(image)]))
+show(draw([game.Sprite(sheet, vec2(5.0, 5.0), 1.0, math.inf)]))
+show(draw([game.Sprite(sheet, vec2(5.0, 5.0), 1e39, 0.0)]))
+
+// Dots.
+let c = game.Circle(vec2(1.0, 1.0), 1.0, game.RED)
+show(draw([c, game.Points([f32(1)], [f32(1), f32(2)], 2.0, game.RED)]))
+show(draw([game.Points([], [], math.inf, game.RED)]))
+
+// Particles.
+fn bad(e: Effect) { show(draw([game.Particles(e, vec2(0.0, 0.0), 1.0)])) }
+var e = game.effect(10)
+e.count = -1
+bad(e)
+e = game.effect(10)
+e.count = 1000001
+bad(e)
+e = game.effect(10)
+e.life = (1.0, 0.0)
+bad(e)
+e = game.effect(10)
+e.speed.1 = math.inf
+bad(e)
+show(draw([game.Particles(game.effect(1), vec2(0.0, 0.0), 0.0 / 0.0)]))
+
+// Cameras. The error says where the shape is.
+fn camera(zoom: float) -> Camera { return Camera { center: vec2(0.0, 0.0), zoom: zoom } }
+show(draw([game.World(camera(0.0), [c])]))
+show(draw([game.World(camera(-1.0), [])]))
+show(draw([game.World(camera(math.inf), [])]))
+show(draw([game.World(camera(1e30), [game.World(camera(1e30), [])])]))
+show(draw([c, game.World(camera(2.0), [c, c, game.Circle(vec2(0.0, math.inf), 1.0, game.RED)])]))
+show(draw([game.World(camera(1e20), [game.Circle(vec2(1e20, 0.0), 1.0, game.RED)])]))
+var deep: [Shape] = [c]
+for _ in 0..1000 { deep = [game.World(camera(1.0), deep)] }
+let error = draw(deep)
+show(error.slice(0, 50), error.slice(len(error) - 60, len(error)))
