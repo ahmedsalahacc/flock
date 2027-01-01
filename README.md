@@ -25,6 +25,7 @@ cargo run --release -- run examples/phase6/train.flk        # chained GPU steps 
 cargo run --release -- bench examples/phase6/softmax.flk    # the same program inline / thread / isolated / gpu
 cargo run --release -- run examples/phase9/pong.flk         # Pong in a window
 cargo run --release -- run examples/games/snake/window.flk    # Snake in a window
+cargo run --release -- run examples/phase9/level.flk        # a small jump-and-run
 cargo run --release -- run examples/phase9/particles.flk    # 100,000 stars and 100,000 particles
 cargo run -- run examples/phase9/shapes.flk                 # draws shapes and text to shapes.png
 cargo run -- run examples/phase9/sounds.flk                 # plays a short melody

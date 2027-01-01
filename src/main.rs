@@ -14,6 +14,10 @@ Flock — a small functional language
 USAGE:
     flock run <file.flk> [args]  Check and run a program (args: see std.env)
     flock run --trace <f>   ...and log when pods start, finish and are awaited
+    flock run --record <recording> <f>
+                            ...and write down what the player of a game does
+    flock run --replay <recording> <f>
+                            ...and play that game again
     flock check <file.flk>  Check a program for errors without running it
     flock test <file|dir>   Run every test_* function in the file(s)
     flock test <f> <name>   ...only the tests whose name contains <name>
@@ -39,9 +43,24 @@ fn cli() -> ExitCode {
     // `--trace` is an option of `flock run` only, before the file: after
     // the file, every word is the program's (`env.args()`).
     let mut trace = false;
+    let mut game = None;
     if args.first().map(String::as_str) == Some("run") {
-        while args.get(1).map(String::as_str) == Some("--trace") {
-            trace = true;
+        while let Some(option) = args.get(1).cloned() {
+            match option.as_str() {
+                "--trace" => trace = true,
+                "--record" | "--replay" => {
+                    args.remove(1);
+                    let Some(file) = args.get(1).cloned() else {
+                        eprintln!("error: `{option}` needs a file, e.g. `flock run {option} game.rec main.flk`");
+                        return ExitCode::from(2);
+                    };
+                    if game.replace((option, file)).is_some() {
+                        eprintln!("error: `flock run` takes one `--record` or `--replay`");
+                        return ExitCode::from(2);
+                    }
+                }
+                _ => break,
+            }
             args.remove(1);
         }
     } else if args.iter().any(|a| a == "--trace") {
@@ -62,7 +81,7 @@ fn cli() -> ExitCode {
             Some(path) => {
                 // The words after the file are the program's (`env.args()`).
                 flock::interp::stdlib::set_args(args[2..].to_vec());
-                run_file(path, trace)
+                run_file(path, trace, game)
             }
             None => {
                 eprintln!("error: `flock run` needs a file, e.g. `flock run main.flk`");
@@ -190,7 +209,8 @@ fn bench(path: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_file(path: &str, trace: bool) -> ExitCode {
+/// `game`: `--record` or `--replay`, and its file.
+fn run_file(path: &str, trace: bool, game: Option<(String, String)>) -> ExitCode {
     let source = match flock::modules::read_program_file(path) {
         Ok(s) => s,
         Err(e) => {
@@ -198,6 +218,21 @@ fn run_file(path: &str, trace: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some((option, file)) = game {
+        use flock::game::record;
+        let started = match option.as_str() {
+            "--record" => record::start(&file, &source).map(|()| None),
+            _ => record::replay(&file, &source),
+        };
+        match started {
+            Ok(None) => {}
+            Ok(Some(warning)) => eprintln!("warning: {warning}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let result = run_source(&source, Box::new(io::stdout()), trace);
     let _ = io::stdout().flush();
     match result {

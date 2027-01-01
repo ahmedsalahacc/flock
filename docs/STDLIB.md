@@ -272,7 +272,7 @@ They're usually called as methods: `hits.update((n) => n + 1)`.
 
 ## `std.game`
 
-2D games. Recordings are next (see [ROADMAP](../ROADMAP.md)).
+2D games: a window, keys and the mouse, drawing, sound, and helpers for collisions, timers and tile maps.
 
 A game is three things: a state, `update`, which gives the next state, and `draw`, which gives the shapes to show. `run` opens the window and calls them:
 
@@ -316,6 +316,15 @@ fn main() {
 `Input` also has `mouse` (where the mouse is, as a `Vec2`), `scroll`, and the lists `held`, `pressed` and `released`.
 
 Keys: `Left`, `Right`, `Up`, `Down`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Shift`, `Ctrl`, `Alt`, `A` to `Z`, `Num0` to `Num9`, and the mouse's `MouseLeft`, `MouseRight` and `MouseMiddle`. Letters go by their place on a US keyboard, so `W`, `A`, `S` and `D` are next to each other on every keyboard.
+
+### Record and replay
+
+`flock run --record FILE main.flk` writes down what the player does, and `flock run --replay FILE main.flk` plays the same game again. That helps with a bug that comes only now and then: the recording goes to the file as you play, so it has the game's last moments also when it ends with an error.
+
+- It works because `update` gives the same result for the same input. So while you record, `update` can't use `show`, files or the clock; the error names the call. Without `--record` it can.
+- `random.random_seed()` in the main program gives the recorded seed again.
+- If the program reads something else that changes, such as a file before the game starts, the replay can end differently. You get a warning then, and also if the program has changed since.
+- Closing the window ends a replay early.
 
 ### Drawing
 
@@ -615,7 +624,7 @@ fn update(g: Game, input: Input, dt: float) -> Step[Game] {
 
 ### A Flock without `std.game`
 
-A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text, read files or play give an error. With `--no-default-features --features game` it only has no sound: `load_sound` gives an `Err`, and the rest is silent.
+A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text, read files or play give an error. Collisions, timers and tile maps work. With `--no-default-features --features game` it only has no sound: `load_sound` gives an `Err`, and the rest is silent.
 
 ## `std.pods`
 

@@ -1,23 +1,92 @@
-// A small level from text, with a player who stands on the floor. Writes level.png.
+// A small jump-and-run. Left and Right (or A and D) walk, Up or Space jumps,
+// Escape ends the game. Collect all coins.
+//
+// To play the same game again:
+//   flock run --record level.rec examples/phase9/level.flk
+//   flock run --replay level.rec examples/phase9/level.flk
 import std.game
-import std.game.{Box, Shape}
-import std.vec.{vec2}
+import std.game.{Box, Camera, Input, Shape, Step, TileMap, Timer}
+import std.math
+import std.vec.{Vec2, vec2}
 
-let level = game.tile_map([
-  "....................",
-  "....................",
-  "..............o.o...",
-  ".............#####..",
-  "......o.............",
-  ".....###............",
-  "..@.......o.o.......",
-  "..........===.......",
-  "#..................#",
-  "####################",
-  "%%%%%%%%%%%%%%%%%%%%",
+let MAP = game.tile_map([
+  "........................................",
+  "........................................",
+  "..............o.o..............o........",
+  ".............#####............###.......",
+  "......o....................o............",
+  ".....###.............###..###...........",
+  "..@.......o.o...................o.o.o...",
+  "..........===.....o.............=====...",
+  "#................###...#...............#",
+  "###############..######################",
+  "%%%%%%%%%%%%%%%..%%%%%%%%%%%%%%%%%%%%%%%",
 ], 32.0)
-
+let SOLID = "#%="
 let EARTH = game.rgb(120, 78, 50)
+let WIDTH = 640
+let HEIGHT = 352
+
+struct Play {
+  map: TileMap,       // without the coins that are taken
+  player: Box,
+  fall: float,        // pixels per second, downwards
+  on_floor: bool,
+  faces: float,       // 1.0 is right
+  clock: Timer,
+  seconds: int,
+}
+
+fn start() -> Play {
+  return Play {
+    map: MAP,
+    player: game.box(MAP.corner_of(MAP.cells_of("@")[0]), vec2(24.0, 30.0)),
+    fall: 0.0,
+    on_floor: false,
+    faces: 1.0,
+    clock: game.every(1.0),
+    seconds: 0,
+  }
+}
+
+fn coins(p: Play) -> int { return len(p.map.cells_of("o")) }
+
+fn update(p: Play, input: Input, dt: float) -> Step[Play] {
+  if input.was_pressed(game.Escape) { return game.stop(p) }
+  if coins(p) == 0 { return game.go_on(p) }
+  var n = p
+  var sounds: [game.Sound] = []
+  let right = input.is_held(game.Right) or input.is_held(game.D)
+  let left = input.is_held(game.Left) or input.is_held(game.A)
+  let way = (if right { 1.0 } else { 0.0 }) - (if left { 1.0 } else { 0.0 })
+  if way != 0.0 { n.faces = way }
+  let jumps = input.was_pressed(game.Up) or input.was_pressed(game.Space)
+  n.fall = p.fall + 1100.0 * dt
+  if jumps and p.on_floor {
+    n.fall = -460.0
+    sounds.push(game.tone(330.0, 0.08).at_volume(0.5))
+  }
+  let moved = p.map.move_box(p.player, vec2(way * 190.0 * dt, n.fall * dt), SOLID)
+  n.player = moved.box
+  n.on_floor = moved.on_floor
+  if moved.on_floor or moved.on_ceiling { n.fall = 0.0 }
+  for cell in p.map.cells_in(n.player) {
+    if p.map.tile(cell) == Some("o") {
+      n.map = n.map.set_tile(cell, ".")
+      sounds.push(game.tone(880.0, 0.1))
+    }
+  }
+  // Fell into the hole: back to the start, but the coins stay taken.
+  if n.player.at.y > float(HEIGHT) + 100.0 {
+    n.player = start().player
+    n.fall = 0.0
+    sounds.push(game.tone(140.0, 0.3))
+  }
+  let (clock, ticks) = p.clock.tick(dt)
+  n.clock = clock
+  n.seconds = p.seconds + ticks
+  return Step { state: n, quit: false, sounds: sounds }
+}
 
 // What one tile looks like. `b` is where it is.
 fn tile_shape(tile: str, b: Box) -> [Shape] {
@@ -33,35 +102,34 @@ fn tile_shape(tile: str, b: Box) -> [Shape] {
   }
 }
 
-fn player_shapes(b: Box) -> [Shape] {
-  let (x, y) = (b.at.x, b.at.y)
+fn player_shapes(p: Play) -> [Shape] {
+  let b = p.player
+  let middle = b.at.x + 12.0 + p.faces
+  let y = b.at.y + 11.0
   return [
     game.Rect(b.at, b.size, game.RED),
-    game.Circle(vec2(x + 7.0, y + 11.0), 4.0, game.WHITE),
-    game.Circle(vec2(x + 17.0, y + 11.0), 4.0, game.WHITE),
-    game.Circle(vec2(x + 8.0, y + 11.0), 2.0, game.BLACK),
-    game.Circle(vec2(x + 18.0, y + 11.0), 2.0, game.BLACK),
+    game.Circle(vec2(middle - 5.0, y), 4.0, game.WHITE),
+    game.Circle(vec2(middle + 5.0, y), 4.0, game.WHITE),
+    game.Circle(vec2(middle - 5.0 + p.faces * 2.0, y), 2.0, game.BLACK),
+    game.Circle(vec2(middle + 5.0 + p.faces * 2.0, y), 2.0, game.BLACK),
   ]
 }
 
-// The player starts at the `@`, and falls until the floor stops it.
-var player = game.box(level.corner_of(level.cells_of("@")[0]), vec2(24.0, 30.0))
-var fall = 0.0
-var on_floor = false
-while not on_floor {
-  fall = fall + 900.0 / 60.0
-  let moved = level.move_box(player, vec2(0.0, fall / 60.0), "#%=")
-  player = moved.box
-  on_floor = moved.on_floor
+fn draw(p: Play) -> [Shape] {
+  // The camera follows the player, but never shows what's outside the map.
+  let half = float(WIDTH) / 2.0
+  let x = math.clamp(p.player.at.x, half, p.map.map_size().x - half)
+  let camera = Camera { center: vec2(x, float(HEIGHT) / 2.0), zoom: 1.0 }
+  let text = if coins(p) == 0 { "You have them all! {p.seconds} seconds" } else { "coins left: {coins(p)}" }
+  return [
+    game.World(camera, p.map.tile_shapes(tile_shape) + player_shapes(p)),
+    game.Text(text, vec2(12.0, 8.0), 22.0, game.BLACK),
+  ]
 }
-show("landed at", player.at.y + player.size.y)
 
-var window = game.window("Level", 640, 352)
-window.background = game.rgb(135, 200, 235)
-let coins = len(level.cells_of("o"))
-let shapes = level.tile_shapes(tile_shape) + player_shapes(player) +
-  [game.Text("coins left: {coins}", vec2(12.0, 8.0), 22.0, game.BLACK)]
-match game.save_picture("level.png", window, shapes) {
-  Ok(_) => show("saved level.png"),
-  Err(e) => show("no picture:", e),
+fn main() {
+  var window = game.window("Level", WIDTH, HEIGHT)
+  window.background = game.rgb(135, 200, 235)
+  let end = game.run_steps(window, start(), update, draw)
+  show("coins left: {coins(end)}, seconds: {end.seconds}")
 }

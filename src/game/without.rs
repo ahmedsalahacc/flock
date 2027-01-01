@@ -24,6 +24,34 @@ pub fn text_size(_text: &str, _size: f64) -> Result<[f64; 2], String> {
     Err(WITHOUT.into())
 }
 
+pub mod record {
+    use super::{window::Input, WITHOUT};
+
+    pub fn is_recording() -> bool {
+        false
+    }
+
+    pub fn start(_path: &str, _source: &str) -> Result<(), String> {
+        Err(WITHOUT.into())
+    }
+
+    pub fn replay(_path: &str, _source: &str) -> Result<Option<String>, String> {
+        Err(WITHOUT.into())
+    }
+
+    pub fn seed(new: i64) -> i64 {
+        new
+    }
+
+    pub fn input(now: Input) -> Input {
+        now
+    }
+
+    pub fn end(_state: impl FnOnce() -> String) -> Option<String> {
+        None
+    }
+}
+
 pub mod window {
     use std::process::ExitCode;
 

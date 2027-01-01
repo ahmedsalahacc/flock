@@ -350,31 +350,26 @@ In five PRs, each with something to try:
 2. ✅ The window: keyboard, mouse, the game loop, and Pong (`examples/phase9/pong.flk`).
 3. ✅ Images, many dots at once, ready-made particles and the camera, with Snake (`examples/games/snake/window.flk`, `examples/phase9/particles.flk`).
 4. ✅ Sound: tones and WAV, OGG and MP3 files (`examples/phase9/sounds.flk`, and in Pong and Snake).
-5. Recording and replaying games, collisions, a timer and tile maps.
+5. ✅ Recording and replaying games (`flock run --record` and `--replay`), collisions, timers and tile maps (`examples/phase9/level.flk`).
 
 A window, keyboard/mouse input, 2D drawing and sound, so Flock can be used to write small games. It's also the most visible demo of Flock's model: game logic stays pure, and heavy work moves to pods without changing results.
 
-**Model: the game is three pure functions; the runtime owns the window and the loop.**
+**Model: the game is a state and two functions; the library owns the window and the loop.**
 ```
-struct Game { paddle: Vec2, ball: Vec2, speed: Vec2, score: int }
+struct Pong { left: float, ball: Vec2, speed: Vec2, score: (int, int) }
 
-fn init() -> Game { ... }
-fn update(g: Game, input: Input, dt: float) -> Game { ... }    // pure: new state from old
-fn draw(g: Game) -> [Shape] { ... }                            // pure: a list of shapes
+fn update(g: Pong, input: Input, dt: float) -> Step[Pong] { ... }   // the next state
+fn draw(g: Pong) -> [Shape] { ... }                                 // a list of shapes
 
 fn main() {
-  run_game(Window { title: "Pong", width: 800, height: 600 }, init(), update, draw)
+  let end = game.run_steps(game.window("Pong", 800, 600), start(), update, draw)
 }
 ```
-- `update` runs at a fixed rate (60 per second by default) and `draw` every frame. Because both are pure and `Input` is a value, a game is **deterministic**: record the inputs and the run can be replayed exactly (`flock run --record` / `--replay`), which also makes games testable.
-- Sound is requested from `update` by returning `Step[Game] { state, play: [Sound] }`, so it stays a value too.
-- `run_game` must run on the main thread (macOS requires the window there), so calling it inside a pod is a check error.
+- `update` runs 60 times a second and `draw` once for each picture. `Input` is a value, so a game with a pure `update` is **deterministic**: with the inputs written down it can be played again exactly (`flock run --record` / `--replay`), and tested without a window (`game.play`).
+- `update` asks for sounds in the `Step` it returns, so it stays pure.
+- Only the main program can run a game, not a pod.
 
-**Library: `std.game`** (tagged `io`)
-- `Input`: keys held / pressed / released this frame (`Key` enum), mouse position and buttons, window size.
-- `Shape` enum: `Rect`, `Circle`, `Line`, `Polygon`, `Sprite(image, position, rotation, scale)`, `Text(str, position, size)`; `Color` with `rgb`/`rgba` and named colors; a 2D camera (offset + zoom).
-- Assets: `load_image`, `load_sound`, `load_font` → `Result`, loaded once before the game starts.
-- Helpers: rectangle/circle collision, `Timer`, simple tile maps.
+See [docs/STDLIB.md](docs/STDLIB.md) for all of `std.game`. Left for later: full screen, controllers, several windows, shaders, 3D, and games in the browser.
 
 **Implementation**
 - Window and input: `winit`. Drawing: a batched 2D renderer on **`wgpu`**, which Flock already uses for `pod[gpu]` (one GPU stack, vendor-neutral, rule 8). Images: `png`. Text: `ab_glyph`. Audio: `rodio`.
@@ -386,7 +381,8 @@ fn main() {
 **Done when / try it yourself**
 ```
 flock run examples/phase9/pong.flk           # a playable game: keyboard input, score text, sound
-flock run examples/phase9/snake.flk          # grid game with seeded random food
+flock run examples/games/snake/window.flk    # Snake, with the rules of the terminal version
+flock run examples/phase9/level.flk          # jump and run: tile map, collisions, camera
 flock run examples/phase9/particles.flk      # 100k particles, drawn at 60 fps
 flock run --record run.rec examples/phase9/pong.flk && flock run --replay run.rec examples/phase9/pong.flk
 cargo test --test game_pictures              # pictures compared with saved ones
