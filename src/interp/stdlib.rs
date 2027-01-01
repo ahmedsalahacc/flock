@@ -735,7 +735,7 @@ impl Interpreter {
                 Value::Unit
             }
             Extern::GameNextInput => {
-                let input = game::window::next_input();
+                let input = game::record::input(game::window::next_input());
                 let ints = |v: Vec<i64>| Value::array(v.into_iter().map(Value::Int).collect());
                 let [x, y] = input.mouse.map(Value::Float);
                 Value::Tuple(Arc::new(vec![
@@ -749,6 +749,9 @@ impl Interpreter {
             }
             Extern::GameClose => {
                 game::window::close();
+                if let Some(warning) = game::record::end(|| a[0].to_string()) {
+                    eprintln!("warning: {warning}");
+                }
                 Value::Unit
             }
             // ---------- std.fs ----------

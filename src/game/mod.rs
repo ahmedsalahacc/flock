@@ -7,6 +7,7 @@
 
 mod glyphs;
 mod paint;
+pub mod record;
 pub(crate) mod render;
 mod scene;
 pub mod window;

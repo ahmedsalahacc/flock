@@ -221,6 +221,9 @@ pub struct Checker {
     /// The functions given to `shared.update` and `update_get`, for
     /// `check_updates`.
     updates: Vec<(ExprKind, Span)>,
+    /// The `update` functions given to `game.run` and `run_steps`, for
+    /// `check_recorded`.
+    game_updates: Vec<(ExprKind, Span)>,
     /// Every named function some `pod[...]` call runs (for `flock bench` and
     /// `check_windows`), and where.
     pod_fns: Vec<(u32, Span)>,
@@ -330,6 +333,7 @@ impl Checker {
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
             updates: Vec::new(),
+            game_updates: Vec::new(),
             pod_fns: Vec::new(),
             gpu_fns: HashMap::new(),
             prechecked: None,
@@ -1966,18 +1970,24 @@ impl Checker {
         self.compile_gpu_calls()?;
         self.check_updates()?;
         self.check_windows()?;
+        self.check_recorded()?;
         Ok(CheckOutput { main })
     }
 
-    /// `shared.update(s, f)`: `f` is checked at the end, when every function
-    /// it calls is known.
+    /// `shared.update(s, f)` and `game.run(w, s, f, d)`: `f` is checked at the
+    /// end, when every function it calls is known.
     fn note_update(&mut self, callee: &Expr, args: &[Expr], span: Span) {
-        if let ExprKind::Var { name, .. } = &callee.kind {
-            if let "std.shared.update" | "std.shared.update_get" = self.global_name(name).as_str() {
-                if let Some(f) = args.get(1) {
-                    self.updates.push((f.kind.clone(), span));
-                }
+        let ExprKind::Var { name, .. } = &callee.kind else {
+            return;
+        };
+        match (self.global_name(name).as_str(), args) {
+            ("std.shared.update" | "std.shared.update_get", [_, f, ..]) => {
+                self.updates.push((f.kind.clone(), span));
             }
+            ("std.game.run" | "std.game.run_steps", [_, _, f, _]) if self.module.is_none() => {
+                self.game_updates.push((f.kind.clone(), span));
+            }
+            _ => {}
         }
     }
 
@@ -2006,6 +2016,42 @@ impl Checker {
                         "the update is at line {}",
                         crate::modules::line_text(span)
                     ));
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// With `flock run --record`, a game's `update` must give the same result
+    /// for the same input. Found here when the code shows the function; a
+    /// replay that ends differently gives a warning too.
+    fn check_recorded(&mut self) -> CResult<()> {
+        for (f, span) in std::mem::take(&mut self.game_updates) {
+            if !crate::game::record::is_recording() {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let found = match &f {
+                ExprKind::Lambda(def) => self.effect_in(def, &mut seen),
+                ExprKind::Var {
+                    res: Res::Global(g),
+                    ..
+                } => self.effect_of(*g, &mut seen),
+                _ => None,
+            };
+            if let Some((what, effect, at)) = found {
+                let why = match effect {
+                    crate::builtins::Effect::Io => "it reaches the outside world",
+                    _ => "its result changes from run to run",
+                };
+                let mut e = FlockError::check(
+                    format!("this game can't be recorded: its `update` uses {what}, and {why}"),
+                    at,
+                );
+                if at.line != span.line {
+                    let line = crate::modules::line_text(span);
+                    e.notes.push(format!("the game runs at line {line}"));
                 }
                 return Err(e);
             }
@@ -2135,11 +2181,19 @@ impl Checker {
         slot: u32,
         seen: &mut HashSet<u32>,
     ) -> Option<(String, crate::builtins::Effect, Span)> {
-        use crate::builtins::Effect;
         if !seen.insert(slot) {
             return None;
         }
-        let def = self.fn_defs.get(&slot)?;
+        self.effect_in(self.fn_defs.get(&slot)?, seen)
+    }
+
+    /// The same for a function that may be a lambda.
+    fn effect_in(
+        &self,
+        def: &FnDef,
+        seen: &mut HashSet<u32>,
+    ) -> Option<(String, crate::builtins::Effect, Span)> {
+        use crate::builtins::Effect;
         let mut d = Defs {
             collect_calls: true,
             ..Defs::default()

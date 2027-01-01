@@ -160,7 +160,7 @@ pub fn run_steps[S](
     }
     show_frame(window, draw(s))
   }
-  close()
+  close(s)
   return s
 }
 
@@ -175,4 +175,4 @@ extern fn open(window: Window)
 // Waits until it's time for the next update.
 extern fn next_input() -> (int, [int], [int], [int], (float, float), float)
 extern fn show_frame(window: Window, shapes: [Shape])
-extern fn close()
+extern fn close[S](last: S)
