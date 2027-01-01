@@ -1,7 +1,7 @@
 // limit: 15s
 // Room for one message: the sender and the reader each wait for the other at
 // nearly every message, but only for a moment. Sleeping each time took about
-// 25 µs a message on Linux.
+// 25 µs a message on Linux. (On Windows it was fast enough to pass.)
 import std.mailbox
 
 fn send_all(box: Mailbox[int], n: int) {

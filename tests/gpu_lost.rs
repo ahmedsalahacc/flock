@@ -2,7 +2,6 @@
 //! #91). In a test binary of its own, with one test at a time, because the
 //! whole process shares the GPU.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -59,10 +58,10 @@ fn later_calls_use_a_new_gpu() {
         for _ in 0..3 {
             run(s, "assert(await pod[gpu] total(xs) == 499500.0)");
             run(s, "assert((await pod[gpu] twice(xs))[7] == 14.0)");
-            let before = gpu().unwrap();
+            let before = Arc::downgrade(&gpu().unwrap());
             lose_gpu(false);
             run(s, "assert(await pod[gpu] total(xs) == 499500.0)");
-            assert!(!Arc::ptr_eq(&before, &gpu().unwrap()));
+            assert_eq!(before.strong_count(), 0);
         }
         // A result that was read back before is a value like any other.
         run(s, "let ys = await pod[gpu] twice(xs)");
@@ -91,15 +90,33 @@ fn results_on_the_lost_gpu_are_errors() {
     });
 }
 
+/// With DX12 a lost GPU can't be opened again while anything holds on to it.
+/// Here: kernels, copies of arrays, and a result that nobody has awaited.
+#[test]
+fn nothing_holds_on_to_the_lost_gpu() {
+    let Some(_turn) = turn() else { return };
+    with_session(|s| {
+        run(s, "let kept = pod[gpu] twice(xs)");
+        std::thread::sleep(Duration::from_millis(500));
+        let now = gpu().unwrap();
+        let (before, name) = (Arc::downgrade(&now), now.info.name.clone());
+        drop(now);
+        lose_gpu(false);
+        run(s, "assert(await pod[gpu] total(xs) == 499500.0)");
+        assert_eq!(before.strong_count(), 0);
+        assert_eq!(gpu().unwrap().info.name, name);
+        run(s, "assert(await kept else [f32(5)] == [f32(5)])");
+    });
+}
+
 /// While several pods use it: each result is right or an error, and it all
 /// works afterwards.
 #[test]
 fn losing_it_while_pods_use_it() {
     let Some(_turn) = turn() else { return };
-    let stop = Arc::new(AtomicBool::new(false));
-    let ended = stop.clone();
+    // A few times only: opening a GPU can take 0.2 s.
     let loser = std::thread::spawn(move || {
-        while !ended.load(Ordering::Relaxed) {
+        for _ in 0..10 {
             lose_gpu(true);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -119,7 +136,6 @@ fn losing_it_while_pods_use_it() {
 let lost = fold(map(0..4, (k) => pod[thread] steps(k)), 0, (a, p) => a + await p)",
         );
     });
-    stop.store(true, Ordering::Relaxed);
     loser.join().unwrap();
     with_session(|s| run(s, "assert(await pod[gpu] total(xs) == 499500.0)"));
 }
