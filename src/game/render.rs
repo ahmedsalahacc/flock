@@ -480,7 +480,16 @@ impl OnGpu {
         let size = size.map(|n| n.min(most));
         if [self.config.width, self.config.height] != size {
             [self.config.width, self.config.height] = size;
-            self.surface.configure(&self.device, &self.config);
+            guarded(&self.device, || {
+                self.surface.configure(&self.device, &self.config);
+                Ok(())
+            })?;
+            // That isn't an error if the GPU is lost, but the next call panics
+            // then. wgpu says so when it's asked.
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            if self.is_lost() {
+                return Ok(false);
+            }
         }
         let texture = match self.surface.get_current_texture() {
             Success(texture) => texture,
