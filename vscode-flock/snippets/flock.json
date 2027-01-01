@@ -134,6 +134,141 @@
     "body": "game.save_picture(${1:path}, ${2:window}, ${3:shapes})",
     "description": "save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]\n\nWrites what the window would show to a PNG file. Needs a GPU, but no screen. (needs import std.game)"
   },
+  "game.box": {
+    "prefix": "box",
+    "body": "game.box(${1:at}, ${2:size})",
+    "description": "box(at: Vec2, size: Vec2) -> Box\n\nA Box from its top left corner and its width and height. (needs import std.game)"
+  },
+  "game.ball": {
+    "prefix": "ball",
+    "body": "game.ball(${1:center}, ${2:radius})",
+    "description": "ball(center: Vec2, radius: float) -> Ball\n\nA Ball from its center and radius. (needs import std.game)"
+  },
+  "game.overlaps": {
+    "prefix": "overlaps",
+    "body": "game.overlaps(${1:a}, ${2:b})",
+    "description": "overlaps(a: Box, b: Box) -> bool\n\nWhether two boxes overlap (only touching is false). (needs import std.game)"
+  },
+  "game.overlaps_ball": {
+    "prefix": "overlaps_ball",
+    "body": "game.overlaps_ball(${1:a}, ${2:b})",
+    "description": "overlaps_ball(a: Box, b: Ball) -> bool\n\nWhether a box and a ball overlap (only touching is false). (needs import std.game)"
+  },
+  "game.balls_overlap": {
+    "prefix": "balls_overlap",
+    "body": "game.balls_overlap(${1:a}, ${2:b})",
+    "description": "balls_overlap(a: Ball, b: Ball) -> bool\n\nWhether two balls overlap (only touching is false). (needs import std.game)"
+  },
+  "game.in_box": {
+    "prefix": "in_box",
+    "body": "game.in_box(${1:point}, ${2:b})",
+    "description": "in_box(point: Vec2, b: Box) -> bool\n\nWhether a point is in a box. The left and top edges are in it, the right and bottom ones aren't. (needs import std.game)"
+  },
+  "game.in_ball": {
+    "prefix": "in_ball",
+    "body": "game.in_ball(${1:point}, ${2:b})",
+    "description": "in_ball(point: Vec2, b: Ball) -> bool\n\nWhether a point is in a ball (not when it's just on the edge). (needs import std.game)"
+  },
+  "game.way_out": {
+    "prefix": "way_out",
+    "body": "game.way_out(${1:a}, ${2:wall})",
+    "description": "way_out(a: Box, wall: Box) -> Vec2\n\nThe shortest move that takes box `a` out of `wall`, or (0, 0) if they don't overlap: `a.at = add(a.at, a.way_out(wall))`. (needs import std.game)"
+  },
+  "game.ball_way_out": {
+    "prefix": "ball_way_out",
+    "body": "game.ball_way_out(${1:b}, ${2:wall})",
+    "description": "ball_way_out(b: Ball, wall: Box) -> Vec2\n\nThe shortest move that takes a ball out of `wall`, or (0, 0) if they don't overlap. (needs import std.game)"
+  },
+  "game.every": {
+    "prefix": "every",
+    "body": "game.every(${1:seconds})",
+    "description": "every(seconds: float) -> Timer\n\nA timer that goes off every `seconds`. With 0 or less it goes off once in every `tick`. (needs import std.game)"
+  },
+  "game.after": {
+    "prefix": "after",
+    "body": "game.after(${1:seconds})",
+    "description": "after(seconds: float) -> Timer\n\nA timer that goes off one time, after `seconds`. With 0 or less it goes off in the first `tick`. (needs import std.game)"
+  },
+  "game.tick": {
+    "prefix": "tick",
+    "body": "game.tick(${1:t}, ${2:dt})",
+    "description": "tick(t: Timer, dt: float) -> (Timer, int)\n\nThe timer `dt` seconds later, and how often it went off in that time: `let (t, times) = t.tick(dt)`. (needs import std.game)"
+  },
+  "game.progress": {
+    "prefix": "progress",
+    "body": "game.progress(${1:t})",
+    "description": "progress(t: Timer) -> float\n\nHow far along a timer is, from 0.0 to 1.0. One made with `every` starts again each time it goes off. (needs import std.game)"
+  },
+  "game.done": {
+    "prefix": "done",
+    "body": "game.done(${1:t})",
+    "description": "done(t: Timer) -> bool\n\nWhether a timer made with `after` has gone off (one made with `every` is never done). (needs import std.game)"
+  },
+  "game.tile_map": {
+    "prefix": "tile_map",
+    "body": "game.tile_map(${1:rows}, ${2:tile_size})",
+    "description": "tile_map(rows: [str], tile_size: float) -> TileMap\n\nA TileMap from text, one string per row. Shorter rows get spaces at the end. `tile_size` must be above 0. (needs import std.game)"
+  },
+  "game.map_size": {
+    "prefix": "map_size",
+    "body": "game.map_size(${1:m})",
+    "description": "map_size(m: TileMap) -> Vec2\n\nThe width and height of the whole map. (needs import std.game)"
+  },
+  "game.tile": {
+    "prefix": "tile",
+    "body": "game.tile(${1:m}, ${2:cell})",
+    "description": "tile(m: TileMap, cell: (int, int)) -> Option[str]\n\nThe tile in a cell, or None outside the map: `m.tile(cell) == Some(\"#\")`. (needs import std.game)"
+  },
+  "game.tile_at": {
+    "prefix": "tile_at",
+    "body": "game.tile_at(${1:m}, ${2:position})",
+    "description": "tile_at(m: TileMap, position: Vec2) -> Option[str]\n\nThe tile at a position, or None outside the map. (needs import std.game)"
+  },
+  "game.set_tile": {
+    "prefix": "set_tile",
+    "body": "game.set_tile(${1:m}, ${2:cell}, ${3:new_tile})",
+    "description": "set_tile(m: TileMap, cell: (int, int), new_tile: str) -> TileMap\n\nThe map with another tile in one cell. Outside the map, nothing changes. `new_tile` must be one character. (needs import std.game)"
+  },
+  "game.cells_of": {
+    "prefix": "cells_of",
+    "body": "game.cells_of(${1:m}, ${2:wanted})",
+    "description": "cells_of(m: TileMap, wanted: str) -> [(int, int)]\n\nThe cells that hold `wanted`, row by row. (needs import std.game)"
+  },
+  "game.cell_at": {
+    "prefix": "cell_at",
+    "body": "game.cell_at(${1:m}, ${2:position})",
+    "description": "cell_at(m: TileMap, position: Vec2) -> (int, int)\n\nThe cell at a position. Outside the map it gives the cell that would be there, such as (-1, 0). (needs import std.game)"
+  },
+  "game.corner_of": {
+    "prefix": "corner_of",
+    "body": "game.corner_of(${1:m}, ${2:cell})",
+    "description": "corner_of(m: TileMap, cell: (int, int)) -> Vec2\n\nThe position of a cell's top left corner. (needs import std.game)"
+  },
+  "game.middle_of": {
+    "prefix": "middle_of",
+    "body": "game.middle_of(${1:m}, ${2:cell})",
+    "description": "middle_of(m: TileMap, cell: (int, int)) -> Vec2\n\nThe position of a cell's middle. (needs import std.game)"
+  },
+  "game.box_of": {
+    "prefix": "box_of",
+    "body": "game.box_of(${1:m}, ${2:cell})",
+    "description": "box_of(m: TileMap, cell: (int, int)) -> Box\n\nA cell as a Box. (needs import std.game)"
+  },
+  "game.cells_in": {
+    "prefix": "cells_in",
+    "body": "game.cells_in(${1:m}, ${2:b})",
+    "description": "cells_in(m: TileMap, b: Box) -> [(int, int)]\n\nThe cells of the map that a box overlaps, row by row (not the ones it only touches). (needs import std.game)"
+  },
+  "game.move_box": {
+    "prefix": "move_box",
+    "body": "game.move_box(${1:m}, ${2:b}, ${3:by}, ${4:solid})",
+    "description": "move_box(m: TileMap, b: Box, by: Vec2, solid: str) -> Moved\n\nMoves a box by `by`, first sideways and then up or down, and stops it at the first solid tile, at any speed. Each character of `solid` is a solid tile; outside the map nothing is solid. (needs import std.game)"
+  },
+  "game.tile_shapes": {
+    "prefix": "tile_shapes",
+    "body": "game.tile_shapes(${1:m}, ${2:shapes_of})",
+    "description": "tile_shapes(m: TileMap, shapes_of: fn(str, Box) -> [Shape]) -> [Shape]\n\nThe shapes of the whole map, for `draw`. `shapes_of(tile, box)` gives the shapes of one tile, and `box` is where it is. (needs import std.game)"
+  },
   "io.print": {
     "prefix": "print",
     "body": "io.print(${1:text})",
