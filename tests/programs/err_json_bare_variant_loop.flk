@@ -1,0 +1,6 @@
+// Known even later: the elements of a value whose type comes from the call.
+import std.json
+let nulls = (rs) => {
+  for r in rs { match r { Ok(Null) => show("null!"), _ => show("other") } }
+}
+nulls([json.parse("true"), json.parse("null")])

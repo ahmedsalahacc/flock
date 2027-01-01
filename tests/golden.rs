@@ -178,6 +178,21 @@ fn fix_repl_module_error_line() {
     );
 }
 
+// Issue #108: the lambda's type is settled by a later entry.
+#[test]
+fn repl_bare_variant_of_another_module() {
+    let input = "import std.mailbox\nlet box: Mailbox[int] = mailbox.new(1)\n\
+                 let f = (r) => match r { Err(Full) => \"full\", _ => \"other\" }\n\
+                 let g = (r) => match r { Err(why) => \"{why}\", _ => \"fine\" }\n\
+                 f(box.try_send(1))\ng(box.try_send(1))\nf(box.try_send(1))\n";
+    for (shown, errors) in repl_with_each_engine(input) {
+        assert_eq!(shown, ["\"fine\""], "{errors}");
+        let error = "`Full` is a variant of `std.mailbox.SendError`: write `mailbox.Full`\n \
+                     --> <repl>:3:30\n";
+        assert_eq!(errors.matches(error).count(), 2, "{errors}");
+    }
+}
+
 // Issue #109: an error inside a function from an earlier entry was shown with
 // the text of the current one. Lines are numbered from the first entry on, also
 // after an entry that failed and in notes.

@@ -1,0 +1,5 @@
+error[check]: `Full` is a variant of `std.mailbox.SendError`: write `mailbox.Full`
+ --> tests/programs/err_mailbox_bare_variant_lambda.flk:5:50
+  |
+5 | let sent = (r) => match r { Ok(_) => "sent", Err(Full) => "full" }
+  |                                                  ^^^^
