@@ -71,7 +71,7 @@ enum Now {
     /// There never was one that works.
     Failed(String),
     /// This one was lost, and no other one has been opened since.
-    Lost(Before),
+    Lost(Box<Before>),
 }
 
 /// What's known about a lost GPU.
@@ -311,11 +311,11 @@ pub fn gpu() -> Result<Arc<Gpu>, String> {
         Now::Open(gpu) => {
             let (info, number, last) = (gpu.info.clone(), gpu.number, Arc::downgrade(gpu));
             let since = Instant::now();
-            *now = Now::Lost(Before {
+            *now = Now::Lost(Box::new(Before {
                 info,
                 number,
                 since,
-            });
+            }));
             // Calls on other threads find out soon too.
             blocking(|| {
                 while last.strong_count() > 0 && since.elapsed() < SAME_CARD {
