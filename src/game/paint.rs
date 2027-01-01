@@ -23,8 +23,8 @@ impl Vertex {
     pub fn bytes(&self) -> [u8; Vertex::BYTES] {
         let mut out = [0; Vertex::BYTES];
         let numbers = [self.at[0], self.at[1], self.uv[0], self.uv[1], self.mode];
-        for (to, n) in out.chunks_exact_mut(4).zip(numbers) {
-            to.copy_from_slice(&n.to_le_bytes());
+        for (to, n) in out.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+            *to = n.to_le_bytes();
         }
         out[20..].copy_from_slice(&self.color);
         out
