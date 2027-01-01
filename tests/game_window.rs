@@ -69,12 +69,13 @@ fn count(n: int) -> int {
         }
         // Each test on its own line, like the others.
         type Test = fn(&mut Session);
-        let tests: [(&str, Test); 6] = [
+        let tests: [(&str, Test); 7] = [
             ("a_game_runs_60_times_a_second", speed),
             ("keys_reach_update_once", keys),
             ("closing_the_window_ends_the_game", close),
             ("an_error_closes_the_window", error),
             ("a_lost_gpu_is_opened_again", lost),
+            ("a_gpu_lost_while_the_window_opens", lost_at_once),
             ("pods_and_the_window_lose_the_same_gpu", both_lost),
         ];
         for (name, test) in tests {
@@ -142,6 +143,23 @@ assert(\"{seen.released}\" == \"[Up, Space]\")",
     fn lost(s: &mut Session) {
         later(|| with_device(|d| d.destroy()));
         run(s, "assert(count(90) == 90)");
+    }
+
+    /// Before the first picture too: wgpu panics when it's asked for a picture
+    /// of a surface that it couldn't set up.
+    fn lost_at_once(s: &mut Session) {
+        let end = Instant::now() + Duration::from_millis(1500);
+        std::thread::spawn(move || {
+            while Instant::now() < end {
+                with_device(|d| d.destroy());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        for _ in 0..3 {
+            run(s, "assert(count(5) == 5)");
+        }
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        run(s, "assert(count(5) == 5)");
     }
 
     /// On Windows both use the card's one DX12 device: neither can open it
