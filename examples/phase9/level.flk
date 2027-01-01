@@ -1,0 +1,67 @@
+// A small level from text, with a player who stands on the floor. Writes level.png.
+import std.game
+import std.game.{Box, Shape}
+import std.vec.{vec2}
+
+let level = game.tile_map([
+  "....................",
+  "....................",
+  "..............o.o...",
+  ".............#####..",
+  "......o.............",
+  ".....###............",
+  "..@.......o.o.......",
+  "..........===.......",
+  "#..................#",
+  "####################",
+  "%%%%%%%%%%%%%%%%%%%%",
+], 32.0)
+
+let EARTH = game.rgb(120, 78, 50)
+
+// What one tile looks like. `b` is where it is.
+fn tile_shape(tile: str, b: Box) -> [Shape] {
+  return match tile {
+    "#" => [
+      game.Rect(b.at, b.size, EARTH),
+      game.Rect(b.at, vec2(b.size.x, 6.0), game.GREEN),
+    ],
+    "%" => [game.Rect(b.at, b.size, EARTH)],
+    "=" => [game.Rect(b.at, vec2(b.size.x, 12.0), game.ORANGE)],
+    "o" => [game.Circle(vec2(b.at.x + 16.0, b.at.y + 16.0), 9.0, game.YELLOW)],
+    _ => [],
+  }
+}
+
+fn player_shapes(b: Box) -> [Shape] {
+  let (x, y) = (b.at.x, b.at.y)
+  return [
+    game.Rect(b.at, b.size, game.RED),
+    game.Circle(vec2(x + 7.0, y + 11.0), 4.0, game.WHITE),
+    game.Circle(vec2(x + 17.0, y + 11.0), 4.0, game.WHITE),
+    game.Circle(vec2(x + 8.0, y + 11.0), 2.0, game.BLACK),
+    game.Circle(vec2(x + 18.0, y + 11.0), 2.0, game.BLACK),
+  ]
+}
+
+// The player starts at the `@`, and falls until the floor stops it.
+var player = game.box(level.corner_of(level.cells_of("@")[0]), vec2(24.0, 30.0))
+var fall = 0.0
+var on_floor = false
+while not on_floor {
+  fall = fall + 900.0 / 60.0
+  let moved = level.move_box(player, vec2(0.0, fall / 60.0), "#%=")
+  player = moved.box
+  on_floor = moved.on_floor
+}
+show("landed at", player.at.y + player.size.y)
+
+var window = game.window("Level", 640, 352)
+window.background = game.rgb(135, 200, 235)
+let coins = len(level.cells_of("o"))
+let shapes = level.tile_shapes(tile_shape) + player_shapes(player) +
+  [game.Text("coins left: {coins}", vec2(12.0, 8.0), 22.0, game.BLACK)]
+match game.save_picture("level.png", window, shapes) {
+  Ok(_) => show("saved level.png"),
+  Err(e) => show("no picture:", e),
+}

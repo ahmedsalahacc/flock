@@ -1,0 +1,55 @@
+// A box falls, lands, walks into a wall and stops there. Then it jumps over
+// the wall, and is stopped by it again on the way back. Pure, and the same on every machine: no GPU is used.
+import std.game
+import std.game.{Box, TileMap}
+import std.vec.{Vec2, vec2, scale}
+
+struct Player { box: Box, speed: Vec2, on_floor: bool }
+
+fn step(p: Player, level: TileMap, walk: float, jump: bool, dt: float) -> Player {
+  var fall = p.speed.y + 900.0 * dt
+  if jump and p.on_floor { fall = -400.0 }
+  let speed = vec2(walk, fall)
+  let moved = level.move_box(p.box, scale(speed, dt), "#")
+  let stopped = moved.on_floor or moved.on_ceiling
+  return Player {
+    box: moved.box,
+    speed: vec2(walk, if stopped { 0.0 } else { fall }),
+    on_floor: moved.on_floor,
+  }
+}
+
+fn line(what: str, n: int, p: Player) -> str {
+  return "{what:<6} {n:>3}  x {p.box.at.x:>6.2}  y {p.box.at.y:>6.2}  {if p.on_floor { "on the floor" } else { "in the air" }}"
+}
+
+let level = game.tile_map([
+  "##########",
+  "#        #",
+  "#        #",
+  "#     #  #",
+  "##########",
+], 32.0)
+
+fn play(what: str, steps: int, start: Player, walk: float, jump: bool) -> ([str], Player) {
+  var p = start
+  var lines: [str] = []
+  for n in 0..steps {
+    p = step(p, level, walk, jump and n == 0, 1.0 / 60.0)
+    for cell in level.cells_in(p.box) { assert(level.tile(cell) == Some(" ")) }
+    if n % 10 == 9 { lines.push(line(what, n + 1, p)) }
+  }
+  return (lines, p)
+}
+
+fn whole_game() -> [str] {
+  let start = Player { box: game.box(vec2(48.0, 40.0), vec2(20.0, 28.0)), speed: vec2(0.0, 0.0), on_floor: false }
+  let (fall, landed) = play("fall", 30, start, 0.0, false)
+  let (walk, at_wall) = play("walk", 70, landed, 120.0, false)
+  let (jump, over) = play("jump", 60, at_wall, 120.0, true)
+  let (back, _) = play("back", 20, over, -240.0, false)
+  return fall + walk + jump + back
+}
+let lines = whole_game()
+for l in lines { show(l) }
+assert(await pod[isolated] whole_game() == lines)
