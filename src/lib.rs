@@ -10,6 +10,11 @@ pub mod bench;
 pub mod builtins;
 pub mod check;
 pub mod error;
+#[cfg(feature = "game")]
+pub mod game;
+#[cfg(not(feature = "game"))]
+#[path = "game/without.rs"]
+pub mod game;
 pub mod gpu;
 pub mod interp;
 pub mod lexer;

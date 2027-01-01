@@ -270,6 +270,47 @@ One value that several pods change (see [Shared values](LANGUAGE.md#shared-value
 
 They're usually called as methods: `hits.update((n) => n + 1)`.
 
+## `std.game`
+
+2D games. So far it draws pictures to files; a window, keys and sound are next (see [ROADMAP](../ROADMAP.md)).
+
+You give a list of shapes, and Flock draws them on the GPU, in order: a later shape covers the ones before it. (0, 0) is the top left corner, and y grows downwards.
+
+```
+import std.game
+import std.vec.{vec2}
+
+let shapes = [
+  game.Circle(vec2(100.0, 60.0), 40.0, game.ORANGE),
+  game.Text("Hello", vec2(20.0, 120.0), 24.0, game.WHITE),
+]
+match game.save_picture("hello.png", game.window("Hello", 200, 160), shapes) {
+  Ok(_) => show("saved"),
+  Err(e) => show("no picture:", e),
+}
+```
+
+| Shape | Parts |
+|---|---|
+| `Rect(at, size, color)` | its top left corner, and its width and height as a `Vec2` |
+| `Circle(center, radius, color)` | |
+| `Line(from, to, width, color)` | `width` is how thick it is |
+| `Polygon(corners, color)` | an array of `Vec2`, in order. Corners can point inwards |
+| `Text(text, at, size, color)` | its top left corner, and the height of a line. `\n` starts a new line |
+
+| Function | What it does |
+|---|---|
+| `window(title, width, height)` | a `Window` with a black background; change it with `w.background = game.BLUE` |
+| `save_picture(path, window, shapes)` | writes what the window would show to a PNG file, as a `Result`. It needs a GPU (a software one is enough), but no screen |
+| `text_size(text, size)` | the width and height of a text, as a `Vec2`: to put it in the middle |
+| `rgb(r, g, b)`, `rgba(r, g, b, a)` | a `Color`, each part from 0 to 255. With `a` below 255 you can see through it |
+
+Colors with a name: `BLACK`, `WHITE`, `GRAY`, `RED`, `ORANGE`, `YELLOW`, `GREEN`, `BLUE`, `PURPLE`, `PINK`.
+
+Text uses a built-in font (Inter) with Latin, Greek and Cyrillic letters and some symbols such as `♥ → ✓`. Other characters, like emoji, are drawn as a box.
+
+A Flock built with `cargo build --no-default-features` has no `std.game`: these functions give an error.
+
 ## `std.pods`
 
 (`pod` is a keyword, so this module is `pods`.)
@@ -299,7 +340,7 @@ Every function has an **effect**, worked out by the checker from what it calls:
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
 | nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `shared.new`, `shared.read`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.save_picture`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

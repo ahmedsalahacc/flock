@@ -1,0 +1,36 @@
+// Every kind of shape, in every kind of place.
+import std.env
+import std.game
+import std.game.{Shape}
+import std.vec.{vec2}
+
+let half = game.rgba(255, 0, 0, 128)
+let arrow = [vec2(150.0, 20.0), vec2(190.0, 40.0), vec2(150.0, 60.0), vec2(162.0, 40.0)]
+let nothing = vec2(5.0, 5.0)
+let shapes: [Shape] = [
+  game.Rect(vec2(10.0, 10.0), vec2(40.0, 30.0), game.WHITE),
+  game.Rect(vec2(30.0, 20.0), vec2(40.0, 30.0), half),            // half see-through
+  game.Rect(vec2(70.0, 70.0), vec2(-20.0, -10.0), game.BLUE),     // the other way
+  game.Circle(vec2(110.0, 35.0), 25.0, game.GREEN),
+  game.Circle(vec2(0.0, 120.0), 20.0, game.YELLOW),               // partly outside
+  game.Polygon(arrow, game.ORANGE),
+  game.Line(vec2(10.0, 80.0), vec2(190.0, 100.0), 4.0, game.PINK),
+  game.Line(vec2(195.0, 5.0), vec2(195.0, 75.0), 1.0, game.WHITE),
+  game.Text("Flock: 3.5 €", vec2(30.0, 100.0), 24.0, game.WHITE),
+  game.Text("one\ntwo", vec2(160.0, 102.0), 14.0, half),
+  // Nothing to see.
+  game.Rect(nothing, vec2(0.0, 5.0), game.RED),
+  game.Circle(nothing, 0.0, game.RED),
+  game.Circle(nothing, -5.0, game.RED),
+  game.Line(nothing, nothing, 5.0, game.RED),
+  game.Polygon([], game.RED),
+  game.Polygon([nothing, vec2(20.0, 5.0)], game.RED),
+  game.Text("", nothing, 20.0, game.RED),
+  game.Text("none", nothing, 0.0, game.RED),
+]
+var window = game.window("shapes", 200, 140)
+window.background = game.rgb(20, 24, 48)
+match game.save_picture(env.args()[0], window, shapes) {
+  Ok(_) => {}
+  Err(e) => show(e)
+}

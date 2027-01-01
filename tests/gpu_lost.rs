@@ -109,6 +109,37 @@ fn nothing_holds_on_to_the_lost_gpu() {
     });
 }
 
+/// `std.game` draws with the same GPU, and keeps some things on it.
+#[test]
+#[cfg(feature = "game")]
+fn pictures_use_a_new_gpu() {
+    let Some(_turn) = turn() else { return };
+    with_session(|s| {
+        let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lost.png");
+        let picture = format!(
+            "match game.save_picture({file:?}, game.window(\"\", 50, 50), shapes) {{
+  Ok(_) => {{}}
+  Err(e) => assert(false)
+}}"
+        );
+        run(
+            s,
+            "import std.game\nimport std.vec.{vec2}
+let shapes = [game.Text(\"hi\", vec2(5.0, 5.0), 20.0, game.WHITE)]",
+        );
+        run(s, &picture);
+        let first = std::fs::read(&file).unwrap();
+        for _ in 0..2 {
+            let before = Arc::downgrade(&gpu().unwrap());
+            lose_gpu(false);
+            std::fs::remove_file(&file).unwrap();
+            run(s, &picture);
+            assert_eq!(before.strong_count(), 0);
+            assert!(std::fs::read(&file).unwrap() == first);
+        }
+    });
+}
+
 /// While several pods use it: each result is right or an error, and it all
 /// works afterwards.
 #[test]

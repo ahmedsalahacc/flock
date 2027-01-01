@@ -1,0 +1,13 @@
+// Pure, and the same on every machine: no GPU is used.
+import std.game
+
+fn sizes() -> [str] {
+  return map(["", "i", "WWW", "two\nlines", "a\tb"], (t) => {
+    let s = game.text_size(t, 20.0)
+    return "{s.x:.2} x {s.y:.2}"
+  })
+}
+show(sizes())
+assert(await pod[isolated] sizes() == sizes())
+show(game.text_size("x", 0.0).x, game.text_size("x", -5.0).x)
+show(game.text_size("ab", 40.0).x == game.text_size("ab", 20.0).x * 2.0)

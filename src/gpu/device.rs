@@ -40,6 +40,9 @@ pub struct Gpu {
     /// pods that start together with the same array upload it once.
     uploading: Mutex<()>,
     buffers: Arc<Pool>,
+    /// What `std.game` keeps on the GPU between pictures.
+    #[cfg(feature = "game")]
+    painter: Mutex<Option<crate::game::render::Painter>>,
     /// The kernels' constant inputs (see `Gpu::meta`), oldest first. They
     /// never change, so calls share them.
     metas: Mutex<VecDeque<(Meta, Arc<PoolBuffer>)>>,
@@ -391,6 +394,38 @@ fn reopen(before: &Before) -> Result<Gpu, String> {
 /// The start of an error message.
 const LOST: &str = "the GPU was lost (its driver restarted, or it was unplugged)";
 
+/// Lets `std.game` draw on the GPU. If the GPU is lost meanwhile, `draw` runs
+/// once more on the new one.
+#[cfg(feature = "game")]
+pub(crate) fn draw_with<T>(
+    draw: impl Fn(
+        &wgpu::Device,
+        &wgpu::Queue,
+        &mut Option<crate::game::render::Painter>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    let once = |gpu: &Gpu| {
+        let mut painter = lock(&gpu.painter);
+        let r = gpu.guarded(|| draw(&gpu.device, &gpu.queue, &mut painter));
+        if r.is_err() {
+            *painter = None; // it may be half done
+        }
+        r
+    };
+    let old = gpu()?;
+    let r = once(&old);
+    if !old.is_lost() {
+        return r;
+    }
+    drop((r, old)); // before opening a new one
+    let new = gpu()?;
+    let r = once(&new);
+    match new.is_lost() {
+        true => Err(LOST.into()),
+        false => r,
+    }
+}
+
 /// For tests: the device itself.
 #[doc(hidden)]
 pub fn with_device(f: impl FnOnce(&wgpu::Device)) {
@@ -468,6 +503,8 @@ fn open(adapter: &wgpu::Adapter, number: usize) -> Result<Gpu, String> {
         uploads: Mutex::new(UploadCache::default()),
         uploading: Mutex::default(),
         buffers: Pool::new(),
+        #[cfg(feature = "game")]
+        painter: Mutex::default(),
         metas: Mutex::default(),
         fill_reused: std::env::var_os("FLOCK_GPU_BUFFERS").is_some_and(|v| v == "nan"),
         queued: Mutex::new(Default::default()),

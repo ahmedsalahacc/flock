@@ -1,0 +1,18 @@
+// What can't be drawn is an error before the GPU is needed.
+import std.game
+import std.game.{Shape, Window}
+import std.vec.{vec2}
+
+fn try_it(w: Window, shapes: [Shape]) {
+  match game.save_picture("not_made.png", w, shapes) {
+    Ok(_) => show("saved?")
+    Err(e) => show(e)
+  }
+}
+let w = game.window("t", 10, 10)
+let c = game.Circle(vec2(1.0, 1.0), 1.0, game.RED)
+try_it(game.window("t", 0, 10), [])
+try_it(game.window("t", 10, 9000), [c])
+try_it(w, [c, game.Rect(vec2(0.0, 0.0 / 0.0), vec2(1.0, 1.0), game.RED)])
+try_it(w, [game.Circle(vec2(1.0, 1.0), 1.0 / 0.0, game.RED)])
+try_it(w, [c, c, game.Polygon([vec2(1.0, 1.0), vec2(0.0 - 1.0 / 0.0, 0.0)], game.RED)])

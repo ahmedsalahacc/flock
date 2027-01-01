@@ -1,0 +1,16 @@
+// A background that can't be seen stays so in the file. An odd width: the
+// GPU gives rows of a multiple of 64 pixels.
+import std.env
+import std.game
+import std.vec.{vec2}
+
+var window = game.window("", 71, 40)
+window.background = game.rgba(0, 0, 0, 0)
+let shapes = [
+  game.Circle(vec2(20.0, 20.0), 15.0, game.rgba(0, 120, 255, 255)),
+  game.Circle(vec2(50.0, 20.0), 15.0, game.rgba(0, 120, 255, 100)),
+]
+match game.save_picture(env.args()[0], window, shapes) {
+  Ok(_) => {}
+  Err(e) => show(e)
+}

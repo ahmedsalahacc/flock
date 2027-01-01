@@ -1,0 +1,44 @@
+// What std.game can draw so far, written to shapes.png.
+import std.game
+import std.game.{Color, Shape}
+import std.vec.{Vec2, vec2}
+
+let SKY = game.rgb(25, 30, 60)
+
+// `text` with its middle at `x`.
+fn centered(text: str, x: float, y: float, size: float, color: Color) -> Shape {
+  let width = game.text_size(text, size).x
+  return game.Text(text, vec2(x - width / 2.0, y), size, color)
+}
+
+fn ship(at: Vec2, color: Color) -> [Shape] {
+  let corners = [(0.0, -30.0), (22.0, 25.0), (0.0, 12.0), (-22.0, 25.0)]
+  return [
+    game.Circle(vec2(at.x, at.y + 22.0), 10.0, game.rgba(255, 160, 40, 160)),
+    game.Polygon(map(corners, (c) => vec2(at.x + c.0, at.y + c.1)), color),
+  ]
+}
+
+var shapes: [Shape] = []
+// Stars: every seventh is brighter.
+for i in 0..90 {
+  let at = vec2(float(i * 197 % 640), float(i * 89 % 360))
+  shapes.push(game.Circle(at, if i % 7 == 0 { 2.0 } else { 1.0 }, game.WHITE))
+}
+// A planet with a shadow you can see through.
+shapes.push(game.Circle(vec2(520.0, 110.0), 60.0, game.ORANGE))
+shapes.push(game.Circle(vec2(540.0, 125.0), 62.0, game.rgba(0, 0, 0, 90)))
+for s in ship(vec2(200.0, 230.0), game.BLUE) { shapes.push(s) }
+for s in ship(vec2(300.0, 190.0), game.PINK) { shapes.push(s) }
+shapes.push(game.Line(vec2(300.0, 155.0), vec2(470.0, 95.0), 3.0, game.YELLOW))
+shapes.push(game.Rect(vec2(20.0, 320.0), vec2(600.0, 20.0), game.rgba(255, 255, 255, 40)))
+shapes.push(game.Rect(vec2(20.0, 320.0), vec2(420.0, 20.0), game.GREEN))
+shapes.push(centered("Flock can draw", 320.0, 24.0, 44.0, game.WHITE))
+shapes.push(centered("♥ ♥ ♥   score 1,250", 320.0, 80.0, 20.0, game.YELLOW))
+
+var window = game.window("Shapes", 640, 360)
+window.background = SKY
+match game.save_picture("shapes.png", window, shapes) {
+  Ok(_) => show("saved shapes.png"),
+  Err(e) => show("no picture:", e),
+}

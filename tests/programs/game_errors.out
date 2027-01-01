@@ -1,0 +1,5 @@
+the window's width and height must be from 1 to 8192, not 0
+the window's width and height must be from 1 to 8192, not 9000
+shape 1, a `Rect`, has NaN as a position or size
+shape 0, a `Circle`, has inf as a position or size
+shape 2, a `Polygon`, has -inf as a position or size

@@ -10,6 +10,7 @@ use super::{check_circle, items, rt, Interpreter, Wait, R};
 use crate::array::{Array, View};
 use crate::builtins::Extern;
 use crate::error::Span;
+use crate::game::{self, Scene};
 use crate::mailbox::{CantSend, Mailbox};
 use crate::shared::Shared;
 use crate::value::{FutureCell, Key, Signal, Value};
@@ -697,6 +698,24 @@ impl Interpreter {
                 }
             }
 
+            // ---------- std.game ----------
+            Extern::GameMeasure => {
+                let size = game::text_size(text(&a[0]), float(&a[1]));
+                let [width, height] = size.map_err(|e| rt(e, span))?;
+                pair(Value::Float(width), Value::Float(height))
+            }
+            Extern::GameSavePicture => {
+                let path = text(&a[0]);
+                let saved = Scene::read(&a[1], &a[2])
+                    .and_then(|scene| game::picture(&scene))
+                    .and_then(|png| {
+                        blocking(|| std::fs::write(path, png)).map_err(|e| io_error(e, path))
+                    });
+                match saved {
+                    Ok(()) => self.ok(Value::Unit),
+                    Err(e) => self.err(Value::str(&e)),
+                }
+            }
             // ---------- std.fs ----------
             Extern::FsReadFile => match blocking(|| std::fs::read_to_string(text(&a[0]))) {
                 Ok(t) => self.ok(Value::str(&t)),
