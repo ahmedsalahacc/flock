@@ -208,6 +208,9 @@ impl Interpreter {
                 (None, true) => return Ok(None),
                 (None, false) => {}
             }
+            if m.message_soon() {
+                continue;
+            }
             self.waiter(span).wait(Wait::Message(m.clone()), |stuck| {
                 m.sleep_until_message(|| stuck.get().is_some())
             })?;
@@ -801,6 +804,9 @@ impl Interpreter {
                             return Err(rt(what, span));
                         }
                     };
+                    if m.room_soon() {
+                        continue;
+                    }
                     self.waiter(span).wait(Wait::Room(m.clone()), |stuck| {
                         m.sleep_until_room(|| stuck.get().is_some())
                     })?;
