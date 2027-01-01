@@ -43,23 +43,67 @@ pub struct View {
     pub picture: [u32; 2],
 }
 
+impl View {
+    /// As large as fits in the window without changing its shape, in the
+    /// middle. The rest of the window stays black.
+    pub fn fit(game: [u32; 2], window: [u32; 2]) -> View {
+        let [gw, gh] = game.map(|n| n.max(1) as f32);
+        let [w, h] = window.map(|n| n.max(1) as f32);
+        let scale = (w / gw).min(h / gh);
+        View {
+            scale,
+            offset: [
+                ((w - gw * scale) / 2.0).round(),
+                ((h - gh * scale) / 2.0).round(),
+            ],
+            picture: window,
+        }
+    }
+
+    /// The part of the window the game is in: left, top, width and height.
+    pub fn area(&self, game: [u32; 2]) -> [u32; 4] {
+        let [x, y] = self.offset.map(|n| n.max(0.0) as u32);
+        let size = |i: usize, start: u32| {
+            let size = (game[i] as f32 * self.scale).round() as u32;
+            size.min(self.picture[i].saturating_sub(start))
+        };
+        [x, y, size(0, x), size(1, y)]
+    }
+
+    /// From the window's pixels to the game's units.
+    pub fn back(&self, at: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|i| (at[i] - f64::from(self.offset[i])) / f64::from(self.scale))
+    }
+}
+
 struct Painter<'a> {
     view: View,
     atlas: &'a mut Atlas,
     out: Vec<Vertex>,
 }
 
-/// The scene's triangles, in the order to draw them. Characters that aren't in
-/// `atlas` yet are added to it.
-pub fn triangles(scene: &Scene, view: View, atlas: &mut Atlas) -> Result<Vec<Vertex>, String> {
+/// The scene's triangles, in the order to draw them. With `background`, that
+/// comes first. Characters that aren't in `atlas` yet are added to it.
+pub fn triangles(
+    scene: &Scene,
+    view: View,
+    background: bool,
+    atlas: &mut Atlas,
+) -> Result<Vec<Vertex>, String> {
+    let all = |p: &mut Painter| {
+        if background {
+            let size = [scene.width as f32, scene.height as f32];
+            p.shape(&Shape::Rect([0.0; 2], size, scene.background))?;
+        }
+        scene.shapes.iter().try_for_each(|s| p.shape(s))
+    };
     loop {
         let mut p = Painter {
             view,
             atlas,
             out: Vec::new(),
         };
-        let done = scene.shapes.iter().try_for_each(|s| p.shape(s));
-        match done {
+        match all(&mut p) {
             Ok(()) => return Ok(p.out),
             Err(Full) if atlas.can_grow() => atlas.grow(),
             // One more try: it can be full of characters from other frames.
@@ -70,7 +114,7 @@ pub fn triangles(scene: &Scene, view: View, atlas: &mut Atlas) -> Result<Vec<Ver
                     atlas,
                     out: Vec::new(),
                 };
-                return match scene.shapes.iter().try_for_each(|s| p.shape(s)) {
+                return match all(&mut p) {
                     Ok(()) => Ok(p.out),
                     Err(Full) => Err("too much text in too many sizes in one picture".into()),
                 };
@@ -282,6 +326,23 @@ mod tests {
     }
 
     #[test]
+    fn the_game_keeps_its_shape_in_any_window() {
+        let same = View::fit([800, 600], [800, 600]);
+        assert_eq!((same.scale, same.offset), (1.0, [0.0; 2]));
+        let wide = View::fit([800, 600], [2000, 1200]);
+        assert_eq!((wide.scale, wide.offset), (2.0, [200.0, 0.0]));
+        assert_eq!(wide.area([800, 600]), [200, 0, 1600, 1200]);
+        assert_eq!(wide.back([200.0, 0.0]), [0.0, 0.0]);
+        assert_eq!(wide.back([1000.0, 600.0]), [400.0, 300.0]);
+        let high = View::fit([800, 600], [400, 1000]);
+        assert_eq!(high.area([800, 600]), [0, 350, 400, 300]);
+        for window in [[1, 1], [3, 700], [701, 2], [0, 0]] {
+            let area = View::fit([800, 600], window).area([800, 600]);
+            assert!(area[0] + area[2] <= window[0] && area[1] + area[3] <= window[1]);
+        }
+    }
+
+    #[test]
     fn strange_polygons_end() {
         for corners in [
             vec![],
@@ -319,18 +380,18 @@ mod tests {
         let text = |s: &str, size| Shape::Text(s.into(), [0.0; 2], size, [255; 4]);
         let mut atlas = Atlas::new(64, 256);
         let all = ('a'..='z').collect::<String>();
-        let t = triangles(&text_scene(vec![text(&all, 30.0)]), VIEW, &mut atlas).unwrap();
+        let t = triangles(&text_scene(vec![text(&all, 30.0)]), VIEW, false, &mut atlas).unwrap();
         assert_eq!(t.len(), 26 * 6);
         assert!(atlas.side > 64);
         // Each size on its own fits, all of them don't.
         for size in 20..70 {
             let scene = text_scene(vec![text("abcdefg", size as f32)]);
-            let t = triangles(&scene, VIEW, &mut atlas).unwrap();
+            let t = triangles(&scene, VIEW, false, &mut atlas).unwrap();
             assert_eq!(t.len(), 7 * 6);
             assert!(t.iter().all(|v| v.uv[0] <= 1.0 && v.uv[1] <= 1.0));
         }
         assert_eq!(atlas.side, 256);
         let many = (20..70).map(|size| text(&all, size as f32)).collect();
-        assert!(triangles(&text_scene(many), VIEW, &mut atlas).is_err());
+        assert!(triangles(&text_scene(many), VIEW, false, &mut atlas).is_err());
     }
 }

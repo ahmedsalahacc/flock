@@ -55,10 +55,16 @@ jobs:
       # Windows has WARP built in, macOS has Metal.
       - name: Install a software GPU (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 xvfb libxkbcommon-x11-0
       - name: GPUs visible to Flock
         run: cargo run --locked -q -- gpus
-      - run: cargo test --locked
+      - name: Test
+        if: runner.os != 'Linux'
+        run: cargo test --locked
+      # With a virtual screen, for the windows of std.game.
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1400x1000x24" cargo test --locked
 
   doc:
     name: doc

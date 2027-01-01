@@ -239,6 +239,10 @@ functions! {
         // std.game
         GameMeasure "game.measure" Pure,
         GameSavePicture "game.save_picture" Io,
+        GameOpen "game.open" Io,
+        GameNextInput "game.next_input" Io,
+        GameShowFrame "game.show_frame" Io,
+        GameClose "game.close" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

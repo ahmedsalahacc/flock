@@ -272,9 +272,54 @@ They're usually called as methods: `hits.update((n) => n + 1)`.
 
 ## `std.game`
 
-2D games. So far it draws pictures to files; a window, keys and sound are next (see [ROADMAP](../ROADMAP.md)).
+2D games. Images, sound and recordings are next (see [ROADMAP](../ROADMAP.md)).
 
-You give a list of shapes, and Flock draws them on the GPU, in order: a later shape covers the ones before it. (0, 0) is the top left corner, and y grows downwards.
+A game is three things: a state, `update`, which gives the next state, and `draw`, which gives the shapes to show. `run` opens the window and calls them:
+
+```
+import std.game
+import std.game.{Input, Shape}
+import std.vec
+import std.vec.{Vec2, vec2}
+
+fn update(at: Vec2, input: Input, dt: float) -> Vec2 {
+  var speed = vec2(0.0, 0.0)
+  if input.is_held(game.Left) { speed.x = -300.0 }
+  if input.is_held(game.Right) { speed.x = 300.0 }
+  return vec.add(at, vec.scale(speed, dt))
+}
+
+fn draw(at: Vec2) -> [Shape] {
+  return [game.Circle(at, 20.0, game.YELLOW)]
+}
+
+fn main() {
+  let _ = game.run(game.window("Move me", 400, 300), vec2(200.0, 150.0), update, draw)
+}
+```
+
+- `update` runs 60 times a second, and `dt` is always 1/60. If the computer is too slow for a moment, up to 5 updates in a row make up for it; after that the game runs slower.
+- `draw` runs once for each picture.
+- The game sees the window in the size it asked for. If the player makes it larger, the picture grows with it and keeps its shape.
+- `run` gives the last state when the player closes the window. An error in the game closes it too.
+- Only the main program can run a game, not a pod. `update` can start pods.
+- See `examples/phase9/pong.flk` for a whole game.
+
+| Function | What it does |
+|---|---|
+| `run(window, state, update, draw)` | runs a game until its window is closed |
+| `run_steps(window, state, update, draw)` | the same, but `update` gives a `Step`: `go_on(state)`, or `stop(state)` to end the game |
+| `play(state, inputs, update)` | runs `update` once for each input, without a window: to test a game. Start from `NO_INPUT` |
+| `input.is_held(key)` | is the key down? |
+| `input.was_pressed(key)`, `input.was_released(key)` | did it go down, or up, just now? True for one update |
+
+`Input` also has `mouse` (where the mouse is, as a `Vec2`), `scroll`, and the lists `held`, `pressed` and `released`.
+
+Keys: `Left`, `Right`, `Up`, `Down`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Shift`, `Ctrl`, `Alt`, `A` to `Z`, `Num0` to `Num9`, and the mouse's `MouseLeft`, `MouseRight` and `MouseMiddle`. Letters go by their place on a US keyboard, so `W`, `A`, `S` and `D` are next to each other on every keyboard.
+
+### Drawing
+
+Flock draws the shapes on the GPU, in order: a later shape covers the ones before it. (0, 0) is the top left corner, and y grows downwards. A picture can also go to a file, without a window:
 
 ```
 import std.game
@@ -340,7 +385,7 @@ Every function has an **effect**, worked out by the checker from what it calls:
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
 | nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `shared.new`, `shared.read`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.save_picture`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.run`, `game.run_steps`, `game.save_picture`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

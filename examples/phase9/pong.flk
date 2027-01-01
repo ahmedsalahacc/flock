@@ -1,0 +1,107 @@
+// Pong against the computer. Up and Down (or W and S) move your paddle on the
+// left, Space starts again, Escape ends the game.
+import std.game
+import std.game.{Color, Input, Shape, Step}
+import std.math
+import std.vec
+import std.vec.{Vec2, vec2}
+
+let WIDTH = 800
+let HEIGHT = 600
+let PADDLE = vec2(16.0, 100.0)
+let BALL = 9.0
+let WIN = 5
+
+struct Pong {
+  left: float,       // the top of your paddle
+  right: float,      // and of the computer's
+  ball: Vec2,
+  speed: Vec2,
+  score: (int, int),
+}
+
+fn start() -> Pong {
+  return Pong {
+    left: 250.0, right: 250.0, ball: vec2(400.0, 300.0), speed: vec2(-320.0, 190.0), score: (0, 0),
+  }
+}
+
+fn over(g: Pong) -> bool { return max(g.score.0, g.score.1) == WIN }
+
+// A paddle's top, moved by `by` but never out of the window.
+fn slide(top: float, by: float) -> float {
+  return math.clamp(top + by, 0.0, float(HEIGHT) - PADDLE.y)
+}
+
+// The ball's speed after it hit a paddle: faster each time, and steeper far
+// from the paddle's middle.
+fn bounce(g: Pong, top: float) -> Vec2 {
+  let off = (g.ball.y - top - PADDLE.y / 2.0) / PADDLE.y
+  return vec2(0.0 - g.speed.x * 1.05, off * 700.0)
+}
+
+fn hits(ball: Vec2, top: float) -> bool {
+  return ball.y > top - BALL and ball.y < top + PADDLE.y + BALL
+}
+
+// The next ball, and the computer goes back to the middle.
+fn serve(g: Pong, score: (int, int), x: float) -> Pong {
+  var n = g
+  n.score = score
+  n.right = 250.0
+  n.ball = vec2(400.0, 300.0)
+  n.speed = vec2(x, if g.ball.y > 300.0 { -190.0 } else { 190.0 })
+  return n
+}
+
+fn update(g: Pong, input: Input, dt: float) -> Step[Pong] {
+  if input.was_pressed(game.Escape) { return game.stop(g) }
+  if over(g) { return game.go_on(if input.was_pressed(game.Space) { start() } else { g }) }
+  var n = g
+  if input.is_held(game.Up) or input.is_held(game.W) { n.left = slide(g.left, -420.0 * dt) }
+  if input.is_held(game.Down) or input.is_held(game.S) { n.left = slide(g.left, 420.0 * dt) }
+  // The computer follows the ball, but not as fast.
+  let want = g.ball.y - PADDLE.y / 2.0 - g.right
+  n.right = slide(g.right, math.clamp(want, -260.0 * dt, 260.0 * dt))
+
+  n.ball = vec.add(g.ball, vec.scale(g.speed, dt))
+  let bottom = float(HEIGHT) - BALL
+  if (n.ball.y < BALL and g.speed.y < 0.0) or (n.ball.y > bottom and g.speed.y > 0.0) {
+    n.speed.y = 0.0 - g.speed.y
+  }
+  // The paddles are 20 from the sides.
+  let near = 20.0 + PADDLE.x + BALL
+  let far = float(WIDTH) - near
+  if g.ball.x >= near and n.ball.x < near and hits(n.ball, n.left) { n.speed = bounce(n, n.left) }
+  if g.ball.x <= far and n.ball.x > far and hits(n.ball, n.right) { n.speed = bounce(n, n.right) }
+  if n.ball.x < 0.0 { return game.go_on(serve(n, (g.score.0, g.score.1 + 1), 320.0)) }
+  if n.ball.x > float(WIDTH) { return game.go_on(serve(n, (g.score.0 + 1, g.score.1), -320.0)) }
+  return game.go_on(n)
+}
+
+fn centered(text: str, y: float, size: float, color: Color) -> Shape {
+  let width = game.text_size(text, size).x
+  return game.Text(text, vec2((float(WIDTH) - width) / 2.0, y), size, color)
+}
+
+fn draw(g: Pong) -> [Shape] {
+  var shapes = map(0..15, (i) => game.Rect(vec2(398.0, float(i) * 40.0 + 10.0), vec2(4.0, 20.0), game.rgb(60, 66, 90)))
+  shapes.push(centered("{g.score.0}   {g.score.1}", 30.0, 64.0, game.WHITE))
+  shapes.push(game.Rect(vec2(20.0, g.left), PADDLE, game.YELLOW))
+  shapes.push(game.Rect(vec2(float(WIDTH) - 20.0 - PADDLE.x, g.right), PADDLE, game.BLUE))
+  if over(g) {
+    let text = if g.score.0 == WIN { "You win!" } else { "The computer wins" }
+    shapes.push(centered(text, 230.0, 48.0, game.WHITE))
+    shapes.push(centered("Space: again   Escape: end", 300.0, 22.0, game.GRAY))
+  } else {
+    shapes.push(game.Circle(g.ball, BALL, game.WHITE))
+  }
+  return shapes
+}
+
+fn main() {
+  var window = game.window("Pong", WIDTH, HEIGHT)
+  window.background = game.rgb(18, 20, 34)
+  let end = game.run_steps(window, start(), update, draw)
+  show("{end.score.0} : {end.score.1}")
+}

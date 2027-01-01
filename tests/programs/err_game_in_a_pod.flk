@@ -1,0 +1,7 @@
+import std.game
+
+fn show_it() -> int { return play() }
+fn play() -> int {
+  return game.run(game.window("t", 10, 10), 0, (s, input, dt) => s, (s) => [])
+}
+show(await pod[thread] show_it())

@@ -3,11 +3,13 @@
 //! A frame is a list of shapes, which are ordinary Flock values. `scene`
 //! reads them, `paint` turns them into triangles (with `glyphs` for the
 //! text), and `render` draws those on the GPU, the one that `pod[gpu]` uses.
+//! `window` shows them, and reads the keys and the mouse.
 
 mod glyphs;
 mod paint;
 pub(crate) mod render;
 mod scene;
+pub mod window;
 
 pub use glyphs::text_size;
 pub use scene::Scene;

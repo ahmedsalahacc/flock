@@ -684,31 +684,7 @@ impl Gpu {
     /// thread has its own error scopes, so a pod only sees its own errors.
     fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let _turn = self.turns.as_ref().map(lock);
-        let filters = [
-            wgpu::ErrorFilter::Validation,
-            wgpu::ErrorFilter::OutOfMemory,
-            wgpu::ErrorFilter::Internal,
-        ];
-        let scopes: Vec<wgpu::ErrorScopeGuard> = filters
-            .iter()
-            .map(|&filter| self.device.push_error_scope(filter))
-            .collect();
-        let result = f();
-        let mut error = None;
-        // Scopes are a stack: pop the last one pushed first.
-        for scope in scopes.into_iter().rev() {
-            if let Some(e) = pollster::block_on(scope.pop()) {
-                if matches!(e, wgpu::Error::OutOfMemory { .. }) {
-                    // Leave as much room as possible for the next call.
-                    self.buffers.clear();
-                }
-                error = Some(e);
-            }
-        }
-        match error {
-            Some(e) => Err(format!("the GPU reported an error: {e}")),
-            None => result,
-        }
+        guarded_or(&self.device, f, || self.buffers.clear())
     }
 
     /// Queues a call's work on the GPU, or only its uploads if the call
@@ -792,6 +768,72 @@ impl Gpu {
     pub(super) fn device(&self) -> &wgpu::Device {
         &self.device
     }
+}
+
+/// The same for a device that isn't a [`Gpu`]: a window's.
+#[cfg(feature = "game")]
+pub(crate) fn guarded<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    guarded_or(device, f, || {})
+}
+
+fn guarded_or<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> Result<T, String>,
+    out_of_memory: impl FnOnce(),
+) -> Result<T, String> {
+    let filters = [
+        wgpu::ErrorFilter::Validation,
+        wgpu::ErrorFilter::OutOfMemory,
+        wgpu::ErrorFilter::Internal,
+    ];
+    let scopes: Vec<wgpu::ErrorScopeGuard> = filters
+        .iter()
+        .map(|&filter| device.push_error_scope(filter))
+        .collect();
+    let result = f();
+    let mut error = None;
+    // Scopes are a stack: pop the last one pushed first.
+    for scope in scopes.into_iter().rev() {
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            error = Some(e);
+        }
+    }
+    match error {
+        Some(e) => {
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                // Leave as much room as possible for the next call.
+                out_of_memory();
+            }
+            Err(format!("the GPU reported an error: {e}"))
+        }
+        None => result,
+    }
+}
+
+/// The GPU that draws in a window: the one `FLOCK_GPU` names, like
+/// `pod[gpu]`, or another one if that can't.
+#[cfg(feature = "game")]
+pub(crate) fn for_window(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface,
+) -> Result<wgpu::Adapter, String> {
+    let (mut list, _) = listed(instance);
+    let infos: Vec<wgpu::AdapterInfo> = list.iter().map(|a| a.get_info()).collect();
+    if disabled() {
+        return Err("there's no GPU: disabled by FLOCK_GPU=off".into());
+    }
+    let mut order = Choice::from_env().candidates(&infos).unwrap_or_default();
+    order.extend(0..list.len());
+    let found = order.into_iter().find(|&i| {
+        let can = surface.get_capabilities(&list[i]);
+        !can.formats.is_empty() && !can.present_modes.is_empty()
+    });
+    found
+        .map(|i| list.swap_remove(i))
+        .ok_or_else(|| "no GPU can draw in a window here".into())
 }
 
 /// Locks something another pod may hold while it waits for the GPU or copies

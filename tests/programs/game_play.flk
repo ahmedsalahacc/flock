@@ -1,0 +1,34 @@
+// A game without a window: `play` gives it the inputs.
+import std.game
+import std.game.{Input}
+import std.vec.{vec2}
+
+struct Walk { x: float, jumps: int, clicks: [(float, float)], log: [str] }
+
+fn update(w: Walk, input: Input, dt: float) -> Walk {
+  var n = w
+  if input.is_held(game.Right) or input.is_held(game.D) { n.x = w.x + 60.0 * dt }
+  if input.was_pressed(game.Space) { n.jumps = w.jumps + 1 }
+  if input.was_pressed(game.MouseLeft) { n.clicks.push((input.mouse.x, input.mouse.y)) }
+  for k in input.released { n.log.push("{k} up") }
+  return n
+}
+fn with_keys(held: [game.Key], pressed: [game.Key], released: [game.Key]) -> Input {
+  var i = game.NO_INPUT
+  i.held = held
+  i.pressed = pressed
+  i.released = released
+  i.mouse = vec2(3.0, 4.0)
+  return i
+}
+
+let walk = with_keys([game.Right], [], [])
+let jump = with_keys([game.Right, game.Space], [game.Space], [])
+let click = with_keys([game.D, game.MouseLeft], [game.MouseLeft], [game.Space])
+let end = game.play(
+  Walk { x: 0.0, jumps: 0, clicks: [], log: [] },
+  [walk, walk, jump, walk, click, game.NO_INPUT, game.NO_INPUT],
+  update,
+)
+show(end.x, end.jumps, end.clicks, end.log)
+show(game.go_on(1), game.stop("end").quit)

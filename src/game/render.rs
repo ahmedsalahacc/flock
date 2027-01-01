@@ -1,11 +1,15 @@
 //! Triangles to pixels, on the GPU.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+
+use winit::event_loop::OwnedDisplayHandle;
+use winit::window::Window;
 
 use super::glyphs::Atlas;
 use super::paint::{triangles, Vertex, View};
 use super::scene::{Color, Scene};
-use crate::gpu::device::draw_with;
+use crate::gpu::device::{draw_with, for_window, guarded};
 use crate::interp::pool::blocking;
 
 /// Pixels of a picture that is read back. Not one of the `Srgb` formats:
@@ -48,9 +52,13 @@ fn pixel(c: Corner) -> @location(0) vec4f {
 }
 ";
 
-/// What stays on the GPU between pictures. It's kept inside the `Gpu`, so it
-/// goes when that is lost.
+/// What stays on the GPU between pictures, for pictures of one format. The
+/// one for `save_picture` is kept inside the `Gpu`, so it goes when that is
+/// lost.
 pub struct Painter {
+    format: wgpu::TextureFormat,
+    /// The picture with all its samples, to use again for the next one.
+    smooth: Option<([u32; 2], wgpu::TextureView)>,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     atlas: Atlas,
@@ -59,7 +67,7 @@ pub struct Painter {
 }
 
 impl Painter {
-    fn new(device: &wgpu::Device) -> Painter {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("game"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -91,7 +99,7 @@ impl Painter {
                 entry_point: Some("pixel"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: PICTURE,
+                    format,
                     blend: Some(over),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -105,6 +113,8 @@ impl Painter {
             ..Default::default()
         });
         Painter {
+            format,
+            smooth: None,
             pipeline,
             sampler,
             atlas: Atlas::new(512, device.limits().max_texture_dimension_2d.min(4096)),
@@ -158,7 +168,8 @@ impl Painter {
         group.clone()
     }
 
-    /// Draws the scene into `target`.
+    /// Draws the scene into `target`. Outside the game's part of it, it's
+    /// black.
     fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -168,15 +179,20 @@ impl Painter {
         target: &wgpu::TextureView,
         enc: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
-        let triangles = triangles(scene, view, &mut self.atlas)?;
+        let area = view.area([scene.width, scene.height]);
+        let bars = area[2..] != view.picture;
+        let triangles = triangles(scene, view, bars, &mut self.atlas)?;
         let characters = self.upload(device, queue);
-        let smooth = texture(
-            device,
-            view.picture,
-            SAMPLES,
-            PICTURE,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
+        if self
+            .smooth
+            .as_ref()
+            .is_none_or(|(size, _)| *size != view.picture)
+        {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let smooth = texture(device, view.picture, SAMPLES, self.format, usage);
+            let smooth = smooth.create_view(&Default::default());
+            self.smooth = Some((view.picture, smooth));
+        }
         let bytes = triangles.len() * Vertex::BYTES;
         let most = device.limits().max_buffer_size;
         if bytes as u64 > most {
@@ -199,17 +215,21 @@ impl Painter {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &smooth.create_view(&Default::default()),
+                view: &self.smooth.as_ref().expect("just made").1,
                 depth_slice: None,
                 resolve_target: Some(target),
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(background(scene.background)),
+                    load: wgpu::LoadOp::Clear(match bars {
+                        true => wgpu::Color::BLACK,
+                        false => background(scene.background),
+                    }),
                     store: wgpu::StoreOp::Discard,
                 },
             })],
             ..Default::default()
         });
         if let Some(corners) = &corners {
+            pass.set_scissor_rect(area[0], area[1], area[2], area[3]);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &characters, &[]);
             pass.set_vertex_buffer(0, corners.slice(..));
@@ -261,7 +281,7 @@ fn background(c: Color) -> wgpu::Color {
 /// The scene's pixels, row by row: red, green, blue and alpha.
 pub fn picture(scene: &Scene) -> Result<Vec<u8>, String> {
     draw_with(|device, queue, painter| {
-        let painter = painter.get_or_insert_with(|| Painter::new(device));
+        let painter = painter.get_or_insert_with(|| Painter::new(device, PICTURE));
         let size = [scene.width, scene.height];
         let texture = texture(
             device,
@@ -322,4 +342,176 @@ pub fn picture(scene: &Scene) -> Result<Vec<u8>, String> {
         }
         Ok(pixels)
     })
+}
+
+/// A window's surface and the GPU that draws on it. It has a device of its
+/// own: the one of `pod[gpu]` may not be able to draw in windows.
+pub struct Canvas {
+    /// What the GPU can take away. `None` after it was lost.
+    gpu: Option<OnGpu>,
+    display: OwnedDisplayHandle,
+    window: Arc<Window>,
+}
+
+struct OnGpu {
+    painter: Painter,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
+}
+
+impl Canvas {
+    pub fn new(display: OwnedDisplayHandle, window: Arc<Window>) -> Result<Canvas, String> {
+        let gpu = Some(OnGpu::new(&display, &window)?);
+        Ok(Canvas {
+            gpu,
+            display,
+            window,
+        })
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn with_device(&self, f: fn(&wgpu::Device)) {
+        if let Some(gpu) = &self.gpu {
+            f(&gpu.device);
+        }
+    }
+
+    /// In pixels.
+    pub fn size(&self) -> [u32; 2] {
+        self.window.inner_size().into()
+    }
+
+    /// Shows the scene. Waits for the screen, so this can't run faster than
+    /// it shows pictures.
+    pub fn draw(&mut self, scene: &Scene) -> Result<(), String> {
+        let size = self.size();
+        if size.contains(&0) {
+            return Ok(()); // as small as can be: nothing to see
+        }
+        for _ in 0..3 {
+            if self.gpu.as_ref().is_some_and(OnGpu::is_lost) {
+                // Let go of it first: see `gpu` in gpu/device.rs.
+                self.gpu = None;
+            }
+            if self.gpu.is_none() {
+                match OnGpu::new(&self.display, &self.window) {
+                    Ok(gpu) => self.gpu = Some(gpu),
+                    Err(_) => {
+                        // Its driver may still be starting.
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        continue;
+                    }
+                }
+            }
+            let gpu = self.gpu.as_mut().expect("just opened");
+            match gpu.draw(scene, size) {
+                Ok(true) => {
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(_) if gpu.is_lost() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Not now: the next picture may work.
+        Ok(())
+    }
+}
+
+impl OnGpu {
+    fn new(display: &OwnedDisplayHandle, window: &Arc<Window>) -> Result<OnGpu, String> {
+        let handle = Box::new(display.clone());
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_with_display_handle_from_env(handle),
+        );
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| e.to_string())?;
+        let adapter = for_window(&instance, &surface)?;
+        let desc = wgpu::DeviceDescriptor {
+            label: Some("flock window"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+        device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
+        let lost = Arc::new(AtomicBool::new(false));
+        let said = lost.clone();
+        device.set_device_lost_callback(move |_, _| said.store(true, Ordering::Release));
+        let can = surface.get_capabilities(&adapter);
+        let mut config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("this GPU can't draw in the window")?;
+        // See `PICTURE`.
+        let plain = config.format.remove_srgb_suffix();
+        if can.formats.contains(&plain) {
+            config.format = plain;
+        } else if plain != config.format {
+            config.view_formats = vec![plain];
+        }
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        config.desired_maximum_frame_latency = 1; // keys are seen sooner
+        config.width = 0; // not configured yet
+        Ok(OnGpu {
+            painter: Painter::new(&device, plain),
+            surface,
+            config,
+            device,
+            queue,
+            lost,
+        })
+    }
+
+    fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// `false`: try again.
+    fn draw(&mut self, scene: &Scene, size: [u32; 2]) -> Result<bool, String> {
+        use wgpu::CurrentSurfaceTexture::*;
+        let most = self.device.limits().max_texture_dimension_2d;
+        let size = size.map(|n| n.min(most));
+        if [self.config.width, self.config.height] != size {
+            [self.config.width, self.config.height] = size;
+            self.surface.configure(&self.device, &self.config);
+        }
+        let texture = match self.surface.get_current_texture() {
+            Success(texture) => texture,
+            Suboptimal(texture) => {
+                self.config.width = 0; // configure it for the next picture
+                texture
+            }
+            // Hidden, or the screen is busy: leave this picture out.
+            Timeout | Occluded => return Ok(true),
+            Outdated | Validation => {
+                self.config.width = 0;
+                return Ok(false);
+            }
+            Lost => {
+                self.lost.store(true, Ordering::Release);
+                return Ok(false);
+            }
+        };
+        guarded(&self.device, || {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            let target = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.painter.format),
+                ..Default::default()
+            });
+            let view = View::fit([scene.width, scene.height], size);
+            self.painter
+                .draw(&self.device, &self.queue, scene, view, &target, &mut enc)?;
+            self.queue.submit([enc.finish()]);
+            Ok(())
+        })?;
+        self.queue.present(texture);
+        Ok(true)
+    }
 }

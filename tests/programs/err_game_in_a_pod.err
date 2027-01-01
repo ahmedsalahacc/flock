@@ -1,0 +1,6 @@
+error[check]: a pod can't open a window: only the main program can run a game
+ --> tests/programs/err_game_in_a_pod.flk:5:14
+  |
+5 |   return game.run(game.window("t", 10, 10), 0, (s, input, dt) => s, (s) => [])
+  |              ^
+  = note: it runs in the pod at line 7

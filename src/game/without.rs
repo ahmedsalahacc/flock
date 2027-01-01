@@ -20,3 +20,46 @@ pub fn picture(scene: &Scene) -> Result<Vec<u8>, String> {
 pub fn text_size(_text: &str, _size: f64) -> Result<[f64; 2], String> {
     Err(WITHOUT.into())
 }
+
+pub mod window {
+    use std::process::ExitCode;
+
+    use super::{Scene, WITHOUT};
+
+    pub struct Keys {
+        pub held: Vec<i64>,
+        pub pressed: Vec<i64>,
+        pub released: Vec<i64>,
+    }
+
+    pub struct Input {
+        pub updates: u32,
+        pub keys: Keys,
+        pub mouse: [f64; 2],
+        pub scroll: f64,
+    }
+
+    pub fn open(scene: Scene, _title: &str) -> Result<(), String> {
+        match scene {}
+    }
+
+    pub fn show(scene: Scene) -> Result<(), String> {
+        match scene {}
+    }
+
+    pub fn next_input() -> Input {
+        unreachable!("{WITHOUT}")
+    }
+
+    pub fn close() {}
+
+    /// Runs the program on a thread with this much stack.
+    pub fn run_program(stack: usize, program: fn() -> ExitCode) -> ExitCode {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(program)
+            .expect("start interpreter thread")
+            .join()
+            .unwrap_or(ExitCode::FAILURE)
+    }
+}

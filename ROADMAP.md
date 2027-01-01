@@ -347,7 +347,7 @@ flock check examples/phase9/bad_shared.flk   # error: a Shared can't be sent to 
 
 In five PRs, each with something to try:
 1. ✅ Drawing: shapes, colors, text, and pictures as PNG files (`examples/phase9/shapes.flk`).
-2. The window: keyboard, mouse, the game loop, and Pong.
+2. ✅ The window: keyboard, mouse, the game loop, and Pong (`examples/phase9/pong.flk`).
 3. Images, many dots at once, ready-made particles and the camera, with Snake.
 4. Sound.
 5. Recording and replaying games, collisions, a timer and tile maps.

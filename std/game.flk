@@ -1,4 +1,8 @@
-// std.game: 2D games. So far it draws: a list of shapes becomes a picture.
+// std.game: 2D games.
+//
+// A game is three things: a state, `update`, which gives the next state, and
+// `draw`, which gives the shapes to show. `run` opens the window and calls
+// them.
 //
 // (0, 0) is the top left corner, and y grows downwards. Shapes are drawn in
 // order: a later one covers the ones before it.
@@ -55,3 +59,120 @@ extern fn measure(text: str, size: float) -> (float, float)
 
 // Writes what the window would show to a PNG file. Needs a GPU, but no screen.
 pub extern fn save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]
+
+// Keys by where they are on a US keyboard, so W, A, S and D are next to each
+// other on every keyboard. The mouse's buttons are keys too.
+pub enum Key {
+  Left, Right, Up, Down,
+  Space, Enter, Escape, Tab, Backspace, Shift, Ctrl, Alt,
+  A, B, C, D, E, F, G, H, I, J, K, L, M,
+  N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+  Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+  MouseLeft, MouseRight, MouseMiddle,
+}
+
+// In the order of the numbers that `next_input` gives (src/game/window.rs).
+let KEYS = [
+  Left, Right, Up, Down,
+  Space, Enter, Escape, Tab, Backspace, Shift, Ctrl, Alt,
+  A, B, C, D, E, F, G, H, I, J, K, L, M,
+  N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+  Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+  MouseLeft, MouseRight, MouseMiddle,
+]
+
+// What the player does, for one call of `update`.
+pub struct Input {
+  held: [Key],       // down now
+  pressed: [Key],    // went down since the last update
+  released: [Key],   // went up since the last update
+  mouse: Vec2,       // where the mouse is, in the window's units
+  scroll: float,     // lines scrolled since the last update, above 0 is up
+}
+
+// Nobody touches anything: to start from in a test.
+pub let NO_INPUT = Input {
+  held: [], pressed: [], released: [], mouse: Vec2 { x: 0.0, y: 0.0 }, scroll: 0.0,
+}
+
+// Is `key` down?
+pub fn is_held(input: Input, key: Key) -> bool { return contains(input.held, key) }
+// Did `key` go down just now? True for one update each time it's pressed.
+pub fn was_pressed(input: Input, key: Key) -> bool { return contains(input.pressed, key) }
+// Did `key` go up just now?
+pub fn was_released(input: Input, key: Key) -> bool { return contains(input.released, key) }
+
+// What `update` gives to `run_steps`: the next state, and whether to stop.
+pub struct Step[S] { state: S, quit: bool }
+
+// The game goes on with `state`.
+pub fn go_on[S](state: S) -> Step[S] { return Step { state: state, quit: false } }
+// The game ends with `state`.
+pub fn stop[S](state: S) -> Step[S] { return Step { state: state, quit: true } }
+
+// The seconds between two updates: `dt`, always the same.
+pub let STEP = 1.0 / 60.0
+
+// Opens a window and runs the game until the player closes it. Gives the last
+// state. `update` runs 60 times a second with the state, what the player does
+// and `STEP`; `draw` once for each picture.
+pub fn run[S](
+  window: Window,
+  state: S,
+  update: fn(S, Input, float) -> S,
+  draw: fn(S) -> [Shape],
+) -> S {
+  return run_steps(window, state, (s, input, dt) => go_on(update(s, input, dt)), draw)
+}
+
+// Like `run`, for an `update` that can end the game: it gives `go_on(state)`
+// or `stop(state)`.
+pub fn run_steps[S](
+  window: Window,
+  state: S,
+  update: fn(S, Input, float) -> Step[S],
+  draw: fn(S) -> [Shape],
+) -> S {
+  var s = state
+  open(window)
+  show_frame(window, draw(s))
+  var going = true
+  while going {
+    // 0 updates: the window was closed.
+    let (updates, held, pressed, released, mouse, scroll) = next_input()
+    if updates == 0 { break }
+    let first = Input {
+      held: keys_of(held),
+      pressed: keys_of(pressed),
+      released: keys_of(released),
+      mouse: Vec2 { x: mouse.0, y: mouse.1 },
+      scroll: scroll,
+    }
+    // A key is pressed once, also if the computer is slow and makes up for it.
+    let later = Input { held: first.held, pressed: [], released: [], mouse: first.mouse, scroll: 0.0 }
+    for i in 0..updates {
+      let step = update(s, if i == 0 { first } else { later }, STEP)
+      s = step.state
+      if step.quit {
+        going = false
+        break
+      }
+    }
+    show_frame(window, draw(s))
+  }
+  close()
+  return s
+}
+
+// Runs `update` once for each input, without a window: to test a game.
+pub fn play[S](state: S, inputs: [Input], update: fn(S, Input, float) -> S) -> S {
+  return fold(inputs, state, (s, input) => update(s, input, STEP))
+}
+
+fn keys_of(numbers: [int]) -> [Key] { return map(numbers, (n) => KEYS[n]) }
+
+extern fn open(window: Window)
+// Waits until it's time for the next update.
+extern fn next_input() -> (int, [int], [int], [int], (float, float), float)
+extern fn show_frame(window: Window, shapes: [Shape])
+extern fn close()
