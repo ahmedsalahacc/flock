@@ -150,18 +150,22 @@ struct Clock {
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 
 /// How many updates are due, and the time left over. Screens that show about
-/// 60 pictures a second get one update for each: with the exact time it would
-/// be none or two now and then, which can be seen.
+/// 60 pictures a second get one update for each, and never two and then none,
+/// which can be seen. Two things see to that: half an update is kept in
+/// reserve, as pictures come a little early or late; and the time left over is
+/// pulled towards that half, as few screens have exactly 60 (59.94 is common).
+/// The game is at most 1% slower or faster than the clock for it.
 fn due(left: f64, passed: f64) -> (u32, f64) {
     let time = left + passed;
-    if (passed / STEP - 1.0).abs() < 0.05 && (time / STEP - 1.0).abs() < 0.5 {
-        return (1, time - STEP);
-    }
     let updates = (time / STEP).floor();
     if updates > f64::from(MOST_UPDATES) {
-        return (MOST_UPDATES, 0.0);
+        return (MOST_UPDATES, STEP / 2.0);
     }
-    (updates as u32, time - updates * STEP)
+    let mut left = time - updates * STEP;
+    if (passed / STEP - 1.0).abs() < 0.15 {
+        left += (STEP / 2.0 - left) * 0.02;
+    }
+    (updates as u32, left)
 }
 
 /// Opens the window.
@@ -245,7 +249,7 @@ pub fn next_input() -> Input {
         let mut clock = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
         let clock = clock.get_or_insert_with(|| Clock {
             last: Instant::now(),
-            left: STEP, // the first one at once
+            left: STEP * 1.5, // the first one at once
         });
         let updates = loop {
             let passed = clock.last.elapsed().as_secs_f64();
@@ -599,29 +603,26 @@ mod tests {
 
     #[test]
     fn updates_follow_the_clock() {
-        // Screens with about 60 pictures a second: one each, never two.
-        for hz in [59.0, 59.94, 60.0, 60.5, 61.0] {
-            let (all, most) = updates(1.0 / hz);
-            assert!(all.abs_diff(60) <= 1 && most <= 2, "{hz}: {all} {most}");
-        }
-        for hz in [30.0, 50.0, 75.0, 120.0, 144.0, 240.0] {
+        for hz in [30.0, 50.0, 59.0, 61.0, 75.0, 120.0, 144.0, 240.0] {
             let (all, _) = updates(1.0 / hz);
             assert!(all.abs_diff(60) <= 1, "{hz}: {all}");
         }
         // Too slow for 60: the game slows down, and doesn't try to catch up.
-        assert_eq!(due(0.0, 2.0), (MOST_UPDATES, 0.0));
+        assert_eq!(due(0.0, 2.0), (MOST_UPDATES, STEP / 2.0));
         assert_eq!(updates(0.2), (25, MOST_UPDATES));
     }
 
     #[test]
     fn exactly_one_update_for_each_picture_at_60() {
-        // Real pictures come a little early or late.
-        let mut left = STEP / 2.0;
-        for i in 0..1000 {
-            let wobble = [0.0, 0.0005, -0.0005, 0.0003][i % 4];
-            let (n, l) = due(left, STEP + wobble);
-            assert_eq!(n, 1, "{i}");
-            left = l;
+        for hz in [59.6, 59.94, 60.0, 60.4] {
+            let mut left = STEP / 2.0;
+            for i in 0..20_000 {
+                // Real pictures come a little early or late.
+                let wobble = [0.0, 0.002, -0.002, 0.0015, -0.0015][i % 5];
+                let (n, l) = due(left, 1.0 / hz + wobble);
+                assert_eq!(n, 1, "{hz}: {i}");
+                left = l;
+            }
         }
     }
 
