@@ -665,7 +665,12 @@ impl Interpreter {
                     .unwrap_or(0);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 std::hash::Hash::hash(&(nanos, std::process::id(), self.thread_id), &mut h);
-                Value::Int((std::hash::Hasher::finish(&h) >> 1) as i64)
+                let seed = (std::hash::Hasher::finish(&h) >> 1) as i64;
+                // Pods run in any order, so only the main program's is recorded.
+                Value::Int(match self.thread_id {
+                    0 => game::record::seed(seed),
+                    _ => seed,
+                })
             }
             // ---------- std.io ----------
             Extern::IoPrint => {

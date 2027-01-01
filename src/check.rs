@@ -1984,7 +1984,9 @@ impl Checker {
             ("std.shared.update" | "std.shared.update_get", [_, f, ..]) => {
                 self.updates.push((f.kind.clone(), span));
             }
-            ("std.game.run" | "std.game.run_steps", [_, _, f, _]) if self.module.is_none() => {
+            ("std.game.run" | "std.game.run_steps", [_, _, f, _])
+                if self.module.as_deref() != Some("std.game") =>
+            {
                 self.game_updates.push((f.kind.clone(), span));
             }
             _ => {}

@@ -67,7 +67,9 @@ pub fn replay(path: &str, source: &str) -> Result<Option<String>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("can't read `{path}`: {e}"))?;
     let mut lines: VecDeque<String> = text.lines().map(String::from).collect();
     if lines.pop_front().as_deref() != Some(FIRST) {
-        return Err(format!("`{path}` isn't a recording of `flock run --record`"));
+        return Err(format!(
+            "`{path}` isn't a recording of `flock run --record`"
+        ));
     }
     let program = lines.pop_front().unwrap_or_default();
     let changed = program != format!("program {}", hash(source));
@@ -104,7 +106,9 @@ impl Mode {
 pub fn seed(new: i64) -> i64 {
     let mut mode = mode();
     mode.write(&format!("seed {new}"));
-    mode.next("seed").and_then(|s| s.parse().ok()).unwrap_or(new)
+    mode.next("seed")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(new)
 }
 
 /// What the player did: in a replay, what was recorded, and not what happens
@@ -116,10 +120,7 @@ pub fn input(now: Input) -> Input {
         let recorded = mode.next("input").and_then(|l| read(&l));
         return match recorded {
             Some(input) if !closed => input,
-            _ => Input {
-                updates: 0,
-                ..now
-            },
+            _ => Input { updates: 0, ..now },
         };
     }
     mode.write(&line(&now));
@@ -151,7 +152,11 @@ pub fn end(state: impl FnOnce() -> String) -> Option<String> {
 fn line(input: &Input) -> String {
     let list = |keys: &[i64]| match keys {
         [] => "-".to_string(),
-        keys => keys.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+        keys => keys
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
     };
     let Keys {
         held,
@@ -227,7 +232,14 @@ mod tests {
             assert_eq!(line(&back), text);
             assert_eq!(back.mouse, input.mouse);
         }
-        for bad in ["", "1", "1 - - - 0 0", "x - - - 0 0 0", "1 99 - - 0 0 0", "1 -1 - - 0 0 0"] {
+        for bad in [
+            "",
+            "1",
+            "1 - - - 0 0",
+            "x - - - 0 0 0",
+            "1 99 - - 0 0 0",
+            "1 -1 - - 0 0 0",
+        ] {
             assert!(read(bad).is_none(), "{bad}");
         }
     }
