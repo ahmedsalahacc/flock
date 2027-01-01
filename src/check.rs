@@ -208,6 +208,9 @@ pub struct Checker {
     /// (`(x) => { for e in x { ... } }`): the element type is worked out
     /// once the program is checked (see `solve_pending_elems`).
     pending_elems: Vec<PendingElem>,
+    /// New variables in patterns for a value whose type wasn't known yet
+    /// (`(r) => match r { Err(Full) => ... }`): see `check_pending_binds`.
+    pending_binds: Vec<PendingBind>,
     /// The type of each `{...}` in a string, checked for futures again at
     /// the end (see `no_future_in_string`).
     interp_checks: Vec<(Ty, Span)>,
@@ -245,6 +248,16 @@ struct PendingElem {
     elem: Ty,
     span: Span,
     what: &'static str,
+}
+
+/// See `Checker::pending_binds`.
+#[derive(Clone)]
+struct PendingBind {
+    name: String,
+    ty: Ty,
+    span: Span,
+    /// The module the pattern is in.
+    module: Option<String>,
 }
 
 #[derive(Clone)]
@@ -311,6 +324,7 @@ impl Checker {
             next_lambda: 0,
             deferred_unused: Vec::new(),
             pending_elems: Vec::new(),
+            pending_binds: Vec::new(),
             interp_checks: Vec::new(),
             fn_defs: HashMap::new(),
             gpu_calls: Vec::new(),
@@ -1897,6 +1911,7 @@ impl Checker {
         // 4. Element types of values that weren't known when they were
         //    looped over, then values discarded before their type was known.
         self.solve_pending_elems()?;
+        self.check_pending_binds()?;
         for (t, span) in std::mem::take(&mut self.interp_checks) {
             self.no_future_in_string(&t, span)?;
         }
@@ -3148,6 +3163,27 @@ impl Checker {
         Ok(())
     }
 
+    /// The check for another module's variants (`hidden_variant`), for the
+    /// patterns whose type wasn't known when they were checked. In the REPL a
+    /// later entry can still settle it.
+    fn check_pending_binds(&mut self) -> CResult<()> {
+        for p in std::mem::take(&mut self.pending_binds) {
+            if let Ty::Var(_) = self.tt.resolve(&p.ty) {
+                if self.repl {
+                    self.pending_binds.push(p);
+                }
+                continue;
+            }
+            self.module = p.module;
+            let found = self.hidden_variant(&p.name, &p.ty);
+            self.module = None;
+            if let Some(what) = found {
+                return err(what, p.span);
+            }
+        }
+        Ok(())
+    }
+
     // ---------- blocks and functions ----------
 
     /// Check a block. If `used`, its value is the value of its last
@@ -4221,6 +4257,13 @@ impl Checker {
             } else if let Some(what) = self.hidden_variant(name, t) {
                 // As a new variable it would match everything.
                 return err(what, span);
+            } else if let Ty::Var(_) = self.tt.resolve(t) {
+                self.pending_binds.push(PendingBind {
+                    name: name.clone(),
+                    ty: t.clone(),
+                    span,
+                    module: self.module.clone(),
+                });
             }
         }
         let simple = |this: &mut Self, want: Ty, what: &str| -> CResult<()> {

@@ -102,7 +102,7 @@ impl Interpreter {
                 )
             }
         };
-        let live = self.rt.start_pod(self.thread_id == 0);
+        let live = self.rt.start_pod(&cell, self.thread_id == 0);
         let pod = Pod {
             interp: Interpreter {
                 rt: self.rt.clone(),
@@ -366,7 +366,7 @@ impl Pod {
         } = self;
         // Whoever awaits the pod can count on its memory being free.
         drop((interp, f, args, run));
-        let rt = &live.0;
+        let rt = &live.rt;
         rt.trace(|| {
             let how = if r.is_ok() { "finished" } else { "failed" };
             format!(

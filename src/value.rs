@@ -146,6 +146,8 @@ pub struct FutureCell {
     on_gpu: Mutex<Option<Arc<Resident>>>,
     ready: Condvar,
     awaited: AtomicBool,
+    /// Has the pod used a mailbox or a `Shared`? See `Runtime::start_pod`.
+    talked: AtomicBool,
     /// The pod, until it runs; then this stays, but is empty. (Freeing it when
     /// the pod is done, on another thread than the one that made it, costs
     /// 2 µs for each pod.)
@@ -202,10 +204,19 @@ impl FutureCell {
             on_gpu: Mutex::new(None),
             ready: Condvar::new(),
             awaited: AtomicBool::new(false),
+            talked: AtomicBool::new(false),
             task: Mutex::new(None),
             awaits: Mutex::default(),
             waiters: Mutex::default(),
         }
+    }
+
+    pub fn has_talked(&self) -> bool {
+        self.talked.load(Ordering::Relaxed)
+    }
+
+    pub fn set_talked(&self) {
+        self.talked.store(true, Ordering::Relaxed);
     }
 
     /// The pod exists now.

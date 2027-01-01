@@ -66,6 +66,19 @@ fn starting_pods_in_a_loop_keeps_memory_level() {
                     "if true { var w = pod[thread] inc(0)\nfor i in 0..N { w = pod[thread] inc(w) }\nlet last = await w }",
                     1_000_000,
                 ),
+                // 200 kB for each pod that hasn't run: 256 of them, not all 600.
+                // One mailbox let the main program start them all (#119).
+                (
+                    "with an unused mailbox",
+                    "import std.mailbox
+fn total(xs: [int]) -> int { return fold(0..5, 0, (n, i) => n + fold(xs, 0, (a, b) => a + b)) }
+let unused: Mailbox[int] = mailbox.new(1)
+let xs = map(0..25_000, (i) => i)
+for i in 0..600 { var ys = xs
+  ys[0] = i
+  let _ = pod[thread] total(ys) }",
+                    60_000_000,
+                ),
                 // About 0.7 kB for each of the 10,000 that can wait.
                 (
                     "started by a pod",

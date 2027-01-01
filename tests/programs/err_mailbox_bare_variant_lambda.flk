@@ -1,0 +1,6 @@
+// The type of `r` is only known at the call. `Full` was a new variable, which
+// matched every error.
+import std.mailbox
+let box: Mailbox[int] = mailbox.new(1)
+let sent = (r) => match r { Ok(_) => "sent", Err(Full) => "full" }
+show(sent(box.try_send(1)))
