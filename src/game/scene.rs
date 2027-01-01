@@ -157,18 +157,12 @@ impl Reader {
                 ("Text", [Value::Str(text), at, size, c]) => {
                     Shape::Text(text.to_string(), point(at)?, length(size)?, color(c))
                 }
-                ("Sprite", [image, center, scale, angle]) => {
-                    let (image, part, [smooth, mirrored]) = picture(image)?;
-                    Shape::Sprite(Sprite {
-                        image,
-                        part,
-                        smooth,
-                        mirrored,
-                        center: point(center)?,
-                        scale: length(scale)?,
-                        angle: number(angle)?,
-                    })
-                }
+                ("Sprite", [image, center, scale, angle]) => Shape::Sprite(Sprite {
+                    center: point(center)?,
+                    scale: length(scale)?,
+                    angle: number(angle)?,
+                    ..picture(image)?
+                }),
                 ("Points", [Value::Array(x), Value::Array(y), diameter, c]) => {
                     if x.len() != y.len() {
                         return Err(format!(
@@ -256,9 +250,8 @@ fn pair(v: &Value) -> Result<[f64; 2], String> {
     }
 }
 
-/// A `game.Image`: the image, the part of it (left, top, right and bottom),
-/// and whether it's smooth and mirrored.
-fn picture(v: &Value) -> Result<(Arc<Image>, [u16; 4], [bool; 2]), String> {
+/// A `game.Image`, as a sprite at (0, 0).
+fn picture(v: &Value) -> Result<Sprite, String> {
     let [Value::Int(id), Value::Int(x), Value::Int(y), Value::Int(w), Value::Int(h), Value::Bool(smooth), Value::Bool(mirrored)] =
         fields(v)
     else {
@@ -280,7 +273,15 @@ fn picture(v: &Value) -> Result<(Arc<Image>, [u16; 4], [bool; 2]), String> {
             image.size[0], image.size[1]
         ));
     };
-    Ok((image, [left, top, right, bottom], [*smooth, *mirrored]))
+    Ok(Sprite {
+        image,
+        part: [left, top, right, bottom],
+        smooth: *smooth,
+        mirrored: *mirrored,
+        center: [0.0; 2],
+        scale: 1.0,
+        angle: 0.0,
+    })
 }
 
 fn effect(v: &Value) -> Result<Effect, String> {
