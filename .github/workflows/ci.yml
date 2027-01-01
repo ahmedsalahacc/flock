@@ -1,97 +1,21 @@
-name: CI
-
+name: tmp
 on:
   push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-
+    branches: [tmp-win]
 jobs:
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
+  t:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all --check
-
-  clippy:
-    name: clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      # std.game plays sounds with ALSA.
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      # Without std.game.
-      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
-      # Without its sound, like in the Dockerfile.
-      - run: cargo clippy --all-targets --locked --no-default-features --features game -- -D warnings
-
-  test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # A software GPU (Mesa) so the pod[gpu] tests run on Linux too;
-      # Windows has WARP built in, macOS has Metal. ALSA: for std.game's sound.
-      - name: Install a software GPU and ALSA (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 xvfb libxkbcommon-x11-0 libasound2-dev
-      - name: GPUs visible to Flock
-        run: cargo run --locked -q -- gpus
-      - name: Test
-        if: runner.os != 'Linux'
-        run: cargo test --locked
-      # With a virtual screen, for the windows of std.game.
-      - name: Test (Linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1400x1000x24" cargo test --locked
-
-  doc:
-    name: doc
-    runs-on: ubuntu-latest
-    env:
-      RUSTDOCFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # std.game plays sounds with ALSA.
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo doc --no-deps --locked
-
-  docker:
-    name: docker
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: docker build -t flock .
-      # An isolated pod (flock starting itself again) and a pod[gpu] on the image's software GPU.
-      - run: docker run --rm flock run /usr/share/flock/examples/phase7/dice.flk
-      - run: |
-          docker run --rm flock run /usr/share/flock/examples/phase5/saxpy.flk | tee out.txt
-          grep -q "same:   true" out.txt
-      - run: docker build -t flock:slim --target slim . && docker run --rm flock:slim --version
+      - run: cargo test --locked --test game_window --no-run
+      - shell: bash
+        run: |
+          exe=$(find target -name 'game_window-*.exe' | head -1); echo $exe
+          export X=1 RUST_BACKTRACE=1
+          for mode in asis; do
+            [ $mode = idle ] && export IDLE=1
+            bad=0
+            for i in $(seq 60); do c=0; timeout 60 $exe > out.txt 2>&1 || c=$?; if [ $c != 0 ]; then bad=$((bad+1)); echo "$mode $i: exit $c"; grep -v "^\[\]" out.txt | head -40 || true; fi; done
+            echo "RESULT $mode: $bad of 60 failed"
+          done
