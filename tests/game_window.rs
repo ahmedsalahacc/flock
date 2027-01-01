@@ -167,6 +167,10 @@ assert(await pod[gpu] total(xs) == 499500.0)",
         with_device(|device| unsafe {
             match device.as_hal::<wgpu::hal::api::Dx12>() {
                 Some(d) => {
+                    // Windows' software GPU goes on with its work after
+                    // this, in memory that wgpu lets go of: a crash.
+                    let idle = device.poll(wgpu::PollType::wait_indefinitely());
+                    idle.expect("the GPU is done");
                     let d: ID3D12Device5 = d.raw_device().cast().expect("Windows 10 or later");
                     d.RemoveDevice();
                 }
