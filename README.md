@@ -24,6 +24,8 @@ cargo run --release -- run examples/phase6/pipeline.flk     # GPU -> isolated ->
 cargo run --release -- run examples/phase6/train.flk        # chained GPU steps vs awaiting each one
 cargo run --release -- bench examples/phase6/softmax.flk    # the same program inline / thread / isolated / gpu
 cargo run --release -- run examples/phase9/pong.flk         # Pong in a window
+cargo run --release -- run examples/games/snake/window.flk    # Snake in a window
+cargo run --release -- run examples/phase9/particles.flk    # 100,000 stars and 100,000 particles
 cargo run -- run examples/phase9/shapes.flk                 # draws shapes and text to shapes.png
 cargo run -- run examples/phase2/ok.flk           # structs, lambdas, fold/reduce
 cargo run -- run examples/phase2/structs.flk      # structs are values
@@ -225,7 +227,7 @@ src/
   interp/      the tree-walker (tree.rs), the bytecode VM (vm.rs, vm/), built-ins (builtins.rs, stdlib.rs), operators (ops.rs), pods (pods.rs, runtime.rs)
   error.rs     errors with file:line:col and a caret snippet
   gpu/         pod[gpu]: compiler to GPU steps + fusion (mod.rs), WGSL shaders (wgsl.rs), wgpu runtime (device.rs)
-  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), drawing with wgpu (render.rs), the window (window.rs)
+  game/        std.game: shapes to triangles (paint.rs), text (glyphs.rs), images (images.rs), many dots and particles (dots.rs), drawing with wgpu (render.rs), the window (window.rs)
   bench.rs     flock bench: one run per placement, and the report
 tests/
   golden.rs    runs every tests/programs/*.flk and compares output; tests `flock check`

@@ -1,0 +1,60 @@
+// Images: pieces of a file, in every size and angle, and the order of shapes.
+import std.env
+import std.game
+import std.game.{Image, Shape}
+import std.math.{pi}
+import std.vec.{vec2}
+
+fn picture(sheet: Image) {
+  let ship = sheet.part(0, 0, 16, 16)
+  let coin = sheet.part(32, 0, 16, 16)
+  let heart = sheet.part(48, 0, 16, 16)
+  let brick = sheet.part(0, 16, 16, 16).sharp()
+  let glass = sheet.part(32, 16, 16, 16)
+  let block = sheet.part(48, 16, 16, 16)
+  let shapes: [Shape] = [
+    game.Rect(vec2(0.0, 60.0), vec2(200.0, 30.0), game.WHITE),
+    // The whole file, pixel by pixel.
+    game.Sprite(sheet, vec2(40.0, 24.0), 1.0, 0.0),
+    // Larger: smooth and sharp.
+    game.Sprite(ship, vec2(104.0, 32.0), 3.0, 0.0),
+    game.Sprite(ship.sharp(), vec2(160.0, 32.0), 3.0, 0.0),
+    // A quarter turn is clockwise.
+    game.Sprite(ship, vec2(20.0, 75.0), 1.0, pi / 2.0),
+    game.Sprite(heart, vec2(50.0, 75.0), 1.5, 0.5),
+    game.Sprite(heart.sharp(), vec2(80.0, 75.0), 1.5, 0.5),
+    // Another image in between, and shapes and text over it all.
+    game.Sprite(glass, vec2(110.0, 75.0), 1.0, 0.0),
+    game.Sprite(block, vec2(118.0, 75.0), 0.5, 0.0),
+    game.Circle(vec2(118.0, 75.0), 2.0, game.RED),
+    game.Sprite(coin, vec2(140.0, 75.0), 1.0, 0.0),
+    game.Text("5", vec2(137.0, 69.0), 12.0, game.BLACK),
+    // Much smaller: its pixels are mixed.
+    game.Sprite(brick.part(0, 0, 16, 16), vec2(160.0, 75.0), 1.0, 0.0),
+    game.Sprite(sheet.part(0, 16, 16, 16), vec2(180.0, 75.0), 0.125, 0.0),
+    // Tiles next to each other, not on whole pixels.
+    game.Sprite(block, vec2(12.3, 110.3), 1.3, 0.0),
+    game.Sprite(block, vec2(33.1, 110.3), 1.3, 0.0),
+    game.Sprite(block.sharp(), vec2(62.3, 110.3), 1.3, 0.0),
+    game.Sprite(block.sharp(), vec2(83.1, 110.3), 1.3, 0.0),
+    // A piece of a piece, cut off at its edge: the right half of a brick.
+    game.Sprite(brick.part(8, 0, 100, 100).part(-5, -5, 100, 9), vec2(120.0, 110.0), 4.0, 0.0),
+    // The ship, the alien and the coin the other way round.
+    game.Sprite(sheet.part(0, 0, 48, 16).flipped(), vec2(164.0, 100.0), 1.0, 0.0),
+    // Nothing to see.
+    game.Sprite(ship, vec2(190.0, 110.0), 0.0, 0.0),
+    game.Sprite(ship.part(16, 0, 16, 16), vec2(190.0, 110.0), 1.0, 0.0),
+    game.Sprite(ship.part(0, 0, -5, 5), vec2(190.0, 110.0), 1.0, 0.0),
+  ]
+  var window = game.window("sprites", 200, 130)
+  window.background = game.rgb(20, 24, 48)
+  match game.save_picture(env.args()[0], window, shapes) {
+    Ok(_) => {}
+    Err(e) => show(e)
+  }
+}
+
+match game.load_image("examples/phase9/assets/sprites.png") {
+  Ok(sheet) => picture(sheet)
+  Err(e) => show(e)
+}

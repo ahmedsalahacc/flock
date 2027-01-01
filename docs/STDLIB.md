@@ -272,7 +272,7 @@ They're usually called as methods: `hits.update((n) => n + 1)`.
 
 ## `std.game`
 
-2D games. Images, sound and recordings are next (see [ROADMAP](../ROADMAP.md)).
+2D games. Sound and recordings are next (see [ROADMAP](../ROADMAP.md)).
 
 A game is three things: a state, `update`, which gives the next state, and `draw`, which gives the shapes to show. `run` opens the window and calls them:
 
@@ -342,6 +342,10 @@ match game.save_picture("hello.png", game.window("Hello", 200, 160), shapes) {
 | `Line(from, to, width, color)` | `width` is how thick it is |
 | `Polygon(corners, color)` | an array of `Vec2`, in order. Corners can point inwards |
 | `Text(text, at, size, color)` | its top left corner, and the height of a line. `\n` starts a new line |
+| `Sprite(image, center, scale, angle)` | an [image](#images). The angle is in radians, clockwise |
+| `Points(xs, ys, diameter, color)` | [many dots](#many-dots) at once: two `[f32]`s with the x and y of each |
+| `Particles(effect, at, age)` | an [effect](#particles) that started at `at`, `age` seconds ago |
+| `World(camera, shapes)` | shapes seen through a [camera](#camera) |
 
 | Function | What it does |
 |---|---|
@@ -354,7 +358,103 @@ Colors with a name: `BLACK`, `WHITE`, `GRAY`, `RED`, `ORANGE`, `YELLOW`, `GREEN`
 
 Text uses a built-in font (Inter) with Latin, Greek and Cyrillic letters and some symbols such as `♥ → ✓`. Other characters, like emoji, are drawn as a box.
 
-A Flock built with `cargo build --no-default-features` has no `std.game`: these functions give an error.
+### Images
+
+```
+import std.game
+import std.vec.{vec2}
+
+match game.load_image("sprites.png") {
+  Ok(sheet) => {
+    let ship = sheet.part(0, 0, 16, 16)                 // one of many sprites in the file
+    let shapes = [
+      game.Sprite(ship, vec2(50.0, 50.0), 1.0, 0.0),
+      game.Sprite(ship.sharp(), vec2(150.0, 50.0), 4.0, 0.0),  // four times as large
+    ]
+    show(len(shapes))
+  }
+  Err(e) => show(e)                                     // sprites.png: there is no such file or folder
+}
+```
+
+| Function | What it does |
+|---|---|
+| `load_image(path)` | reads a PNG file, as a `Result[Image, str]`. Each side can be at most 8192 pixels. Paths work as in `std.fs` |
+| `image.part(x, y, width, height)` | a piece of it, as an `Image`. `x` and `y` count from the image's top left corner. What's outside the image is cut off, so the piece can be smaller than you asked for, or empty: then nothing is drawn |
+| `image.flipped()` | left and right change places, for a character that turns around |
+| `image.sharp()` | for pixel art: drawn larger, its pixels become sharp squares. Without it they're mixed, which looks better for photos and smooth drawings |
+
+An `Image` is a plain value: `{ id, x, y, width, height, smooth, mirrored }`. Copying one is cheap, because the pixels are kept apart from it, once, until the program ends. Loading the same image again gives an equal `Image` and uses no more memory. An isolated pod is another process, so it has to call `load_image` itself before it can draw the image.
+
+At a scale of 1.0 and an angle of 0.0, every pixel of the image is one pixel of the window, if the corners are on whole pixels. The position is the image's middle, so for a width of 15 that's an `x` of 20.5, not 20.0.
+
+### Many dots
+
+`Points` draws 100,000 dots or more in one go. Each is the same as a `Circle`, and they all have one size and color.
+
+```
+let xs = map(0..100_000, (i) => f32(i % 640))
+let ys = map(0..100_000, (i) => f32(i * 7 % 360))
+let dots = game.Points(xs, ys, 2.0, game.WHITE)
+```
+
+If `xs` and `ys` don't have the same length, `save_picture` gives an error. Dots whose x or y is NaN or infinite aren't drawn. Other shapes give an error for such a number, but looking for one in 100,000 would take time.
+
+### Particles
+
+Sparks, fire, rain: you say what they look like, and Flock works out where each one is, on the GPU. Particles have no state that you have to keep: where they are follows from the age alone. So 100,000 of them cost the program nothing, and a replay looks the same.
+
+```
+var sparks = game.effect(500)                 // 500 white dots in all directions
+sparks.speed = (100.0, 300.0)                 // pixels per second: each one has its own, in this range
+sparks.gravity = vec2(0.0, 400.0)
+sparks.color = (game.YELLOW, game.rgba(230, 57, 70, 0))   // from yellow to red that can't be seen
+let shapes = [
+  game.Particles(sparks, vec2(100.0, 100.0), 0.5),        // half a second after it started
+  game.Particles(game.fire(300), vec2(200.0, 150.0), 10.0),
+]
+```
+
+| Field of `Effect` | | `effect(count)` has |
+|---|---|---|
+| `count` | how many, at most 1,000,000 | |
+| `seed` | another number gives the same effect with other particles | 1 |
+| `steady` | `false`: one burst. `true`: it goes on all the time, and each particle starts again when its life ends | `false` |
+| `area` | they start anywhere in a box this large, with its middle at the effect's place | a width and height of 0 |
+| `speed` | a range, in pixels per second | (50, 200) |
+| `direction` | an angle in radians: 0 is to the right, `pi / 2` is down | 0 |
+| `spread` | how wide they fly out around `direction`, in radians: `tau` is all around | `tau` |
+| `gravity` | how much the speed changes each second | none |
+| `life` | a range, in seconds | (0.5, 1.0) |
+| `size` | the diameter at the start and at the end of its life | (4, 2) |
+| `color` | the color at the start and at the end of its life | white, and white that can't be seen |
+
+Ready-made effects, which you can change too: `explosion(count)`, `fire(count)`, and `rain(count, width, height)`, which starts at the middle of the top edge.
+
+Nothing is drawn when the age is below 0, or after a burst is over, so old effects can stay in the list for a while. A steady effect builds up in its first seconds. To have it in full flow from the start, add its longest life to the age.
+
+### Camera
+
+A `World` shows its shapes through a `Camera { center, zoom }`: `center` is in the middle of the window, and a `zoom` of 2.0 makes everything twice as large. Shapes outside the `World`, such as a score, stay where they are.
+
+```
+let camera = game.Camera { center: player, zoom: 2.0 }
+let shapes = [
+  game.World(camera, level),
+  game.Text("score 10", vec2(10.0, 10.0), 20.0, game.WHITE),
+]
+```
+
+| Function | What it does |
+|---|---|
+| `camera.to_world(window, at)` | the place in the world that's shown at `at` in the window: what the mouse points at |
+| `camera.to_window(window, at)` | the other way round: where a place in the world is in the window |
+
+The zoom must be above 0. A `World` inside another one is drawn as if for the window, and the outer camera then looks at that, at most 16 deep.
+
+### A Flock without `std.game`
+
+A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text or read images give an error.
 
 ## `std.pods`
 
@@ -385,7 +485,7 @@ Every function has an **effect**, worked out by the checker from what it calls:
 |---|---|---|
 | pure | only computes: the same arguments always give the same result | everything not listed below |
 | nondet | reads something that changes between runs | `time.now`, `time.clock`, `clock`, `random.random_seed`, `env.args`, `env.env`, `pods.cores`, `pods.await_any`, `pods.await_timeout`, `mailbox.new`, `mailbox.recv`, `mailbox.try_recv`, `shared.new`, `shared.read`, `thread_id`, `pod_id` |
-| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.run`, `game.run_steps`, `game.save_picture`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
+| io | reaches the outside world | `show`, `exit`, everything in `std.io` and `std.fs`, `time.sleep`, `game.run`, `game.run_steps`, `game.save_picture`, `game.load_image`, `mailbox.send`, `mailbox.try_send`, `mailbox.close`, `shared.update`, `shared.update_get` |
 
 A function that calls an io function is io too, and so on up. Pure functions give the same result in every kind of pod (design rule 7). `pod[thread]` and `pod[isolated]` may run any function; **`pod[gpu]` only runs pure code**, and the error says which call is the problem:
 

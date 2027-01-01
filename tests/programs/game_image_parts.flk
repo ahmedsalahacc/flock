@@ -1,0 +1,31 @@
+// Pieces of images, and places seen through a camera: pure, without a GPU.
+import std.game
+import std.game.{Camera, Image}
+import std.vec.{Vec2, vec2}
+
+let sheet = Image { id: 1, x: 0, y: 0, width: 64, height: 32, smooth: true, mirrored: false }
+fn where(i: Image) -> str { return "{i.x}, {i.y}: {i.width} x {i.height}" }
+
+show(where(sheet.part(16, 0, 16, 16)))
+// A piece of a piece starts at its corner, and stays inside it.
+let ship = sheet.part(16, 8, 16, 16)
+show(where(ship.part(2, 3, 4, 5)))
+show(where(ship.part(-4, 10, 8, 100)))
+// Nothing is left.
+show(where(ship.part(16, 0, 1, 1)), where(ship.part(-9, 0, 5, 5)), where(ship.part(3, 3, -2, 4)))
+show(ship.part(2, 3, 4, 5).id, ship.sharp().part(0, 0, 1, 1).smooth, ship.smooth)
+show(ship.flipped().mirrored, ship.flipped().flipped() == ship)
+
+let window = game.window("t", 200, 100)
+let camera = Camera { center: vec2(1000.0, -50.0), zoom: 4.0 }
+show(camera.to_world(window, vec2(100.0, 50.0)))
+show(camera.to_world(window, vec2(0.0, 0.0)))
+show(camera.to_window(window, vec2(1001.0, -50.0)))
+for at in [vec2(0.0, 0.0), vec2(37.0, 91.0), vec2(-5.0, 300.0)] {
+  assert(camera.to_window(window, camera.to_world(window, at)) == at)
+}
+
+// Ready-made effects differ only in numbers.
+var e = game.effect(5)
+show(e.count, e.steady, e.life, e.size)
+show(game.explosion(7).count, game.fire(8).steady, game.rain(9, 100.0, 200.0).life)

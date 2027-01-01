@@ -1,13 +1,16 @@
 //! Triangles to pixels, on the GPU.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
+use super::dots::{self, numbers, SETTINGS};
 use super::glyphs::Atlas;
-use super::paint::{triangles, Vertex, View};
+use super::images::Image;
+use super::paint::{paint, Batch, Frame, Vertex, View};
 use super::scene::{Color, Scene};
 use crate::gpu::device::{draw_with, for_window, guarded};
 use crate::interp::pool::blocking;
@@ -25,6 +28,7 @@ struct Corner {
     @location(0) uv: vec2f,
     @location(1) mode: f32,
     @location(2) color: vec4f,
+    @location(3) @interpolate(flat) part: vec4f,
 }
 
 @vertex
@@ -33,15 +37,42 @@ fn corner(
     @location(1) uv: vec2f,
     @location(2) mode: f32,
     @location(3) color: vec4f,
+    @location(4) part: vec4u,
 ) -> Corner {
-    return Corner(vec4f(at, 0.0, 1.0), uv, mode, color);
+    return Corner(vec4f(at, 0.0, 1.0), uv, mode, color, vec4f(part));
 }
 
 @group(0) @binding(0) var characters: texture_2d<f32>;
 @group(0) @binding(1) var smooth_: sampler;
+@group(1) @binding(0) var image: texture_2d<f32>;
+
+// The image at `at`, in its pixels. Only what's in `part`: another picture can
+// be right next to it.
+fn in_image(at: vec2f, part: vec4f) -> vec4f {
+    let inside = clamp(at, part.xy + 0.5, part.zw - 0.5);
+    return textureSampleLevel(image, smooth_, inside / vec2f(textureDimensions(image)), 0.0);
+}
 
 @fragment
 fn pixel(c: Corner) -> @location(0) vec4f {
+    // How far apart two pixels are in the image.
+    let right = dpdx(c.uv);
+    let down = dpdy(c.uv);
+    if (c.mode < -2.5) {
+        // A bit more than exactly between two pixels, where GPUs would differ.
+        return in_image(floor(c.uv + 0.001) + 0.5, c.part);
+    }
+    if (c.mode < -1.5) {
+        // Drawn much smaller, a pixel covers many of the image.
+        let n = clamp(ceil(max(length(right), length(down)) / 2.0 - 0.01), 1.0, 8.0);
+        var sum = vec4f();
+        for (var y = 0.5; y < n; y += 1.0) {
+            for (var x = 0.5; x < n; x += 1.0) {
+                sum += in_image(c.uv + right * (x / n - 0.5) + down * (y / n - 0.5), c.part);
+            }
+        }
+        return sum / (n * n);
+    }
     var a = c.color.a;
     if (c.mode < 0.0) {
         a *= textureSampleLevel(characters, smooth_, c.uv, 0.0).r;
@@ -59,66 +90,159 @@ pub struct Painter {
     format: wgpu::TextureFormat,
     /// The picture with all its samples, to use again for the next one.
     smooth: Option<([u32; 2], wgpu::TextureView)>,
-    pipeline: wgpu::RenderPipeline,
+    triangles: wgpu::RenderPipeline,
+    points: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     atlas: Atlas,
     /// The atlas on the GPU, and its side.
     characters: Option<(wgpu::BindGroup, wgpu::Texture, u32)>,
+    /// The images drawn so far, by their id.
+    images: HashMap<i64, wgpu::BindGroup>,
+    /// For triangles without an image.
+    no_image: wgpu::BindGroup,
 }
 
 impl Painter {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("game"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("game"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("corner"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: Vertex::BYTES as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Unorm8x4
-                    ],
-                })],
+        let texture_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
             },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
+            count: None,
+        };
+        let sampler_entry = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let settings_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("pixel"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(over),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+            count: None,
+        };
+        let layout = |groups: &[&[wgpu::BindGroupLayoutEntry]]| {
+            let groups: Vec<_> = groups
+                .iter()
+                .map(|entries| {
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("game"),
+                        entries,
+                    })
+                })
+                .collect();
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("game"),
+                bind_group_layouts: &groups.iter().map(Some).collect::<Vec<_>>(),
+                immediate_size: 0,
+            })
+        };
+        let shader = |source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("game"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let pipeline = |layout: &wgpu::PipelineLayout,
+                        shader: &wgpu::ShaderModule,
+                        vertex: &str,
+                        buffers: &[Option<wgpu::VertexBufferLayout>],
+                        topology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("game"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("pixel"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let triangles = pipeline(
+            &layout(&[&[texture_entry, sampler_entry], &[texture_entry]]),
+            &shader(SHADER),
+            "corner",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: Vertex::BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Unorm8x4, 4 => Uint16x4
+                ],
+            })],
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+        // A dot is a square: two triangles that share two corners.
+        let strip = wgpu::PrimitiveTopology::TriangleStrip;
+        let dots = shader(dots::SHADER);
+        let settings = layout(&[&[settings_entry]]);
+        let [x, y] = [
+            wgpu::vertex_attr_array![0 => Uint32],
+            wgpu::vertex_attr_array![1 => Uint32],
+        ];
+        let each = |attributes| {
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 4,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes,
+            })
+        };
+        let points = pipeline(&settings, &dots, "point", &[each(&x), each(&y)], strip);
+        let particles = pipeline(&settings, &dots, "particle", &[], strip);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let nothing = texture(
+            device,
+            [1; 2],
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         Painter {
             format,
             smooth: None,
-            pipeline,
+            no_image: image_group(device, &triangles, &nothing),
+            triangles,
+            points,
+            particles,
             sampler,
             atlas: Atlas::new(512, device.limits().max_texture_dimension_2d.min(4096)),
             characters: None,
+            images: HashMap::new(),
         }
     }
 
@@ -137,7 +261,7 @@ impl Painter {
             let view = texture.create_view(&Default::default());
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &self.triangles.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -168,6 +292,45 @@ impl Painter {
         group.clone()
     }
 
+    /// Copies an image to the GPU the first time that it's drawn.
+    fn upload_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &Image,
+    ) -> Result<(), String> {
+        if self.images.contains_key(&image.id) {
+            return Ok(());
+        }
+        let most = device.limits().max_texture_dimension_2d;
+        if image.size.iter().any(|n| *n > most) {
+            return Err(format!(
+                "an image of {} x {} pixels is too large for this GPU, which allows {most}",
+                image.size[0], image.size[1]
+            ));
+        }
+        let texture = texture(
+            device,
+            image.size,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            texture.as_image_copy(),
+            &image.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.size[0] * 4),
+                rows_per_image: None,
+            },
+            extent(image.size),
+        );
+        let group = image_group(device, &self.triangles, &texture);
+        self.images.insert(image.id, group);
+        Ok(())
+    }
+
     /// Draws the scene into `target`. Outside the game's part of it, it's
     /// black.
     fn draw(
@@ -181,8 +344,56 @@ impl Painter {
     ) -> Result<(), String> {
         let area = view.area([scene.width, scene.height]);
         let bars = area[2..] != view.picture;
-        let triangles = triangles(scene, view, bars, &mut self.atlas)?;
+        let Frame { corners, batches } = paint(scene, view, bars, &mut self.atlas)?;
         let characters = self.upload(device, queue);
+        // All the positions of `Points`, and the settings of all dots.
+        let mut positions = Vec::new();
+        let mut settings = Vec::new();
+        for batch in &batches {
+            match batch {
+                Batch::Triangles { image, .. } => {
+                    if let Some(image) = image {
+                        self.upload_image(device, queue, image)?;
+                    }
+                }
+                Batch::Points(p) => {
+                    positions.extend([numbers(&p.x), numbers(&p.y)]);
+                    settings.push(p.settings(view).bytes());
+                }
+                Batch::Particles(p) => settings.push(p.settings(view).bytes()),
+            }
+        }
+        let vertex = wgpu::BufferUsages::VERTEX;
+        let corners = buffer(
+            device,
+            vertex,
+            corners.iter().map(Vertex::bytes),
+            corners.len(),
+        )?;
+        let total = positions.iter().map(|xs| xs.len()).sum();
+        let numbers = positions.iter().flat_map(|xs| xs.iter());
+        let positions = buffer(device, vertex, numbers.map(|x| x.to_le_bytes()), total)?;
+        let count = settings.len();
+        let settings = buffer(
+            device,
+            wgpu::BufferUsages::UNIFORM,
+            settings.into_iter(),
+            count,
+        )?;
+        let settings = settings.map(|settings| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.points.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &settings,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(SETTINGS as u64),
+                    }),
+                }],
+            })
+        });
         if self
             .smooth
             .as_ref()
@@ -193,25 +404,6 @@ impl Painter {
             let smooth = smooth.create_view(&Default::default());
             self.smooth = Some((view.picture, smooth));
         }
-        let bytes = triangles.len() * Vertex::BYTES;
-        let most = device.limits().max_buffer_size;
-        if bytes as u64 > most {
-            return Err(format!(
-                "too many shapes for one picture: they need {bytes} bytes on the GPU, \
-                 which allows {most}"
-            ));
-        }
-        let corners = (bytes > 0).then(|| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("triangles"),
-                size: bytes as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let data: Vec<u8> = triangles.iter().flat_map(Vertex::bytes).collect();
-            queue.write_buffer(&buffer, 0, &data);
-            buffer
-        });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -228,15 +420,99 @@ impl Painter {
             })],
             ..Default::default()
         });
-        if let Some(corners) = &corners {
-            pass.set_scissor_rect(area[0], area[1], area[2], area[3]);
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &characters, &[]);
-            pass.set_vertex_buffer(0, corners.slice(..));
-            pass.draw(0..triangles.len() as u32, 0..1);
+        pass.set_scissor_rect(area[0], area[1], area[2], area[3]);
+        // Where the next settings and positions are.
+        let (mut setting, mut position) = (0, 0);
+        let mut next_setting = || {
+            setting += SETTINGS as u32;
+            setting - SETTINGS as u32
+        };
+        for batch in &batches {
+            match batch {
+                Batch::Triangles { corners: c, image } => {
+                    let image = image.as_ref().map(|image| &self.images[&image.id]);
+                    pass.set_pipeline(&self.triangles);
+                    pass.set_bind_group(0, &characters, &[]);
+                    pass.set_bind_group(1, image.unwrap_or(&self.no_image), &[]);
+                    pass.set_vertex_buffer(0, corners.as_ref().expect("not empty").slice(..));
+                    pass.draw(c.clone(), 0..1);
+                }
+                Batch::Points(p) => {
+                    let setting = next_setting();
+                    let bytes = p.x.len() as u64 * 4;
+                    let (x, y) = (position, position + bytes);
+                    position = y + bytes;
+                    if p.count() > 0 {
+                        let positions = positions.as_ref().expect("not empty");
+                        pass.set_pipeline(&self.points);
+                        pass.set_bind_group(0, &settings, &[setting]);
+                        pass.set_vertex_buffer(0, positions.slice(x..y));
+                        pass.set_vertex_buffer(1, positions.slice(y..position));
+                        pass.draw(0..4, 0..p.count());
+                    }
+                }
+                Batch::Particles(p) => {
+                    let setting = next_setting();
+                    if p.count() > 0 {
+                        pass.set_pipeline(&self.particles);
+                        pass.set_bind_group(0, &settings, &[setting]);
+                        pass.draw(0..4, 0..p.count());
+                    }
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// An image as the triangles' shader uses it.
+fn image_group(
+    device: &wgpu::Device,
+    triangles: &wgpu::RenderPipeline,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &triangles.get_bind_group_layout(1),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+        }],
+    })
+}
+
+/// A buffer with these `count` things in it, `None` if there are none. They're
+/// written straight into memory that the GPU can read.
+fn buffer<const N: usize>(
+    device: &wgpu::Device,
+    usage: wgpu::BufferUsages,
+    things: impl Iterator<Item = [u8; N]>,
+    count: usize,
+) -> Result<Option<wgpu::Buffer>, String> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let bytes = (count * N) as u64;
+    let most = device.limits().max_buffer_size;
+    if bytes > most {
+        return Err(format!(
+            "too many shapes for one picture: they need {bytes} bytes on the GPU, \
+             which allows {most}"
+        ));
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("shapes"),
+        size: bytes,
+        usage,
+        mapped_at_creation: true,
+    });
+    let mut memory = buffer
+        .get_mapped_range_mut(..)
+        .map_err(|e| format!("copying the shapes to the GPU failed: {e}"))?;
+    memory.slice(..).into_chunks::<N>().0.write_iter(things);
+    drop(memory); // before `unmap`
+    buffer.unmap();
+    Ok(Some(buffer))
 }
 
 fn extent([width, height]: [u32; 2]) -> wgpu::Extent3d {

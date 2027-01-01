@@ -2,6 +2,7 @@
 
 ```
 flock run examples/games/snake/main.flk
+flock run examples/games/snake/window.flk     # in a window, with the same rules
 flock test examples/games/snake/tests/
 ```
 

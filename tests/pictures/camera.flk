@@ -1,0 +1,57 @@
+// Shapes seen through a camera, and some that aren't.
+import std.env
+import std.game
+import std.game.{Camera, Effect, Image, Shape}
+import std.vec.{Vec2, vec2}
+
+fn spark() -> Effect {
+  var e = game.effect(1)
+  e.speed = (40.0, 40.0)
+  e.spread = 0.0
+  e.size = (6.0, 6.0)
+  e.life = (1.0, 1.0)
+  e.color = (game.PINK, game.PINK)
+  return e
+}
+
+// 40 x 40 pixels around `at`.
+fn level(image: Image, at: Vec2) -> [Shape] {
+  let place = (x: float, y: float) => vec2(at.x + x, at.y + y)
+  return [
+    game.Rect(place(-20.0, -20.0), vec2(40.0, 40.0), game.GRAY),
+    game.Sprite(image, place(-10.0, -10.0), 1.0, 0.0),
+    game.Line(place(-20.0, 20.0), place(20.0, -20.0), 2.0, game.WHITE),
+    game.Polygon([place(20.0, 20.0), place(5.0, 20.0), place(20.0, 5.0)], game.GREEN),
+    game.Circle(place(0.0, 0.0), 5.0, game.ORANGE),
+    game.Text("Aq", place(0.0, -20.0), 12.0, game.BLACK),
+    game.Particles(spark(), place(-10.0, 12.0), 0.5),
+  ]
+}
+
+fn picture(image: Image) {
+  // Far away, where an f32 has no quarters any more.
+  let far = vec2(40_000_000.25, -40_000_000.25)
+  let camera = (center: Vec2, zoom: float) => Camera { center: center, zoom: zoom }
+  let twice = game.World(camera(vec2(0.0, 0.0), 2.0), level(image, vec2(0.0, 0.0)))
+  let shapes: [Shape] = [
+    // `level` is in the middle of the window, at twice the size.
+    twice,
+    // The same one in a `World`: this one moves it to the left.
+    game.World(camera(vec2(230.0, 50.0), 1.0), [twice]),
+    game.World(camera(vec2(far.x - 45.0, far.y), 2.0), level(image, far)),
+    // Not seen through a camera.
+    game.Rect(vec2(2.0, 2.0), vec2(20.0, 5.0), game.RED),
+    game.World(camera(vec2(0.0, 0.0), 1.0), []),
+  ]
+  var window = game.window("camera", 280, 100)
+  window.background = game.rgb(20, 24, 48)
+  match game.save_picture(env.args()[0], window, shapes) {
+    Ok(_) => {}
+    Err(e) => show(e)
+  }
+}
+
+match game.load_image("examples/phase9/assets/sprites.png") {
+  Ok(sheet) => picture(sheet.part(16, 0, 16, 16))
+  Err(e) => show(e)
+}
