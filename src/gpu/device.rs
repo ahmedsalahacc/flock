@@ -795,7 +795,7 @@ pub enum GpuArg {
 /// CPU: `await` reads it back; another `pod[gpu]` uses it directly.
 pub struct Resident {
     gpu: Weak<Gpu>,
-    /// Its buffer in [`Gpu::results`].
+    /// Its buffer in `Gpu::results`.
     id: u64,
     len: u32,
     /// An `f32` result (one element) rather than an `[f32]`.
@@ -1031,7 +1031,7 @@ struct Kernel {
 /// A [`GpuFn`]'s kernels, by position: two for each step (a reduction's
 /// first pass and its other passes), then the one that computes a scalar
 /// result. Built the first time they run, so later calls don't generate the
-/// shader code again. They're in [`Gpu::kernels`], and go with the GPU.
+/// shader code again. They're in `Gpu::kernels`, and go with the GPU.
 pub struct Kernels {
     id: u64,
     /// The last GPU that has some.
