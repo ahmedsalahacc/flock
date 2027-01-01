@@ -44,9 +44,10 @@
 //!
 //! With messages between pods, (3) still holds, but (2) doesn't: a program can
 //! make a circle itself, and gets an error then (see `waiting.rs`). The pool
-//! must not add one. So once there's a mailbox or a `Shared`, the main program
-//! waits only a moment while `MAX_LIVE_PODS` are unfinished: they could all
-//! wait for something that it does later.
+//! must not add one. The main program waits while `MAX_LIVE_PODS` are
+//! unfinished, but those could all wait for something that it does later. So
+//! once there's a mailbox or a `Shared`, it goes on in such a case: see
+//! `Runtime::start_pod`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -465,6 +466,18 @@ impl Pool {
 
     pub(super) fn pods_talk(&self) -> bool {
         self.0.pods_talk.load(Ordering::Relaxed)
+    }
+
+    /// How many pods were taken from the queue so far. `None` if everything
+    /// waits, except for the main program, which asks this.
+    pub(super) fn others_go_on(&self) -> Option<u64> {
+        let state = self.0.state();
+        let on_its_way = |w: &Entry| w.verdict.get().is_some() || w.wait.is_over();
+        let all_wait = state.busy <= 1
+            && state.called + state.starting == 0
+            && !state.waits.values().rev().any(on_its_way)
+            && !state.queue.iter().any(|t| t.pod().is_some());
+        (!all_wait).then_some(state.left)
     }
 
     /// `sleep` waits for a pod or a message: `blocking`, and `entry` says
