@@ -317,6 +317,15 @@ fn main() {
 
 Keys: `Left`, `Right`, `Up`, `Down`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Shift`, `Ctrl`, `Alt`, `A` to `Z`, `Num0` to `Num9`, and the mouse's `MouseLeft`, `MouseRight` and `MouseMiddle`. Letters go by their place on a US keyboard, so `W`, `A`, `S` and `D` are next to each other on every keyboard.
 
+### Record and replay
+
+`flock run --record FILE main.flk` writes down what the player does, and `flock run --replay FILE main.flk` plays the same game again. That helps with a bug that comes only now and then: the recording goes to the file as you play, so it has the game's last moments also when it ends with an error.
+
+- It works because `update` gives the same result for the same input. So while you record, `update` can't use `show`, files or the clock; the error names the call. Without `--record` it can.
+- `random.random_seed()` in the main program gives the recorded seed again.
+- If the program reads something else that changes, such as a file before the game starts, the replay can end differently. You get a warning then, and also if the program has changed since.
+- Closing the window ends a replay early.
+
 ### Drawing
 
 Flock draws the shapes on the GPU, in order: a later shape covers the ones before it. (0, 0) is the top left corner, and y grows downwards. A picture can also go to a file, without a window:
