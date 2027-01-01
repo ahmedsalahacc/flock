@@ -3,12 +3,12 @@
 //! makes; its tests take turns for the same reason.
 
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flock::gpu::device::{gpu, BufferStats, Gpu};
 
 /// The GPU, for one test at a time. `None`: this machine has none.
-fn take_gpu() -> Option<(&'static Gpu, MutexGuard<'static, ()>)> {
+fn take_gpu() -> Option<(Arc<Gpu>, MutexGuard<'static, ()>)> {
     static TURN: Mutex<()> = Mutex::new(());
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     match gpu() {
@@ -61,7 +61,7 @@ for i in 0..1000 { w = pod[gpu] step(w) }
 assert((await w)[0] == 2.0)",
         ),
     ] {
-        let (before, after) = run(gpu, source);
+        let (before, after) = run(&gpu, source);
         let created = after.created - before.created;
         let reused = after.reused - before.reused;
         eprintln!("{what}: {created} buffers made, {reused} used again");
@@ -81,7 +81,7 @@ fn unused_buffers_take_bounded_memory() {
     };
     // About 4 MB for each result: 240 MB in all.
     let (_, after) = run(
-        gpu,
+        &gpu,
         "import std.list
 fn double(xs: [f32]) -> [f32] { return map(xs, (x) => x * 2.0) }
 let xs: [f32] = map(0..1_000_000, (i) => f32(i))
@@ -133,7 +133,7 @@ for i in 0..{n} {{
   assert(r == f32(-1.0))
 }}"
         );
-        run(gpu, &source);
+        run(&gpu, &source);
     };
     failing(20);
     let before = memory_mb();

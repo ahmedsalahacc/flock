@@ -3,8 +3,9 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 pub use super::pool::BufferStats;
 use super::pool::{Kind, Pool, PoolBuffer};
@@ -14,8 +15,10 @@ use crate::array::{Array, View, WeakArray};
 use crate::interp::pool::blocking;
 use crate::value::Value;
 
-/// The device every `pod[gpu]` in this process uses.
+/// The device every `pod[gpu]` in this process uses, until it's lost (see
+/// [`gpu`]).
 pub struct Gpu {
+    lost: Arc<AtomicBool>,
     pub info: wgpu::AdapterInfo,
     /// Its number in `flock gpus` (from 1).
     pub number: usize,
@@ -23,6 +26,11 @@ pub struct Gpu {
     queue: wgpu::Queue,
     /// Compiled pipelines, by shader source.
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+    /// Each function's kernels, by [`Kernels::id`].
+    kernels: Mutex<HashMap<u64, Vec<Option<Arc<Kernel>>>>>,
+    /// The results that stay on the GPU, by [`Resident::id`]: here, so that
+    /// they go when the GPU is lost, also when nobody awaits them.
+    results: Mutex<HashMap<u64, Arc<PoolBuffer>>>,
     /// Only for OpenGL: pods take turns while they set up and submit work.
     /// wgpu's OpenGL context has a lock of its own, which panics when a
     /// thread waits for it for more than a second (Windows) or six.
@@ -54,7 +62,24 @@ type Meta = [u32; 3];
 /// The most constant inputs kept for later calls.
 const MAX_METAS: usize = 64;
 
-static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
+static GPU: Mutex<Now> = Mutex::new(Now::New);
+
+/// The device in use.
+enum Now {
+    New,
+    Open(Arc<Gpu>),
+    /// There never was one that works.
+    Failed(String),
+    /// This one was lost, and no other one has been opened since.
+    Lost(Box<Before>),
+}
+
+/// What's known about a lost GPU.
+struct Before {
+    info: wgpu::AdapterInfo,
+    number: usize,
+    since: Instant,
+}
 
 /// Which GPU the `FLOCK_GPU` environment variable asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -266,11 +291,127 @@ pub fn describe(info: &wgpu::AdapterInfo) -> String {
 }
 
 /// The GPU, set up on first use.
-pub fn gpu() -> Result<&'static Gpu, String> {
+///
+/// It can be lost: its driver restarts (after a kernel that takes too long,
+/// for example) or the card is unplugged. Everything on it is gone then, and
+/// it never works again. So the next call opens a new one: the same card, or
+/// another one if that's gone.
+///
+/// With DX12 a process has one device for each card, and can't open a new one
+/// while anything still holds the lost one. So only this and running calls
+/// hold a `Gpu`. Results and kernels are kept inside it (see `Gpu::results`).
+pub fn gpu() -> Result<Arc<Gpu>, String> {
     if disabled() {
         return Err("no GPU available: disabled by FLOCK_GPU=off".into());
     }
-    GPU.get_or_init(init).as_ref().map_err(|e| e.clone())
+    let mut now = lock(&GPU);
+    match &*now {
+        Now::Open(gpu) if !gpu.is_lost() => return Ok(gpu.clone()),
+        Now::Failed(e) => return Err(e.clone()),
+        Now::Open(gpu) => {
+            let (info, number, last) = (gpu.info.clone(), gpu.number, Arc::downgrade(gpu));
+            let since = Instant::now();
+            *now = Now::Lost(Box::new(Before {
+                info,
+                number,
+                since,
+            }));
+            // Calls on other threads find out soon too.
+            blocking(|| {
+                while last.strong_count() > 0 && since.elapsed() < SAME_CARD {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        }
+        Now::New | Now::Lost(_) => {}
+    }
+    let opened = match &*now {
+        Now::Lost(before) => match blocking(|| reopen(before)) {
+            Ok(gpu) => gpu,
+            // Not kept: the driver may still be starting.
+            Err(e) => return Err(format!("{LOST}, and then: {e}")),
+        },
+        _ => match init() {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                *now = Now::Failed(e.clone());
+                return Err(e);
+            }
+        },
+    };
+    let gpu = Arc::new(opened);
+    *now = Now::Open(gpu.clone());
+    Ok(gpu)
+}
+
+/// How long to try for the same card after it was lost: a driver takes a
+/// moment to start.
+const SAME_CARD: Duration = Duration::from_secs(2);
+
+/// Is it the same card, through the same API?
+fn same_entry(a: &wgpu::AdapterInfo, b: &wgpu::AdapterInfo) -> bool {
+    let key = |i: &wgpu::AdapterInfo| (i.backend, i.vendor, i.device);
+    key(a) == key(b) && a.name == b.name && a.device_pci_bus_id == b.device_pci_bus_id
+}
+
+/// Opens the lost GPU again, or after a while another one that `FLOCK_GPU`
+/// allows.
+fn reopen(before: &Before) -> Result<Gpu, String> {
+    let was = describe(&before.info);
+    loop {
+        let (list, _) = listed(&instance());
+        let same = list
+            .iter()
+            .find(|a| same_entry(&a.get_info(), &before.info));
+        let why = match same.map(|a| open(a, before.number)) {
+            Some(Ok(gpu)) => return Ok(gpu),
+            Some(Err(e)) => e,
+            None => format!("{was} isn't there any more"),
+        };
+        if before.since.elapsed() > SAME_CARD {
+            // Its number can be another card's now.
+            if let Choice::Number(_) = Choice::from_env() {
+                return Err(why);
+            }
+            break;
+        }
+        drop(list);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let gpu = init()?;
+    if !same_entry(&gpu.info, &before.info) {
+        eprintln!(
+            "warning: {was} was lost and can't be opened again: pod[gpu] now uses {}",
+            describe(&gpu.info)
+        );
+    }
+    Ok(gpu)
+}
+
+/// The start of an error message.
+const LOST: &str = "the GPU was lost (its driver restarted, or it was unplugged)";
+
+/// For tests: the device itself.
+#[doc(hidden)]
+pub fn with_device(f: impl FnOnce(&wgpu::Device)) {
+    if let Ok(gpu) = gpu() {
+        f(&gpu.device);
+    }
+}
+
+/// For tests: what happens when the driver restarts. With `in_use`, other
+/// threads may be using the GPU: then it's only taken for lost, because
+/// `destroy` panics while one of them copies something.
+#[doc(hidden)]
+pub fn lose_gpu(in_use: bool) {
+    let Ok(gpu) = gpu() else { return };
+    if in_use {
+        gpu.lost.store(true, Ordering::Release);
+    } else {
+        gpu.device.destroy();
+        // It says so once its work has ended.
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
 }
 
 fn init() -> Result<Gpu, String> {
@@ -282,40 +423,9 @@ fn init() -> Result<Gpu, String> {
         .map_err(|e| format!("no GPU available ({e}); `flock gpus` shows what Flock can see"))?;
     let mut last_error = String::from("no GPU adapters found");
     for i in candidates {
-        let adapter = &list[i];
-        let caps = adapter.get_downlevel_capabilities();
-        if !caps.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
-            last_error = format!("{} can't run compute shaders", describe(&infos[i]));
-            continue;
-        }
-        let desc = wgpu::DeviceDescriptor {
-            label: Some("flock"),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        };
-        match pollster::block_on(adapter.request_device(&desc)) {
-            Ok((device, queue)) => {
-                // wgpu panics on errors outside an error scope by default;
-                // all GPU work runs inside one (see `Gpu::guarded`), so this
-                // is only a fallback.
-                device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
-                return Ok(Gpu {
-                    info: infos[i].clone(),
-                    number: i + 1,
-                    device,
-                    queue,
-                    pipelines: Mutex::new(HashMap::new()),
-                    turns: (infos[i].backend == wgpu::Backend::Gl).then(Mutex::default),
-                    uploads: Mutex::new(UploadCache::default()),
-                    uploading: Mutex::default(),
-                    buffers: Pool::new(),
-                    metas: Mutex::default(),
-                    fill_reused: std::env::var_os("FLOCK_GPU_BUFFERS").is_some_and(|v| v == "nan"),
-                    queued: Mutex::new(Default::default()),
-                    peak_in_flight: AtomicUsize::new(0),
-                });
-            }
-            Err(e) => last_error = format!("{}: {e}", describe(&infos[i])),
+        match open(&list[i], i + 1) {
+            Ok(gpu) => return Ok(gpu),
+            Err(e) => last_error = e,
         }
     }
     Err(format!(
@@ -323,7 +433,67 @@ fn init() -> Result<Gpu, String> {
     ))
 }
 
+/// `number`: its place in `flock gpus`.
+fn open(adapter: &wgpu::Adapter, number: usize) -> Result<Gpu, String> {
+    let info = adapter.get_info();
+    let caps = adapter.get_downlevel_capabilities();
+    if !caps.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+        return Err(format!("{} can't run compute shaders", describe(&info)));
+    }
+    let desc = wgpu::DeviceDescriptor {
+        label: Some("flock"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+        .map_err(|e| format!("{}: {e}", describe(&info)))?;
+    // wgpu panics on errors outside an error scope by default; all GPU work
+    // runs inside one (see `Gpu::guarded`), so this is only a fallback.
+    device.on_uncaptured_error(Arc::new(|e| eprintln!("GPU error: {e}")));
+    // wgpu reports a lost device only here: calls that use it afterwards do
+    // nothing, and may give no error.
+    let lost = Arc::new(AtomicBool::new(false));
+    let said = lost.clone();
+    device.set_device_lost_callback(move |_, _| said.store(true, Ordering::Release));
+    Ok(Gpu {
+        lost,
+        turns: (info.backend == wgpu::Backend::Gl).then(Mutex::default),
+        info,
+        number,
+        device,
+        queue,
+        pipelines: Mutex::new(HashMap::new()),
+        kernels: Mutex::default(),
+        results: Mutex::default(),
+        uploads: Mutex::new(UploadCache::default()),
+        uploading: Mutex::default(),
+        buffers: Pool::new(),
+        metas: Mutex::default(),
+        fill_reused: std::env::var_os("FLOCK_GPU_BUFFERS").is_some_and(|v| v == "nan"),
+        queued: Mutex::new(Default::default()),
+        peak_in_flight: AtomicUsize::new(0),
+    })
+}
+
+/// A number that nothing else in this process has.
+fn new_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Gpu {
+    fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    fn kept_results(&self) -> MutexGuard<'_, HashMap<u64, Arc<PoolBuffer>>> {
+        self.results.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn kept_kernels(&self) -> MutexGuard<'_, HashMap<u64, Vec<Option<Arc<Kernel>>>>> {
+        self.kernels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn pipeline(&self, src: &str) -> Arc<wgpu::ComputePipeline> {
         let mut cache = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = cache.get(src) {
@@ -428,7 +598,7 @@ impl Gpu {
         slot: usize,
         code: impl FnOnce() -> (String, Vec<usize>, bool),
     ) -> Arc<Kernel> {
-        if let Some(k) = gf.kernels.get(slot) {
+        if let Some(k) = gf.kernels.get(self, slot) {
             return k;
         }
         let (src, used, uses_scalars) = code();
@@ -624,21 +794,58 @@ pub enum GpuArg {
 /// A pod[gpu] result that stays on the GPU until someone needs it on the
 /// CPU: `await` reads it back; another `pod[gpu]` uses it directly.
 pub struct Resident {
-    buffer: Arc<PoolBuffer>,
+    gpu: Weak<Gpu>,
+    /// Its buffer in `Gpu::results`.
+    id: u64,
     len: u32,
     /// An `f32` result (one element) rather than an `[f32]`.
     scalar: bool,
 }
 
+impl Drop for Resident {
+    fn drop(&mut self) {
+        if let Some(gpu) = self.gpu.upgrade() {
+            let buffer = gpu.kept_results().remove(&self.id);
+            drop(buffer);
+        }
+    }
+}
+
 impl Resident {
+    fn new(gpu: &Arc<Gpu>, buffer: Arc<PoolBuffer>, len: u32, scalar: bool) -> Resident {
+        let id = new_id();
+        gpu.kept_results().insert(id, buffer);
+        Resident {
+            gpu: Arc::downgrade(gpu),
+            id,
+            len,
+            scalar,
+        }
+    }
+
+    /// `None`: it's on another GPU, which was lost.
+    fn buffer(&self, gpu: &Gpu) -> Option<Arc<PoolBuffer>> {
+        gpu.kept_results().get(&self.id).cloned()
+    }
+
     /// Copy the result to the CPU (waiting for the GPU to finish it).
     pub fn download(&self) -> Result<Value, String> {
-        let gpu = gpu()?;
+        let gone = || format!("{LOST} before this result was read back");
+        let gpu = self.gpu.upgrade().ok_or_else(gone)?;
+        let r = self.read(&gpu);
+        match gpu.is_lost() {
+            true => Err(gone()),
+            false => r,
+        }
+    }
+
+    fn read(&self, gpu: &Gpu) -> Result<Value, String> {
+        let buffer = self.buffer(gpu).ok_or(LOST)?;
         let staging = gpu.guarded(|| {
             let enc = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            Ok(gpu.submit_read(&self.buffer, self.len, enc))
+            Ok(gpu.submit_read(&buffer, self.len, enc))
         })?;
         let data = gpu.wait_read(&staging, self.len)?;
         if self.scalar {
@@ -646,7 +853,7 @@ impl Resident {
         }
         let items = Array::from(data);
         // Passing this array to another pod[gpu] won't upload it again.
-        gpu.remember(&items, &self.buffer, self.len);
+        gpu.remember(&items, &buffer, self.len);
         Ok(Value::Array(items))
     }
 }
@@ -674,7 +881,11 @@ const CACHE_BYTES: u64 = 512 << 20;
 /// Frees the GPU copies of arrays that no longer exist. (Otherwise the next
 /// upload does it; an isolated pod's process may never have one.)
 pub fn free_unused_uploads() {
-    if let Some(Ok(gpu)) = GPU.get() {
+    let gpu = match &*lock(&GPU) {
+        Now::Open(gpu) => gpu.clone(),
+        _ => return,
+    };
+    {
         let mut cache = gpu.uploads.lock().unwrap_or_else(|e| e.into_inner());
         cache.drop_dead();
         drop(cache);
@@ -765,13 +976,13 @@ impl Gpu {
     /// Keep what a call that succeeded made for later calls: the arrays it
     /// uploaded, its kernels and their constant inputs. Its other buffers go
     /// back to the pool once nothing uses them.
-    fn keep(&self, gf: Option<&GpuFn>, call: Call) {
+    fn keep(self: &Arc<Self>, gf: Option<&GpuFn>, call: Call) {
         call.buffers.iter().for_each(|b| b.allow_reuse());
         for (items, buffer, len) in &call.uploads {
             self.remember(items, buffer, *len);
         }
         if let Some(gf) = gf {
-            gf.kernels.keep(call.kernels);
+            gf.kernels.keep(self, call.kernels);
         }
         if !call.metas.is_empty() {
             let mut metas = self.metas.lock().unwrap_or_else(|e| e.into_inner());
@@ -820,21 +1031,44 @@ struct Kernel {
 /// A [`GpuFn`]'s kernels, by position: two for each step (a reduction's
 /// first pass and its other passes), then the one that computes a scalar
 /// result. Built the first time they run, so later calls don't generate the
-/// shader code again.
-#[derive(Default)]
-pub struct Kernels(Mutex<Vec<Option<Arc<Kernel>>>>);
+/// shader code again. They're in `Gpu::kernels`, and go with the GPU.
+pub struct Kernels {
+    id: u64,
+    /// The last GPU that has some.
+    gpu: Mutex<Weak<Gpu>>,
+}
+
+impl Default for Kernels {
+    fn default() -> Kernels {
+        Kernels {
+            id: new_id(),
+            gpu: Mutex::default(),
+        }
+    }
+}
+
+impl Drop for Kernels {
+    fn drop(&mut self) {
+        let gpu = self.gpu.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(gpu) = gpu.upgrade() {
+            let list = gpu.kept_kernels().remove(&self.id);
+            drop(list);
+        }
+    }
+}
 
 impl Kernels {
-    fn get(&self, slot: usize) -> Option<Arc<Kernel>> {
-        let list = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        list.get(slot)?.clone()
+    fn get(&self, gpu: &Gpu, slot: usize) -> Option<Arc<Kernel>> {
+        gpu.kept_kernels().get(&self.id)?.get(slot)?.clone()
     }
 
-    fn keep(&self, new: Vec<(usize, Arc<Kernel>)>) {
+    fn keep(&self, gpu: &Arc<Gpu>, new: Vec<(usize, Arc<Kernel>)>) {
         if new.is_empty() {
             return;
         }
-        let mut list = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *self.gpu.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(gpu);
+        let mut kept = gpu.kept_kernels();
+        let list = kept.entry(self.id).or_default();
         for (slot, k) in new {
             if list.len() <= slot {
                 list.resize(slot + 1, None);
@@ -863,6 +1097,22 @@ impl std::fmt::Debug for Kernels {
 /// result runs after it without the CPU waiting.
 pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
     let gpu = gpu()?;
+    let r = run_on(&gpu, gf, args);
+    if !gpu.is_lost() {
+        return r;
+    }
+    // Often it's this call that finds out. A new GPU can run it, if it has
+    // all its arguments. Only once: this call may be the reason.
+    drop((r, gpu)); // before opening a new one
+    let gpu = self::gpu()?;
+    let r = run_on(&gpu, gf, args);
+    match gpu.is_lost() {
+        true => Err(LOST.into()),
+        false => r,
+    }
+}
+
+fn run_on(gpu: &Arc<Gpu>, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
     // Any GPU error while setting up becomes an error at `await`.
     let (resident, call) = gpu.guarded(|| {
         submit(gpu, gf, args).inspect_err(|_| {
@@ -872,7 +1122,9 @@ pub fn run(gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Moved), String> {
         })
     })?;
     let moved = call.moved;
-    gpu.keep(Some(gf), call);
+    if !gpu.is_lost() {
+        gpu.keep(Some(gf), call);
+    }
     Ok((resident, moved))
 }
 
@@ -887,21 +1139,30 @@ pub struct Moved {
     pub chained: u32,
 }
 
-fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Call<'a>), String> {
+fn submit<'a>(
+    gpu: &'a Arc<Gpu>,
+    gf: &GpuFn,
+    args: &[GpuArg],
+) -> Result<(Resident, Call<'a>), String> {
     let mut call = Call::default();
     let n_arrays = gf.arrays.len();
     let mut scalars = vec![0f32; gf.n_scalars().max(1) as usize];
     let mut lens = vec![0u32; n_arrays];
     let mut buffers: Vec<Option<Arc<PoolBuffer>>> = vec![None; n_arrays];
     // Scalar parameters that are still on the GPU: copied in on the GPU.
-    let mut gpu_scalars: Vec<(&PoolBuffer, usize)> = Vec::new();
+    let mut gpu_scalars: Vec<(Arc<PoolBuffer>, usize)> = Vec::new();
+    let on_gpu = |r: &Resident| {
+        r.buffer(gpu).ok_or_else(|| {
+            format!("{LOST}, and with it the result of an earlier pod[gpu] that this one uses")
+        })
+    };
 
     // Parameters.
     let (mut si, mut ai) = (0usize, 0usize);
     for (arg, is_array) in args.iter().zip(&gf.param_is_array) {
         match (arg, *is_array) {
             (GpuArg::Gpu(r), true) => {
-                buffers[ai] = Some(r.buffer.clone());
+                buffers[ai] = Some(on_gpu(r)?);
                 lens[ai] = r.len;
                 call.moved.chained += 1;
             }
@@ -911,7 +1172,7 @@ fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Ca
                 lens[ai] = len;
             }
             (GpuArg::Gpu(r), false) => {
-                gpu_scalars.push((&r.buffer, si));
+                gpu_scalars.push((on_gpu(r)?, si));
                 call.moved.chained += 1;
             }
             (GpuArg::Value(v), false) => scalars[si] = to_f32(v)?,
@@ -1029,11 +1290,10 @@ fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Ca
     }
 
     let result = match &gf.result {
-        GResult::Array(a) => Resident {
-            buffer: computed(&buffers[*a as usize]),
-            len: lens[*a as usize],
-            scalar: false,
-        },
+        GResult::Array(a) => {
+            let out = computed(&buffers[*a as usize]);
+            Resident::new(gpu, out, lens[*a as usize], false)
+        }
         GResult::Scalar(e) => {
             // One GPU thread computes the result from the reductions.
             let out = call.holds(gpu.empty(1));
@@ -1043,11 +1303,7 @@ fn submit<'a>(gpu: &'a Gpu, gf: &GpuFn, args: &[GpuArg]) -> Result<(Resident, Ca
                 bound.push(scalar_buf.clone());
             }
             gpu.dispatch(&mut enc, &kernel, &bound, 1);
-            Resident {
-                buffer: out,
-                len: 1,
-                scalar: true,
-            }
+            Resident::new(gpu, out, 1, true)
         }
     };
     gpu.submit(Some(enc.finish()))?;
@@ -1188,7 +1444,7 @@ mod tests {
     #[test]
     fn a_call_keeps_its_buffers_until_its_work_is_submitted() {
         // A GPU of its own, so other tests don't change the counts.
-        let Ok(gpu) = init() else {
+        let Ok(gpu) = init().map(Arc::new) else {
             assert!(std::env::var_os("CI").is_none(), "no usable GPU on CI");
             return;
         };
@@ -1247,11 +1503,11 @@ mod tests {
         let (failed, both_failed) = std::sync::mpsc::channel();
         let together = gpu.turns.is_none();
         let bad = |cause: fn(&Gpu)| {
-            let (inside, failed) = (inside.clone(), failed.clone());
+            let (gpu, inside, failed) = (gpu.clone(), inside.clone(), failed.clone());
             move || {
                 gpu.guarded(|| {
                     inside.send(()).unwrap();
-                    cause(gpu);
+                    cause(&gpu);
                     failed.send(()).unwrap();
                     Ok(())
                 })
