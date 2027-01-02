@@ -35,8 +35,16 @@ pub mod record {
         Err(WITHOUT.into())
     }
 
-    pub fn replay(_path: &str, _source: &str) -> Result<Option<String>, String> {
+    pub fn replay(_path: &str, _source: &str) -> Result<(), String> {
         Err(WITHOUT.into())
+    }
+
+    pub fn opened() -> Option<String> {
+        None
+    }
+
+    pub fn finish() -> Option<String> {
+        None
     }
 
     pub fn seed(new: i64) -> i64 {

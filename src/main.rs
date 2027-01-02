@@ -221,22 +221,23 @@ fn run_file(path: &str, trace: bool, game: Option<(String, String)>) -> ExitCode
     if let Some((option, file)) = game {
         use flock::game::record;
         let started = match option.as_str() {
-            "--record" => record::start(&file, &source).map(|()| None),
+            "--record" => record::start(&file, &source),
             _ => record::replay(&file, &source),
         };
-        match started {
-            Ok(None) => {}
-            Ok(Some(warning)) => eprintln!("warning: {warning}"),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
+        if let Err(e) = started {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
         }
     }
     let result = run_source(&source, Box::new(io::stdout()), trace);
     let _ = io::stdout().flush();
     match result {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(_) => {
+            if let Some(warning) = flock::game::record::finish() {
+                eprintln!("warning: {warning}");
+            }
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprint!("{}", err.render(path, &source));
             ExitCode::FAILURE

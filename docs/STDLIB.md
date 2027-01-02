@@ -323,8 +323,9 @@ Keys: `Left`, `Right`, `Up`, `Down`, `Space`, `Enter`, `Escape`, `Tab`, `Backspa
 
 - It works because `update` gives the same result for the same input. So while you record, `update` can't use `show`, files or the clock; the error names the call. Without `--record` it can.
 - `random.random_seed()` in the main program gives the recorded seed again.
-- If the program reads something else that changes, such as a file before the game starts, the replay can end differently. You get a warning then, and also if the program has changed since.
+- If the program reads something else that changes, such as a file before the game starts, the replay can end differently. You get a warning then, and also if the program or one of its modules has changed since.
 - Closing the window ends a replay early.
+- An older recording in the file stays until a game opens, so a typo in the program doesn't lose it.
 
 ### Drawing
 

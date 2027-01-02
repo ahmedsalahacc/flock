@@ -731,6 +731,9 @@ impl Interpreter {
                 Scene::read(&a[0], &Value::array(Vec::new()))
                     .and_then(|scene| game::window::open(scene, text(&window.fields[0])))
                     .map_err(|e| rt(e, span))?;
+                if let Some(warning) = game::record::opened() {
+                    eprintln!("warning: {warning}");
+                }
                 Value::Unit
             }
             Extern::GameShowFrame => {

@@ -68,11 +68,7 @@ fn a_replay_is_the_same_game() {
     for _ in 0..2 {
         let again = flock(&["--replay", &recording, &game]);
         // The system's graphics driver can have warnings of its own.
-        assert!(
-            !again.1.contains("warning: ") || !again.1.contains("replay"),
-            "{}",
-            again.1
-        );
+        assert!(!again.1.contains("recorded"), "{}", again.1);
         assert_eq!((&again.0, again.2), (&first, true));
     }
     // What the player did comes from the recording: here, Up in every input.
@@ -82,11 +78,77 @@ fn a_replay_is_the_same_game() {
     let (out, err, ok) = flock(&["--replay", &file("up.rec", &played), &game]);
     assert!(ok);
     assert_ne!(out, first);
-    assert!(err.contains("ended in another state"), "{err}");
+    assert!(err.contains("ended differently"), "{err}");
     // Another program.
     let other = file("walk_2.flk", &GAME.replace("-5, 5", "-5, 6"));
     let (_, err, _) = flock(&["--replay", &recording, &other]);
     assert!(err.contains("the program has changed since"), "{err}");
+}
+
+/// A game whose length comes from a file: in `update` it's the same for the
+/// same input, but not in another run.
+#[test]
+fn a_replay_that_ends_at_another_time() {
+    if no_screen() {
+        return;
+    }
+    let long = file("length.txt", "");
+    let game = file(
+        "length.flk",
+        &format!(
+            "import std.game\nimport std.fs\n\
+             let last = match fs.read_file({long:?}) {{ Ok(t) => len(t), Err(_) => 0 }}\n\
+             let next = (n) => if n == last {{ game.stop(n) }} else {{ game.go_on(n + 1) }}\n\
+             show(game.run_steps(game.window(\"Length\", 200, 150), 0, (n, i, dt) => next(n), (n) => []))\n"
+        ),
+    );
+    let recording = file("length.rec", "");
+    std::fs::write(&long, "x".repeat(40)).unwrap();
+    let (out, err, ok) = flock(&["--record", &recording, &game]);
+    assert!(ok && out == "40\n", "{out}{err}");
+    for (length, warns) in [(40, false), (20, true), (60, true)] {
+        std::fs::write(&long, "x".repeat(length)).unwrap();
+        let (_, err, ok) = flock(&["--replay", &recording, &game]);
+        assert!(ok);
+        assert_eq!(err.contains("ended differently"), warns, "{length}: {err}");
+    }
+}
+
+#[test]
+fn a_change_in_a_module_is_a_change_of_the_program() {
+    if no_screen() {
+        return;
+    }
+    let module = "pub fn speed() -> int { return 2 }\n";
+    file("record_speed.flk", module);
+    let game = file(
+        "modules.flk",
+        "import std.game\nimport \"record_speed\"\n\
+         let step = (n) => if n >= 20 { game.stop(n) } else { game.go_on(n + record_speed.speed()) }\n\
+         show(game.run_steps(game.window(\"M\", 200, 100), 0, (n, i, dt) => step(n), (n) => []))\n",
+    );
+    let recording = file("modules.rec", "");
+    assert!(flock(&["--record", &recording, &game]).2);
+    let (_, err, _) = flock(&["--replay", &recording, &game]);
+    assert!(!err.contains("has changed"), "{err}");
+    file("record_speed.flk", &module.replace('2', "4"));
+    let (_, err, _) = flock(&["--replay", &recording, &game]);
+    assert!(err.contains("the program has changed since"), "{err}");
+}
+
+/// A program that opens no game keeps the recording that was there.
+#[test]
+fn the_last_recording_stays_until_a_game_opens() {
+    let old = file("old.rec", "an old recording");
+    let kept = || std::fs::read_to_string(&old).unwrap() == "an old recording";
+    let typo = file("typo.flk", &GAME.replace("w.at + by", "w.att + by"));
+    let (_, err, ok) = flock(&["--record", &old, &typo]);
+    assert!(!ok && err.contains("att"), "{err}");
+    assert!(kept());
+    let text = "import std.random\nlet seed = random.random_seed()\n";
+    let (_, err, ok) = flock(&["--record", &old, &file("no_game.flk", text)]);
+    assert!(ok && err.contains("nothing was recorded"), "{err}");
+    assert!(kept());
 }
 
 #[test]

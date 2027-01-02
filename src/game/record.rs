@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! flock recording 1
-//! program 9e3f...         a hash of its source
+//! program 9e3f...         a hash of its source, with its modules
 //! seed 52...              what `random.random_seed()` gave
 //! input 1 2,15 2 - 103.5 20.0 0.0
 //!                         updates, keys held, pressed and released (by
@@ -26,8 +26,27 @@ const FIRST: &str = "flock recording 1";
 
 enum Mode {
     Off,
-    Record { to: File, path: String },
-    Replay { lines: VecDeque<String> },
+    Record {
+        to: File,
+        path: String,
+        source: String,
+        /// The lines before the first game opens. Until then the file keeps
+        /// what it has: the program can still have a mistake.
+        before: Option<String>,
+    },
+    Replay(Replay),
+}
+
+struct Replay {
+    path: String,
+    source: String,
+    /// The recording's `program` line, until the first game opens.
+    program: Option<String>,
+    lines: VecDeque<String>,
+    /// The player closed this game's window.
+    closed: bool,
+    /// This game already went another way than the recorded one.
+    differs: bool,
 }
 
 static MODE: Mutex<Mode> = Mutex::new(Mode::Off);
@@ -42,6 +61,17 @@ fn mode() -> std::sync::MutexGuard<'static, Mode> {
     MODE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The `program` line: the main file and the project's modules. They are all
+/// loaded when a game opens.
+fn program(source: &str) -> String {
+    let mut all = source.to_string();
+    for file in crate::modules::project_sources() {
+        all.push('\0');
+        all.push_str(&file);
+    }
+    format!("program {}", hash(&all))
+}
+
 /// The same on every machine and with every version.
 fn hash(text: &str) -> String {
     let fnv = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
@@ -50,80 +80,165 @@ fn hash(text: &str) -> String {
     format!("{fnv:016x}")
 }
 
-/// Records the game that `source` runs to the file `path`.
+/// Records the games that `source` runs to the file `path`.
 pub fn start(path: &str, source: &str) -> Result<(), String> {
-    let mut to = File::create(path).map_err(|e| format!("can't write `{path}`: {e}"))?;
-    let first = writeln!(to, "{FIRST}\nprogram {}", hash(source));
-    first.map_err(|e| format!("can't write `{path}`: {e}"))?;
+    let mut file = File::options();
+    let file = file.write(true).create(true).truncate(false).open(path);
     RECORDING.store(true, Ordering::Relaxed);
-    let path = path.to_string();
-    *mode() = Mode::Record { to, path };
+    *mode() = Mode::Record {
+        to: file.map_err(|e| format!("can't write `{path}`: {e}"))?,
+        path: path.to_string(),
+        source: source.to_string(),
+        before: Some(String::new()),
+    };
     Ok(())
 }
 
-/// Plays the recording in the file `path`. Gives a warning if it's of another
-/// program.
-pub fn replay(path: &str, source: &str) -> Result<Option<String>, String> {
+/// Plays the recording in the file `path`.
+pub fn replay(path: &str, source: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("can't read `{path}`: {e}"))?;
-    let mut lines: VecDeque<String> = text.lines().map(String::from).collect();
-    if lines.pop_front().as_deref() != Some(FIRST) {
-        return Err(format!(
-            "`{path}` isn't a recording of `flock run --record`"
-        ));
+    let replay = Replay::new(path, source, &text);
+    *mode() = Mode::Replay(
+        replay.ok_or_else(|| format!("`{path}` isn't a recording of `flock run --record`"))?,
+    );
+    Ok(())
+}
+
+/// A game's window is open. Gives a warning if the recording is of another
+/// program.
+pub fn opened() -> Option<String> {
+    let mut mode = mode();
+    match &mut *mode {
+        Mode::Off => None,
+        Mode::Record {
+            to, source, before, ..
+        } => {
+            let first = format!("{FIRST}\n{}\n{}", program(source), before.take()?);
+            // Something like a pipe can't be emptied.
+            let emptied = match to.metadata() {
+                Ok(m) if m.is_file() => to.set_len(0),
+                _ => Ok(()),
+            };
+            match emptied {
+                Ok(()) => mode.write(&first),
+                Err(e) => mode.stop(&e),
+            }
+            None
+        }
+        Mode::Replay(r) => {
+            (r.closed, r.differs) = (false, false);
+            let changed = r.program.take()? != program(&r.source);
+            changed.then(|| {
+                let path = &r.path;
+                format!("the program has changed since `{path}` was recorded, so the game can be different")
+            })
+        }
     }
-    let program = lines.pop_front().unwrap_or_default();
-    let changed = program != format!("program {}", hash(source));
-    *mode() = Mode::Replay { lines };
-    Ok(changed.then(|| {
-        format!("the program has changed since `{path}` was recorded, so the game can be different")
-    }))
+}
+
+/// The program is done. Gives a warning if it ran no game to record.
+pub fn finish() -> Option<String> {
+    match &*mode() {
+        Mode::Record {
+            path,
+            before: Some(_),
+            ..
+        } => Some(format!(
+            "nothing was recorded to `{path}`: the program ran no game"
+        )),
+        _ => None,
+    }
 }
 
 impl Mode {
-    /// Adds a line to the recording. It's in the file at once, so a game that
+    /// Adds text to the recording. It's in the file at once, so a game that
     /// ends with an error can be played again.
-    fn write(&mut self, line: &str) {
-        if let Mode::Record { to, path } = self {
-            if let Err(e) = writeln!(to, "{line}") {
-                eprintln!("warning: the recording stops here: can't write `{path}`: {e}");
-                *self = Mode::Off;
+    fn write(&mut self, text: &str) {
+        if let Mode::Record { to, before, .. } = self {
+            match before {
+                Some(before) => before.push_str(text),
+                None => {
+                    if let Err(e) = to.write_all(text.as_bytes()) {
+                        self.stop(&e);
+                    }
+                }
             }
         }
     }
 
+    fn stop(&mut self, e: &std::io::Error) {
+        if let Mode::Record { path, .. } = self {
+            eprintln!("warning: the recording stops here: can't write `{path}`: {e}");
+        }
+        *self = Mode::Off;
+    }
+}
+
+impl Replay {
+    fn new(path: &str, source: &str, text: &str) -> Option<Replay> {
+        let mut lines: VecDeque<String> = text.lines().map(String::from).collect();
+        (lines.pop_front()? == FIRST).then(|| Replay {
+            path: path.to_string(),
+            source: source.to_string(),
+            program: Some(lines.pop_front().unwrap_or_default()),
+            lines,
+            closed: false,
+            differs: false,
+        })
+    }
+
     /// The next line, if it starts with `word`: the rest of it.
     fn next(&mut self, word: &str) -> Option<String> {
-        let Mode::Replay { lines } = self else {
-            return None;
-        };
-        let rest = lines.front()?.strip_prefix(word)?.trim().to_string();
-        lines.pop_front();
+        let rest = self.lines.front()?.strip_prefix(word)?.trim().to_string();
+        self.lines.pop_front();
         Some(rest)
+    }
+
+    fn input(&mut self, now: Input) -> Input {
+        if now.updates == 0 {
+            self.closed = true;
+            return now;
+        }
+        let line = self.next("input");
+        line.as_deref().and_then(read).unwrap_or_else(|| {
+            // The recorded game ended here, or the line makes no sense. If
+            // there's nothing more, it ended with an error or was killed.
+            self.differs |= line.is_some() || !self.lines.is_empty();
+            Input { updates: 0, ..now }
+        })
+    }
+
+    /// Did this game end like the recorded one? If the player closed it, there
+    /// is nothing to compare.
+    fn end(&mut self, state: impl FnOnce() -> String) -> bool {
+        // What is left of this game mustn't go to the next one.
+        while self.lines.front().is_some_and(|l| !l.starts_with("end")) {
+            self.lines.pop_front();
+            self.differs = true;
+        }
+        let recorded = self.next("end");
+        self.closed || !self.differs && recorded.is_none_or(|r| r == hash(&state()))
     }
 }
 
 /// `random.random_seed()` in the main program: the recorded one in a replay.
 pub fn seed(new: i64) -> i64 {
     let mut mode = mode();
-    mode.write(&format!("seed {new}"));
-    mode.next("seed")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(new)
+    if let Mode::Replay(r) = &mut *mode {
+        return r.next("seed").and_then(|s| s.parse().ok()).unwrap_or(new);
+    }
+    mode.write(&format!("seed {new}\n"));
+    new
 }
 
 /// What the player did: in a replay, what was recorded, and not what happens
 /// now. The recording's end closes the window.
 pub fn input(now: Input) -> Input {
     let mut mode = mode();
-    if let Mode::Replay { .. } = *mode {
-        let closed = now.updates == 0;
-        let recorded = mode.next("input").and_then(|l| read(&l));
-        return match recorded {
-            Some(input) if !closed => input,
-            _ => Input { updates: 0, ..now },
-        };
+    if let Mode::Replay(r) = &mut *mode {
+        return r.input(now);
     }
-    mode.write(&line(&now));
+    mode.write(&(line(&now) + "\n"));
     now
 }
 
@@ -131,21 +246,17 @@ pub fn input(now: Input) -> Input {
 /// warning if that isn't how the recorded one ended.
 pub fn end(state: impl FnOnce() -> String) -> Option<String> {
     let mut mode = mode();
-    match *mode {
+    match &mut *mode {
         Mode::Off => None,
         Mode::Record { .. } => {
-            mode.write(&format!("end {}", hash(&state())));
+            mode.write(&format!("end {}\n", hash(&state())));
             None
         }
-        Mode::Replay { .. } => {
-            // Closed before the end: nothing to compare.
-            let recorded = mode.next("end")?;
-            (recorded != hash(&state())).then(|| {
-                "this replay ended in another state than the recorded game: \
-                 the program reads something else that changes, like a file or the time"
-                    .to_string()
-            })
-        }
+        Mode::Replay(r) => (!r.end(state)).then(|| {
+            "this replay ended differently than the recorded game: the program reads \
+             something else that changes, like a file or the time"
+                .to_string()
+        }),
     }
 }
 
@@ -242,5 +353,63 @@ mod tests {
         ] {
             assert!(read(bad).is_none(), "{bad}");
         }
+    }
+
+    /// Two games: the player holds Up in the first, for 3 updates, and
+    /// nothing in the second, for 1.
+    fn two_games() -> Replay {
+        let up = "input 1 2 - - 0.0 0.0 0.0\n".repeat(3);
+        let (one, two) = (hash("one"), hash("two"));
+        let text = format!(
+            "{FIRST}\nprogram 0\n{up}end {one}\nseed 7\ninput 1 - - - 0.0 0.0 0.0\nend {two}\n"
+        );
+        Replay::new("two.rec", "", &text).unwrap()
+    }
+
+    fn now(updates: u32) -> Input {
+        Input {
+            updates,
+            keys: Keys::default(),
+            mouse: [0.0; 2],
+            scroll: 0.0,
+        }
+    }
+
+    /// The second game, as it was recorded.
+    fn second(r: &mut Replay) {
+        (r.closed, r.differs) = (false, false);
+        assert_eq!(r.next("seed").unwrap(), "7");
+        let input = r.input(now(1));
+        assert_eq!((input.updates, input.keys.held), (1, vec![]));
+        assert!(r.end(|| "two".into()));
+    }
+
+    #[test]
+    fn a_game_that_ends_early_leaves_nothing_for_the_next() {
+        // As it was recorded.
+        let mut r = two_games();
+        (0..3).for_each(|_| assert_eq!(r.input(now(1)).keys.held, [2]));
+        assert!(r.end(|| "one".into()));
+        second(&mut r);
+        // By itself, after 1 of 3 updates.
+        let mut r = two_games();
+        r.input(now(1));
+        assert!(!r.end(|| "one".into()));
+        second(&mut r);
+        // The player closes it: no warning.
+        let mut r = two_games();
+        r.input(now(1));
+        assert_eq!(r.input(now(0)).updates, 0);
+        assert!(r.end(|| "another".into()));
+        second(&mut r);
+    }
+
+    #[test]
+    fn a_game_that_goes_on_longer_is_different() {
+        let mut r = two_games();
+        (0..3).for_each(|_| assert_eq!(r.input(now(1)).updates, 1));
+        assert_eq!(r.input(now(1)).updates, 0);
+        assert!(!r.end(|| "one".into()));
+        second(&mut r);
     }
 }
