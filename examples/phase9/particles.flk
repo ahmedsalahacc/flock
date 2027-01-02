@@ -1,0 +1,72 @@
+// A galaxy of 100,000 stars, and 100,000 particles.
+// Flock draws them on the GPU and moves the particles there. The program only
+// says what they look like.
+import std.game
+import std.game.{Camera, Effect, Input, Shape}
+import std.math
+import std.vec.{Vec2, vec2}
+
+let WIDTH = 960.0
+let HEIGHT = 540.0
+
+// What changes: here, only the time.
+struct State { time: float }
+
+fn update(s: State, input: Input, dt: float) -> State { return State { time: s.time + dt } }
+
+// Star `i` of a galaxy with two arms, around (0, 0).
+fn star(i: int) -> (f32, f32) {
+  // Steps of the golden ratio look random, but leave no gaps.
+  let a = float(i) * 0.6180339887 % 1.0
+  let b = float(i) * 0.7548776662 % 1.0
+  let out = math.hypot(a, 0.02) * 330.0
+  let arm = float(i % 2) * math.pi
+  let angle = arm + out * 0.02 + (b - 0.5) * (b - 0.5) * (b - 0.5) * 10.0
+  return (f32(out * math.cos(angle)), f32(out * math.sin(angle) * 0.6))
+}
+let STARS = map(0..100_000, star)
+let STAR_X = map(STARS, (s) => s.0)
+let STAR_Y = map(STARS, (s) => s.1)
+
+// A new firework every 0.7 seconds, each with another place, color and seed.
+fn firework(i: int, time: float) -> Shape {
+  let start = float(i) * 0.7
+  let colors = [game.PINK, game.YELLOW, game.GREEN, game.BLUE]
+  var e = game.explosion(15_000)
+  e.seed = i
+  e.speed = (0.0, 190.0)
+  e.gravity = vec2(0.0, 60.0)
+  e.life = (0.8, 2.4)
+  e.size = (2.0, 1.0)
+  e.color = (colors[i % 4], game.rgba(255, 120, 60, 0))
+  let at = vec2(float(150 + i * 397 % 660), float(110 + i * 211 % 160))
+  return game.Particles(e, at, time - start)
+}
+
+fn draw(s: State) -> [Shape] {
+  var shapes: [Shape] = []
+  // Only the stars are seen through the camera, which slowly goes closer and back.
+  let camera = Camera { center: vec2(0.0, 0.0), zoom: 1.3 - math.cos(s.time * 0.2) * 0.3 }
+  shapes.push(game.World(camera, [game.Points(STAR_X, STAR_Y, 1.2, game.rgba(150, 170, 255, 110))]))
+  // The last four fireworks: older ones are over.
+  let newest = int(s.time / 0.7)
+  for i in max(0, newest - 3)..newest + 1 { shapes.push(firework(i, s.time)) }
+  var rain = game.rain(35_000, WIDTH * 1.2, HEIGHT)
+  rain.size = (1.5, 1.5)
+  rain.color = (game.rgba(150, 190, 255, 60), game.rgba(150, 190, 255, 60))
+  shapes.push(game.Particles(rain, vec2(WIDTH / 2.0, 0.0), s.time))
+  for x in [120.0, WIDTH - 120.0] {
+    var fire = game.fire(2_500)
+    fire.speed = (20.0, 140.0)
+    fire.color = (game.rgba(255, 170, 50, 25), game.rgba(230, 57, 70, 0))
+    shapes.push(game.Particles(fire, vec2(x, HEIGHT - 20.0), s.time))
+  }
+  shapes.push(game.Text("100,000 stars, 100,000 particles", vec2(24.0, 20.0), 24.0, game.WHITE))
+  return shapes
+}
+
+fn main() {
+  var window = game.window("Particles", int(WIDTH), int(HEIGHT))
+  window.background = game.rgb(8, 8, 20)
+  let _ = game.run(window, State { time: 0.0 }, update, draw)
+}

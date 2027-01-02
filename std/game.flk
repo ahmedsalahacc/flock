@@ -35,6 +35,10 @@ pub enum Shape {
   Line(Vec2, Vec2, float, Color),   // from, to and how thick
   Polygon([Vec2], Color),           // its corners, in order
   Text(str, Vec2, float, Color),    // its top left corner and the height of a line
+  Sprite(Image, Vec2, float, float),    // an image: its middle, scale and angle
+  Points([f32], [f32], float, Color),   // dots: x of each, y of each, diameter
+  Particles(Effect, Vec2, float),       // where it starts, and its age in seconds
+  World(Camera, [Shape]),               // shapes seen through a camera
 }
 
 pub struct Window {
@@ -176,3 +180,139 @@ extern fn open(window: Window)
 extern fn next_input() -> (int, [int], [int], [int], (float, float), float)
 extern fn show_frame(window: Window, shapes: [Shape])
 extern fn close()
+
+// An image, or a piece of one: where it is in its file, in pixels. The pixels
+// themselves stay in this process, and `id` says which they are. It's the same
+// for images with the same pixels.
+pub struct Image { id: int, x: int, y: int, width: int, height: int, smooth: bool, mirrored: bool }
+
+// Reads a PNG file. Do it once, before the game starts.
+pub fn load_image(path: str) -> Result[Image, str] {
+  let (id, width, height) = read_image(path)?
+  return Ok(Image { id: id, x: 0, y: 0, width: width, height: height, smooth: true, mirrored: false })
+}
+extern fn read_image(path: str) -> Result[(int, int, int), str]
+
+// A piece of `image`, for a file with many sprites: `x` and `y` are its top
+// left corner inside `image`. What's outside `image` is cut off.
+pub fn part(image: Image, x: int, y: int, width: int, height: int) -> Image {
+  let left = clamp(x, 0, image.width)
+  let top = clamp(y, 0, image.height)
+  var piece = image
+  piece.x = image.x + left
+  piece.y = image.y + top
+  piece.width = clamp(x + width, left, image.width) - left
+  piece.height = clamp(y + height, top, image.height) - top
+  return piece
+}
+
+// For pixel art: when it's drawn larger, its pixels become sharp squares.
+pub fn sharp(image: Image) -> Image {
+  var out = image
+  out.smooth = false
+  return out
+}
+
+// The other way round, left to right: for a character that turns around.
+pub fn flipped(image: Image) -> Image {
+  var out = image
+  out.mirrored = not image.mirrored
+  return out
+}
+
+// What particles look like and how they move. Pairs are a range (each particle
+// has its own value in it), or what it starts and ends its life with.
+pub struct Effect {
+  count: int,              // how many, at most 1,000,000
+  seed: int,               // another seed: the same effect with other particles
+  steady: bool,            // goes on all the time; `false` is one burst
+  area: Vec2,              // they start anywhere in a box this large
+  speed: (float, float),   // range, in pixels per second
+  direction: float,        // an angle: 0 is to the right, pi / 2 is down
+  spread: float,           // how wide, around `direction`: tau is all around
+  gravity: Vec2,           // added to the speed each second
+  life: (float, float),    // range, in seconds
+  size: (float, float),    // diameter, at its start and its end
+  color: (Color, Color),   // at its start and its end
+}
+
+// One burst of white dots in all directions, which fade away. Change what you
+// want to be different.
+pub fn effect(count: int) -> Effect {
+  return Effect {
+    count: count,
+    seed: 1,
+    steady: false,
+    area: Vec2 { x: 0.0, y: 0.0 },
+    speed: (50.0, 200.0),
+    direction: 0.0,
+    spread: tau,
+    gravity: Vec2 { x: 0.0, y: 0.0 },
+    life: (0.5, 1.0),
+    size: (4.0, 2.0),
+    color: (WHITE, rgba(255, 255, 255, 0)),
+  }
+}
+
+// One burst of sparks that fall down.
+pub fn explosion(count: int) -> Effect {
+  var e = effect(count)
+  e.speed = (20.0, 300.0)
+  e.gravity = Vec2 { x: 0.0, y: 200.0 }
+  e.life = (0.4, 1.5)
+  e.size = (5.0, 1.0)
+  e.color = (YELLOW, rgba(230, 57, 70, 0))
+  return e
+}
+
+// Flames that go up, all the time.
+pub fn fire(count: int) -> Effect {
+  var e = effect(count)
+  e.steady = true
+  e.area = Vec2 { x: 20.0, y: 6.0 }
+  e.speed = (20.0, 110.0)
+  e.direction = -pi / 2.0
+  e.spread = 0.6
+  e.gravity = Vec2 { x: 0.0, y: -60.0 }
+  e.life = (0.3, 1.2)
+  e.size = (12.0, 2.0)
+  e.color = (rgba(255, 200, 60, 110), rgba(230, 57, 70, 0))
+  return e
+}
+
+// Rain all the time, over `width` and down to `height`. It starts at the middle
+// of the top edge.
+pub fn rain(count: int, width: float, height: float) -> Effect {
+  var e = effect(count)
+  e.steady = true
+  e.area = Vec2 { x: width, y: 0.0 }
+  e.speed = (400.0, 600.0)
+  e.direction = pi / 2.0
+  e.spread = 0.05
+  e.life = (height / 400.0, height / 400.0)
+  e.size = (2.0, 2.0)
+  e.color = (rgba(150, 190, 255, 160), rgba(150, 190, 255, 160))
+  return e
+}
+
+// What a `World` shows: `center` is in the middle of the window, and with a
+// `zoom` of 2.0 everything is twice as large.
+pub struct Camera { center: Vec2, zoom: float }
+
+// Where a place in the window is in the world: for the mouse.
+pub fn to_world(camera: Camera, window: Window, at: Vec2) -> Vec2 {
+  return Vec2 {
+    x: (at.x - float(window.width) / 2.0) / camera.zoom + camera.center.x,
+    y: (at.y - float(window.height) / 2.0) / camera.zoom + camera.center.y,
+  }
+}
+
+// Where a place in the world is in the window.
+pub fn to_window(camera: Camera, window: Window, at: Vec2) -> Vec2 {
+  return Vec2 {
+    x: (at.x - camera.center.x) * camera.zoom + float(window.width) / 2.0,
+    y: (at.y - camera.center.y) * camera.zoom + float(window.height) / 2.0,
+  }
+}
+
+import std.math.{clamp, pi, tau}

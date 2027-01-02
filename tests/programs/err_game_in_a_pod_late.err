@@ -1,6 +1,6 @@
 error[runtime]: a pod can't open a window: only the main program can run a game
-   --> std/game.flk:137:3
+   --> std/game.flk:141:3
     |
-137 |   open(window)
+141 |   open(window)
     |   ^^^^
     = note: this happened inside `pod[thread]` #2 (`call`), started at line 7 and awaited at line 7

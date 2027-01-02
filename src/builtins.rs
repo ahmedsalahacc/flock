@@ -243,6 +243,7 @@ functions! {
         GameNextInput "game.next_input" Io,
         GameShowFrame "game.show_frame" Io,
         GameClose "game.close" Io,
+        GameReadImage "game.read_image" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

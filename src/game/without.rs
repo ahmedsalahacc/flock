@@ -63,3 +63,7 @@ pub mod window {
             .unwrap_or(ExitCode::FAILURE)
     }
 }
+
+pub fn read_image(_file: std::fs::File) -> Result<[i64; 3], String> {
+    Err(WITHOUT.into())
+}

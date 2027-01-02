@@ -1,0 +1,133 @@
+// Snake in a window.
+//   flock run examples/games/snake/window.flk
+//
+// The arrows (or W, A, S and D) turn, Space starts again, Escape ends the
+// game. The rules are the same as in the terminal: see game.flk.
+import std.game
+import std.game.{Color, Input, Shape, Step}
+import std.list
+import std.math
+import std.random
+import std.vec.{Vec2, vec2}
+import "board".{Board}
+import "direction".{Dir}
+import "game" as rules
+
+let BOARD = Board { width: 20, height: 15 }
+let CELL = 32.0
+let TOP = 48.0       // room for the score
+let TICK = 0.13      // seconds per move
+
+struct Play {
+  game: rules.Game,
+  before: [(int, int)],         // the snake before its last move, to draw it in between
+  turns: [Dir],                 // keys that came faster than the snake moves
+  since: float,                 // seconds since the last move
+  time: float,
+  eaten: Option[(Vec2, float)], // where and when it ate last
+}
+
+let KEYS = [
+  (game.Up, Up), (game.W, Up), (game.Down, Down), (game.S, Down),
+  (game.Left, Left), (game.A, Left), (game.Right, Right), (game.D, Right),
+]
+
+fn start(seed: int) -> Play {
+  let g = rules.new_game(BOARD, seed)
+  return Play { game: g, before: g.snake, turns: [], since: 0.0, time: 0.0, eaten: None }
+}
+
+fn middle(cell: (int, int)) -> Vec2 {
+  return vec2((float(cell.0) + 0.5) * CELL, (float(cell.1) + 0.5) * CELL + TOP)
+}
+
+fn update(p: Play, input: Input, dt: float) -> Step[Play] {
+  if input.was_pressed(game.Escape) { return game.stop(p) }
+  if p.game.status != rules.Playing and input.was_pressed(game.Space) {
+    return game.go_on(start(random.next_int(p.game.rng, 0, 1_000_000_000).0))
+  }
+  var n = p
+  n.time = p.time + dt
+  for (key, dir) in KEYS {
+    if input.was_pressed(key) and len(n.turns) < 3 { n.turns.push(dir) }
+  }
+  n.since = p.since + dt
+  if n.since < TICK or p.game.status != rules.Playing { return game.go_on(n) }
+  n.since = n.since - TICK
+  n.before = p.game.snake
+  if len(n.turns) > 0 {
+    n.game = rules.turn(n.game, n.turns[0])
+    n.turns = list.drop(n.turns, 1)
+  }
+  n.game = rules.step(n.game)
+  if n.game.score > p.game.score { n.eaten = Some((middle(p.game.food), n.time)) }
+  return game.go_on(n)
+}
+
+// Part `i` of the snake, on its way from one cell to the next.
+fn place(p: Play, i: int) -> Vec2 {
+  let to = middle(p.game.snake[i])
+  if p.game.status != rules.Playing { return to }
+  let from = middle(p.before[min(i, len(p.before) - 1)])
+  let t = min(p.since / TICK, 1.0)
+  return vec2(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+}
+
+fn centered(text: str, y: float, size: float, color: Color) -> Shape {
+  let width = game.text_size(text, size).x
+  return game.Text(text, vec2((float(BOARD.width) * CELL - width) / 2.0, y), size, color)
+}
+
+fn draw(p: Play) -> [Shape] {
+  let g = p.game
+  let width = float(BOARD.width) * CELL
+  let height = float(BOARD.height) * CELL
+  var shapes = [
+    game.Rect(vec2(0.0, 0.0), vec2(width, TOP), game.rgb(20, 24, 38)),
+    game.Text("SNAKE", vec2(16.0, 10.0), 26.0, game.GREEN),
+    game.Text("{g.score}", vec2(width - 60.0, 10.0), 26.0, game.WHITE),
+  ]
+  // The food breathes a little.
+  shapes.push(game.Circle(middle(g.food), 10.0 + math.sin(p.time * 6.0) * 1.5, game.ORANGE))
+  // From the tail to the head, each part joined to the next.
+  for back in 0..len(g.snake) {
+    let i = len(g.snake) - 1 - back
+    let at = place(p, i)
+    let color = if i == 0 { game.GREEN } else { game.rgb(50, 150, 85) }
+    if i > 0 { shapes.push(game.Line(at, place(p, i - 1), CELL - 8.0, color)) }
+    shapes.push(game.Circle(at, (CELL - 8.0) / 2.0, color))
+  }
+  let (dx, dy) = direction.delta(g.dir)
+  let at = place(p, 0)
+  for side in [-1.0, 1.0] {
+    let eye = vec2(
+      at.x + float(dx) * 4.0 - float(dy) * side * 5.0,
+      at.y + float(dy) * 4.0 + float(dx) * side * 5.0,
+    )
+    shapes.push(game.Circle(eye, 2.5, game.BLACK))
+  }
+  match p.eaten {
+    Some((spot, when)) => {
+      var sparks = game.explosion(60)
+      sparks.speed = (20.0, 160.0)
+      sparks.life = (0.2, 0.6)
+      sparks.seed = g.score
+      shapes.push(game.Particles(sparks, spot, p.time - when))
+    }
+    None => {}
+  }
+  if g.status != rules.Playing {
+    shapes.push(game.Rect(vec2(0.0, TOP), vec2(width, height), game.rgba(0, 0, 0, 150)))
+    let text = if g.status == rules.Won { "You filled the board!" } else { "Game over" }
+    shapes.push(centered(text, 220.0, 44.0, game.WHITE))
+    shapes.push(centered("Space starts again", 285.0, 22.0, game.GRAY))
+  }
+  return shapes
+}
+
+fn main() {
+  var window = game.window("Snake", BOARD.width * int(CELL), int(float(BOARD.height) * CELL + TOP))
+  window.background = game.rgb(11, 14, 24)
+  let end = game.run_steps(window, start(random.random_seed()), update, draw)
+  show("Score:", end.game.score)
+}

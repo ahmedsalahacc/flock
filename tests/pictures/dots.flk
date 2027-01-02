@@ -1,0 +1,45 @@
+// `Points` looks like a `Circle` for each dot: they're next to each other.
+import std.env
+import std.game
+import std.game.{Camera, Shape}
+import std.math
+import std.vec.{vec2}
+
+let COLOR = game.rgba(255, 209, 60, 200)
+let places = [(10.0, 10.0), (20.5, 10.25), (31.25, 14.75), (36.0, 18.0), (8.0, 28.5), (50.0, 30.0)]
+
+// The dots twice: 60 to the right of the circles.
+fn both(diameter: float) -> [Shape] {
+  let circles = map(places, (p) => game.Circle(vec2(p.0, p.1), diameter / 2.0, COLOR))
+  let xs = map(places, (p) => f32(p.0 + 60.0))
+  let ys = map(places, (p) => f32(p.1))
+  return circles + [game.Points(xs, ys, diameter, COLOR)]
+}
+
+let nan = f32(math.inf - math.inf)
+let inf = f32(math.inf)
+let none: [f32] = []
+let shapes: [Shape] = [
+  game.Rect(vec2(0.0, 24.0), vec2(120.0, 30.0), game.WHITE),
+  game.World(Camera { center: vec2(60.0, 65.0), zoom: 1.0 }, both(9.0)),
+  game.World(Camera { center: vec2(90.0, 25.0), zoom: 0.5 }, both(3.0)),
+  // Over what's before it, and under what comes after.
+  game.Points([f32(20.0)], [f32(110.0)], 30.0, game.BLUE),
+  game.Circle(vec2(20.0, 110.0), 5.0, game.WHITE),
+  // One of these can be seen.
+  game.Points(
+    [nan, f32(40), inf, f32(40), -inf, f32(60), f32(1e30)],
+    [f32(110), nan, f32(110), inf, f32(110), f32(110), f32(110)],
+    10.0,
+    game.GREEN,
+  ),
+  game.Points(none, none, 10.0, game.RED),
+  game.Points([f32(60)], [f32(110)], 0.0, game.RED),
+  game.Points([f32(60)], [f32(110)], -5.0, game.RED),
+]
+var window = game.window("dots", 120, 130)
+window.background = game.rgb(20, 24, 48)
+match game.save_picture(env.args()[0], window, shapes) {
+  Ok(_) => {}
+  Err(e) => show(e)
+}

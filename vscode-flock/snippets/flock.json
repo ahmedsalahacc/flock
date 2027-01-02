@@ -174,6 +174,56 @@
     "body": "game.play(${1:state}, ${2:inputs}, ${3:update})",
     "description": "play[S](state: S, inputs: [Input], update: fn(S, Input, float) -> S) -> S\n\nRuns `update` once for each input, without a window: to test a game. (needs import std.game)"
   },
+  "game.load_image": {
+    "prefix": "load_image",
+    "body": "game.load_image(${1:path})",
+    "description": "load_image(path: str) -> Result[Image, str]\n\nReads a PNG file. Do it once, before the game starts. (needs import std.game)"
+  },
+  "game.part": {
+    "prefix": "part",
+    "body": "game.part(${1:image}, ${2:x}, ${3:y}, ${4:width}, ${5:height})",
+    "description": "part(image: Image, x: int, y: int, width: int, height: int) -> Image\n\nA piece of `image`, for a file with many sprites: `x` and `y` are its top left corner inside `image`. What's outside `image` is cut off. (needs import std.game)"
+  },
+  "game.sharp": {
+    "prefix": "sharp",
+    "body": "game.sharp(${1:image})",
+    "description": "sharp(image: Image) -> Image\n\nFor pixel art: when it's drawn larger, its pixels become sharp squares. (needs import std.game)"
+  },
+  "game.flipped": {
+    "prefix": "flipped",
+    "body": "game.flipped(${1:image})",
+    "description": "flipped(image: Image) -> Image\n\nThe other way round, left to right: for a character that turns around. (needs import std.game)"
+  },
+  "game.effect": {
+    "prefix": "effect",
+    "body": "game.effect(${1:count})",
+    "description": "effect(count: int) -> Effect\n\nOne burst of white dots in all directions, which fade away. Change what you want to be different. (needs import std.game)"
+  },
+  "game.explosion": {
+    "prefix": "explosion",
+    "body": "game.explosion(${1:count})",
+    "description": "explosion(count: int) -> Effect\n\nOne burst of sparks that fall down. (needs import std.game)"
+  },
+  "game.fire": {
+    "prefix": "fire",
+    "body": "game.fire(${1:count})",
+    "description": "fire(count: int) -> Effect\n\nFlames that go up, all the time. (needs import std.game)"
+  },
+  "game.rain": {
+    "prefix": "rain",
+    "body": "game.rain(${1:count}, ${2:width}, ${3:height})",
+    "description": "rain(count: int, width: float, height: float) -> Effect\n\nRain all the time, over `width` and down to `height`. It starts at the middle of the top edge. (needs import std.game)"
+  },
+  "game.to_world": {
+    "prefix": "to_world",
+    "body": "game.to_world(${1:camera}, ${2:window}, ${3:at})",
+    "description": "to_world(camera: Camera, window: Window, at: Vec2) -> Vec2\n\nWhere a place in the window is in the world: for the mouse. (needs import std.game)"
+  },
+  "game.to_window": {
+    "prefix": "to_window",
+    "body": "game.to_window(${1:camera}, ${2:window}, ${3:at})",
+    "description": "to_window(camera: Camera, window: Window, at: Vec2) -> Vec2\n\nWhere a place in the world is in the window. (needs import std.game)"
+  },
   "io.print": {
     "prefix": "print",
     "body": "io.print(${1:text})",

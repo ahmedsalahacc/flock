@@ -125,7 +125,18 @@ fn pictures_use_a_new_gpu() {
         run(
             s,
             "import std.game\nimport std.vec.{vec2}
-let shapes = [game.Text(\"hi\", vec2(5.0, 5.0), 20.0, game.WHITE)]",
+fn sprite() -> game.Shape {
+  return match game.load_image(\"examples/phase9/assets/sprites.png\") {
+    Ok(image) => game.Sprite(image, vec2(25.0, 30.0), 0.5, 0.0)
+    Err(_) => game.Circle(vec2(0.0, 0.0), 1.0, game.RED)
+  }
+}
+let shapes = [
+  game.Text(\"hi\", vec2(5.0, 5.0), 20.0, game.WHITE),
+  sprite(),
+  game.Points([f32(5)], [f32(5)], 4.0, game.RED),
+  game.Particles(game.effect(10), vec2(25.0, 25.0), 0.1),
+]",
         );
         run(s, &picture);
         let first = std::fs::read(&file).unwrap();

@@ -34,7 +34,9 @@ import std.time
 import std.vec.{vec2}
 let window = game.window(\"Flock test\", 320, 200)
 fn draw(n: int) -> [game.Shape] {
-  return [game.Circle(vec2(float(n % 320), 100.0), 20.0, game.RED), game.Text(\"{n}\", vec2(5.0, 5.0), 20.0, game.WHITE)]
+  return [game.Circle(vec2(float(n % 320), 100.0), 20.0, game.RED), game.Text(\"{n}\", vec2(5.0, 5.0), 20.0, game.WHITE),
+    game.Points([f32(9.0), f32(20.0)], [f32(50.0), f32(50.0)], 5.0, game.BLUE),
+    game.Particles(game.fire(100), vec2(160.0, 200.0), float(n) / 60.0)]
 }
 // Ends after `n` updates.
 fn count(n: int) -> int {

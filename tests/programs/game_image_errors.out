@@ -1,0 +1,25 @@
+no_such.png: there is no such file or folder
+tests/programs/game_errors.flk: it isn't a PNG file, the only kind that Flock can read
+64 32 true false
+shape 0, a `Sprite`, has an image that wasn't loaded in this process: each isolated pod has to call `load_image` itself
+true
+shape 0, a `Sprite`, has an image that wasn't loaded in this process: each isolated pod has to call `load_image` itself
+shape 0, a `Sprite`, has a part of an image that isn't inside it: x 1, y 0, 64 x 32 pixels of 64 x 32
+shape 0, a `Sprite`, has a part of an image that isn't inside it: x 0, y 0, 64 x -1 pixels of 64 x 32
+shape 0, a `Sprite`, has a part of an image that isn't inside it: x 0, y 9223372036854775807, 64 x 9223372036854775807 pixels of 64 x 32
+shape 0, a `Sprite`, has inf as a position or size
+shape 0, a `Sprite`, has 1e39 as a position or size
+shape 1, a `Points`, has 1 x positions and 2 y positions
+shape 0, a `Points`, has inf as a position or size
+shape 0, a `Particles`, has -1 particles: it must be from 0 to 1000000
+shape 0, a `Particles`, has 1000001 particles: it must be from 0 to 1000000
+shape 0, a `Particles`, has a life of 0.0 seconds: it must be above 0
+shape 0, a `Particles`, has inf as a position or size
+shape 0, a `Particles`, has NaN as a position or size
+shape 0, a `World`, has a camera with zoom 0.0: it must be above 0
+shape 0, a `World`, has a camera with zoom -1.0: it must be above 0
+shape 0, a `World`, has inf as a position or size
+shape 0, a `World`: shape 0, a `World`, has a camera that is too far away or zooms too much
+shape 1, a `World`: shape 2, a `Circle`, has inf as a position or size
+shape 0, a `World`: shape 0, a `Circle`, has 1e20 as a position or size
+shape 0, a `World`: shape 0, a `World`: shape 0, a d`: shape 0, a `World`, is inside 16 others: that's too many

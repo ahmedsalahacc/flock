@@ -751,6 +751,20 @@ impl Interpreter {
                 game::window::close();
                 Value::Unit
             }
+            Extern::GameReadImage => {
+                let path = text(&a[0]);
+                let image = blocking(|| std::fs::File::open(path))
+                    .map_err(|e| io_error(e, path))
+                    .and_then(|f| {
+                        blocking(|| game::read_image(f)).map_err(|e| format!("{path}: {e}"))
+                    });
+                match image {
+                    Ok(numbers) => {
+                        self.ok(Value::Tuple(Arc::new(numbers.map(Value::Int).to_vec())))
+                    }
+                    Err(e) => self.err(Value::str(&e)),
+                }
+            }
             // ---------- std.fs ----------
             Extern::FsReadFile => match blocking(|| std::fs::read_to_string(text(&a[0]))) {
                 Ok(t) => self.ok(Value::str(&t)),
