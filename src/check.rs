@@ -221,8 +221,9 @@ pub struct Checker {
     /// The functions given to `shared.update` and `update_get`, for
     /// `check_updates`.
     updates: Vec<(ExprKind, Span)>,
-    /// Every named function some `pod[...]` call runs (for `flock bench`).
-    pod_fns: Vec<u32>,
+    /// Every named function some `pod[...]` call runs (for `flock bench` and
+    /// `check_windows`), and where.
+    pod_fns: Vec<(u32, Span)>,
     /// Functions compiled for the GPU, by global slot.
     gpu_fns: HashMap<u32, Arc<crate::gpu::GpuFn>>,
     /// The value before the dot of a method call (`xs` in `xs.len()`),
@@ -1964,6 +1965,7 @@ impl Checker {
         }
         self.compile_gpu_calls()?;
         self.check_updates()?;
+        self.check_windows()?;
         Ok(CheckOutput { main })
     }
 
@@ -2009,6 +2011,51 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// Only the main program can open a window (`game.run`): macOS wants it on
+    /// the main thread, and a program has one. Found here when the code shows
+    /// it, else when it runs.
+    fn check_windows(&self) -> CResult<()> {
+        let mut seen = HashSet::new();
+        for &(slot, pod) in &self.pod_fns {
+            if let Some(at) = self.opens_a_window(slot, pod, &mut seen) {
+                let mut e = FlockError::check(crate::interp::WINDOW_IN_A_POD, at);
+                if at.line != pod.line {
+                    let line = crate::modules::line_text(pod);
+                    e.notes.push(format!("it runs in the pod at line {line}"));
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// The first call in function `slot`, called at `span`, that opens a
+    /// window.
+    fn opens_a_window(&self, slot: u32, span: Span, seen: &mut HashSet<u32>) -> Option<Span> {
+        let def = self.fn_defs.get(&slot)?;
+        if def.intrinsic {
+            let native = Extern::stored(def.name.as_deref()?);
+            return (native == Some(Extern::GameOpen)).then_some(span);
+        }
+        if !seen.insert(slot) {
+            return None;
+        }
+        let mut d = Defs {
+            collect_calls: true,
+            ..Defs::default()
+        };
+        d.add_body(&def.body);
+        // In the standard library: show the call to it, not its insides.
+        let in_std = def.name.as_deref().is_some_and(|n| n.starts_with("std."));
+        d.calls.iter().find_map(|(res, _, at)| match res {
+            Res::Global(g) => self.opens_a_window(*g, *at, seen).map(|at| match in_std {
+                true => span,
+                false => at,
+            }),
+            _ => None,
+        })
     }
 
     /// The first thing in `f`, or in a function it calls, that an update
@@ -2138,7 +2185,7 @@ impl Checker {
     ) {
         let mut fns = self.gpu_fns.clone();
         let mut reasons = HashMap::new();
-        for slot in self.pod_fns.clone() {
+        for (slot, _) in self.pod_fns.clone() {
             if fns.contains_key(&slot) {
                 continue;
             }
@@ -3759,7 +3806,7 @@ impl Checker {
                             .get(&self.global_name(name))
                             .filter(|g| g.is_fn)
                         {
-                            self.pod_fns.push(g.slot);
+                            self.pod_fns.push((g.slot, span));
                         }
                     }
                 }

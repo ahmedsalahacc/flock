@@ -68,6 +68,10 @@ impl From<FlockError> for Ctrl {
 
 type R<T> = Result<T, Ctrl>;
 
+/// For `game.run` in a pod.
+pub(crate) const WINDOW_IN_A_POD: &str =
+    "a pod can't open a window: only the main program can run a game";
+
 fn rt(msg: impl Into<String>, span: Span) -> Ctrl {
     Ctrl::Err(Box::new(FlockError::runtime(msg, span)))
 }

@@ -111,6 +111,12 @@ impl Session {
 
     /// Check and run `source`. Nothing runs if the checker finds an error.
     pub fn run(&mut self, source: &str) -> Result<Option<Value>, FlockError> {
+        // An error in a game leaves its window open.
+        self.run_program(source)
+            .inspect_err(|_| game::window::close())
+    }
+
+    fn run_program(&mut self, source: &str) -> Result<Option<Value>, FlockError> {
         if self.repl {
             modules::forget_files_after(self.files);
         }
@@ -221,6 +227,7 @@ impl Session {
                 continue;
             }
             let r = self.interp.call_global(slot, span);
+            game::window::close(); // if it failed in a game
             let end = self.interp.runtime().clone().wait_for_pods();
             results.push(TestResult {
                 name,

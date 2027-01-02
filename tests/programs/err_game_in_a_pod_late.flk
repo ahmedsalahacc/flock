@@ -1,0 +1,7 @@
+// The checker can't see which function this is.
+import std.game
+
+fn call(f: fn() -> int) -> int { return f() }
+let games = [() => game.run(game.window("t", 10, 10), 0, (s, input, dt) => s, (s) => [])]
+show(await pod[thread] call(games[0]) else -1)
+show(await pod[thread] call(games[0]))

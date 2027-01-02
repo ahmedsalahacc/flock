@@ -29,13 +29,8 @@ USAGE:
 
 fn main() -> ExitCode {
     // Run on a thread with a big stack so deep recursion reports a clean
-    // error instead of crashing.
-    std::thread::Builder::new()
-        .stack_size(STACK_SIZE)
-        .spawn(cli)
-        .expect("start interpreter thread")
-        .join()
-        .unwrap_or(ExitCode::FAILURE)
+    // error instead of crashing. This one is for windows (`std.game`).
+    flock::game::window::run_program(STACK_SIZE, cli)
 }
 
 fn cli() -> ExitCode {

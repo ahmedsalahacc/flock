@@ -8,18 +8,24 @@ description = "Flock: a small functional language with call-site placement (thre
 name = "flock"
 path = "src/main.rs"
 
+# Windows are only allowed on the main thread, where the usual tests don't run.
+[[test]]
+name = "game_window"
+harness = false
+
 [features]
 default = ["game"]
-game = ["dep:png", "dep:ab_glyph"]
+game = ["dep:png", "dep:ab_glyph", "dep:winit"]
 
 [dependencies]
 # pod[gpu]: runs WGSL compute shaders on Vulkan, Metal, DX12 or OpenGL.
 wgpu = "31"
 pollster = "1.0"
-# std.game: pictures as PNG files, and text. Without the `game` feature
+# std.game: the window, pictures as PNG files, and text. Without the `game` feature
 # (`--no-default-features`) those functions are an error.
 png = { version = "0.18", optional = true }
 ab_glyph = { version = "0.2", optional = true }
+winit = { version = "0.30.13", optional = true }
 # Maps and sets: persistent sorted trees, so copies are cheap and pod-safe.
 imbl = "7"
 
@@ -27,7 +33,11 @@ imbl = "7"
 [dev-dependencies]
 png = "0.18"
 
-# tests/gpu_removed.rs: to make Windows remove the GPU. The version that wgpu
+# tests/game_keys.rs: to press keys as a player does.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
+
+# tests/gpu_removed.rs, game_window.rs: to make Windows remove the GPU. The version that wgpu
 # uses.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12"] }

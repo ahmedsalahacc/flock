@@ -716,6 +716,41 @@ impl Interpreter {
                     Err(e) => self.err(Value::str(&e)),
                 }
             }
+            Extern::GameOpen => {
+                if self.me.is_some() || IN_WORKER.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(rt(super::WINDOW_IN_A_POD, span));
+                }
+                let Value::Struct(window) = &a[0] else {
+                    unreachable!("a game.Window")
+                };
+                Scene::read(&a[0], &Value::array(Vec::new()))
+                    .and_then(|scene| game::window::open(scene, text(&window.fields[0])))
+                    .map_err(|e| rt(e, span))?;
+                Value::Unit
+            }
+            Extern::GameShowFrame => {
+                Scene::read(&a[0], &a[1])
+                    .and_then(game::window::show)
+                    .map_err(|e| rt(e, span))?;
+                Value::Unit
+            }
+            Extern::GameNextInput => {
+                let input = game::window::next_input();
+                let ints = |v: Vec<i64>| Value::array(v.into_iter().map(Value::Int).collect());
+                let [x, y] = input.mouse.map(Value::Float);
+                Value::Tuple(Arc::new(vec![
+                    Value::Int(i64::from(input.updates)),
+                    ints(input.keys.held),
+                    ints(input.keys.pressed),
+                    ints(input.keys.released),
+                    pair(x, y),
+                    Value::Float(input.scroll),
+                ]))
+            }
+            Extern::GameClose => {
+                game::window::close();
+                Value::Unit
+            }
             // ---------- std.fs ----------
             Extern::FsReadFile => match blocking(|| std::fs::read_to_string(text(&a[0]))) {
                 Ok(t) => self.ok(Value::str(&t)),

@@ -1,10 +1,12 @@
-# Only Cargo.*, src/, std/ and examples/ go into the image.
+# Only Cargo.*, src/, std/ and examples/ go into the image (and a test that
+# Cargo.toml names).
 target
 .git
 .github
 .claude
 docs
-tests
+tests/*
+!tests/game_window.rs
 vscode-flock
 *.vsix
 **/*.rs.bk
