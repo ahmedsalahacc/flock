@@ -236,6 +236,9 @@ functions! {
         SharedUpdate "shared.update" Io,
         SharedUpdateGet "shared.update_get" Io,
         SharedRead "shared.read" Nondet,
+        // std.game
+        GameMeasure "game.measure" Pure,
+        GameSavePicture "game.save_picture" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

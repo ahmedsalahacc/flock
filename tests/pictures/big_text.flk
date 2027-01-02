@@ -1,0 +1,14 @@
+// Larger than the characters that are kept on the GPU, and more characters
+// than fit there at first.
+import std.env
+import std.game
+import std.list
+import std.vec.{vec2}
+
+let sizes = map(0..12, (i) => game.Text("Flock ÄÖ Ωλ Жд {i}", vec2(4.0, float(i * (i + 9))), float(i * 2 + 8), game.GRAY))
+let big = [game.Text("Ag", vec2(120.0, -60.0), 400.0, game.rgba(50, 120, 230, 200))]
+let window = game.window("", 400, 260)
+match game.save_picture(env.args()[0], window, list.concat(sizes, big)) {
+  Ok(_) => {}
+  Err(e) => show(e)
+}

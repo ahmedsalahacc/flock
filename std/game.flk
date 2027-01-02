@@ -1,0 +1,57 @@
+// std.game: 2D games. So far it draws: a list of shapes becomes a picture.
+//
+// (0, 0) is the top left corner, and y grows downwards. Shapes are drawn in
+// order: a later one covers the ones before it.
+
+import std.vec.{Vec2}
+
+// A color. Each part goes from 0 to 255, and `a` is how solid it is: 0 can't
+// be seen, 255 hides what's behind it.
+pub struct Color { r: int, g: int, b: int, a: int }
+
+pub let BLACK = Color { r: 0, g: 0, b: 0, a: 255 }
+pub let WHITE = Color { r: 255, g: 255, b: 255, a: 255 }
+pub let GRAY = Color { r: 128, g: 128, b: 128, a: 255 }
+pub let RED = Color { r: 230, g: 57, b: 70, a: 255 }
+pub let ORANGE = Color { r: 247, g: 140, b: 40, a: 255 }
+pub let YELLOW = Color { r: 255, g: 209, b: 60, a: 255 }
+pub let GREEN = Color { r: 60, g: 179, b: 90, a: 255 }
+pub let BLUE = Color { r: 50, g: 120, b: 230, a: 255 }
+pub let PURPLE = Color { r: 145, g: 80, b: 210, a: 255 }
+pub let PINK = Color { r: 240, g: 110, b: 170, a: 255 }
+
+// A solid color.
+pub fn rgb(r: int, g: int, b: int) -> Color { return Color { r: r, g: g, b: b, a: 255 } }
+// A color you can see through: `a` goes from 0 (can't be seen) to 255 (solid).
+pub fn rgba(r: int, g: int, b: int, a: int) -> Color { return Color { r: r, g: g, b: b, a: a } }
+
+pub enum Shape {
+  Rect(Vec2, Vec2, Color),          // its top left corner, its width and height
+  Circle(Vec2, float, Color),       // its center and radius
+  Line(Vec2, Vec2, float, Color),   // from, to and how thick
+  Polygon([Vec2], Color),           // its corners, in order
+  Text(str, Vec2, float, Color),    // its top left corner and the height of a line
+}
+
+pub struct Window {
+  title: str,
+  width: int,
+  height: int,
+  background: Color,
+}
+
+// A window with a black background.
+pub fn window(title: str, width: int, height: int) -> Window {
+  return Window { title: title, width: width, height: height, background: BLACK }
+}
+
+// Width and height of `text` when it's drawn with lines `size` high: to put it
+// in the middle, or at the right.
+pub fn text_size(text: str, size: float) -> Vec2 {
+  let (width, height) = measure(text, size)
+  return Vec2 { x: width, y: height }
+}
+extern fn measure(text: str, size: float) -> (float, float)
+
+// Writes what the window would show to a PNG file. Needs a GPU, but no screen.
+pub extern fn save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]

@@ -109,6 +109,31 @@
     "body": "fs.read_lines(${1:path})",
     "description": "read_lines(path: str) -> Result[[str], str]\n\nThe file's lines, without their line endings. (needs import std.fs)"
   },
+  "game.rgb": {
+    "prefix": "rgb",
+    "body": "game.rgb(${1:r}, ${2:g}, ${3:b})",
+    "description": "rgb(r: int, g: int, b: int) -> Color\n\nA solid color. (needs import std.game)"
+  },
+  "game.rgba": {
+    "prefix": "rgba",
+    "body": "game.rgba(${1:r}, ${2:g}, ${3:b}, ${4:a})",
+    "description": "rgba(r: int, g: int, b: int, a: int) -> Color\n\nA color you can see through: `a` goes from 0 (can't be seen) to 255 (solid). (needs import std.game)"
+  },
+  "game.window": {
+    "prefix": "window",
+    "body": "game.window(${1:title}, ${2:width}, ${3:height})",
+    "description": "window(title: str, width: int, height: int) -> Window\n\nA window with a black background. (needs import std.game)"
+  },
+  "game.text_size": {
+    "prefix": "text_size",
+    "body": "game.text_size(${1:text}, ${2:size})",
+    "description": "text_size(text: str, size: float) -> Vec2\n\nWidth and height of `text` when it's drawn with lines `size` high: to put it in the middle, or at the right. (needs import std.game)"
+  },
+  "game.save_picture": {
+    "prefix": "save_picture",
+    "body": "game.save_picture(${1:path}, ${2:window}, ${3:shapes})",
+    "description": "save_picture(path: str, window: Window, shapes: [Shape]) -> Result[(), str]\n\nWrites what the window would show to a PNG file. Needs a GPU, but no screen. (needs import std.game)"
+  },
   "io.print": {
     "prefix": "print",
     "body": "io.print(${1:text})",

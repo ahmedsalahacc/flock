@@ -359,6 +359,13 @@ PRs:
 - Window, frame loop and input.
 - Then images, sound, and `--record` / `--replay` with headless picture tests.
 
+In five PRs, each with something to try:
+1. ✅ Drawing: shapes, colors, text, and pictures as PNG files (`examples/phase9/shapes.flk`).
+2. The window: keyboard, mouse, the game loop, and Pong.
+3. Images, many dots at once, ready-made particles and the camera, with Snake.
+4. Sound.
+5. Recording and replaying games, collisions, a timer and tile maps.
+
 A window, keyboard/mouse input, 2D drawing and sound, so Flock can be used to write small games. It's also the most visible demo of Flock's model: game logic stays pure, and heavy work moves to pods without changing results.
 
 **Model: the game is three pure functions; the runtime owns the window and the loop.**
@@ -384,18 +391,19 @@ fn main() {
 - Helpers: rectangle/circle collision, `Timer`, simple tile maps.
 
 **Implementation**
-- Window and input: `winit`. Drawing: a batched 2D renderer on **`wgpu`**, which Flock already uses for `pod[gpu]` (one GPU stack, vendor-neutral, rule 8). Images: `image` (PNG). Text: `ab_glyph`. Audio: `rodio`.
+- Window and input: `winit`. Drawing: a batched 2D renderer on **`wgpu`**, which Flock already uses for `pod[gpu]` (one GPU stack, vendor-neutral, rule 8). Images: `png`. Text: `ab_glyph`. Audio: `rodio`.
 - Behind a cargo feature (`game`, on by default) so a build without it stays small.
-- **Headless mode** for CI: `FLOCK_HEADLESS=1` renders to an off-screen image, so golden tests can compare frames (works on the software GPUs CI already uses).
-- Performance target: 60 fps with ~1,000 shapes on the Phase 8 VM. Heavier simulation (particles, physics, AI) goes to `pod[thread]` or `pod[gpu]`; Phase 6's GPU-resident arrays keep particle data on the GPU between frames.
+- **Without a screen**: `game.save_picture` writes a frame to a PNG file, and `game.play` runs `update` on a list of inputs. So games can be tested on CI, on the software GPUs it already uses.
+- The window stays on the main thread (macOS requires it), and the program runs on its own thread, as it does today.
+- Performance target: 60 fps with ~1,000 shapes on the Phase 8 VM. For large numbers of particles the library has its own, and decides by itself whether the GPU moves them. Simulations with rules of their own can go to `pod[thread]` or `pod[gpu]`.
 
 **Done when / try it yourself**
 ```
 flock run examples/phase9/pong.flk           # a playable game: keyboard input, score text, sound
 flock run examples/phase9/snake.flk          # grid game with seeded random food
-flock run examples/phase9/particles.flk      # 100k particles updated with pod[gpu], drawn at 60 fps
+flock run examples/phase9/particles.flk      # 100k particles, drawn at 60 fps
 flock run --record run.rec examples/phase9/pong.flk && flock run --replay run.rec examples/phase9/pong.flk
-FLOCK_HEADLESS=1 cargo test                  # frame golden tests
+cargo test --test game_pictures              # pictures compared with saved ones
 ```
 
 ### Phase 10 — Tooling and everyday standard library

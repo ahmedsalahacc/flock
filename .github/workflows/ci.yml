@@ -37,6 +37,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # Without std.game.
+      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
