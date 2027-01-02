@@ -511,6 +511,7 @@ impl ApplicationHandler<Ask> for App {
 
 /// The first mouse button's place in `KEYS`.
 const MOUSE: i64 = 48;
+pub const KEY_COUNT: i64 = MOUSE + 3;
 
 /// A key's place in `KEYS` (`std/game.flk`).
 fn key_number(code: KeyCode) -> Option<i64> {
@@ -656,7 +657,7 @@ mod tests {
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .collect();
-        assert_eq!(names.len(), MOUSE as usize + 3);
+        assert_eq!(names.len(), KEY_COUNT as usize);
         let at = |code| names[key_number(code).unwrap() as usize];
         assert_eq!(at(KeyCode::ArrowDown), "Down");
         assert_eq!(at(KeyCode::AltRight), "Alt");

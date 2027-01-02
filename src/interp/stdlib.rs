@@ -665,7 +665,12 @@ impl Interpreter {
                     .unwrap_or(0);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 std::hash::Hash::hash(&(nanos, std::process::id(), self.thread_id), &mut h);
-                Value::Int((std::hash::Hasher::finish(&h) >> 1) as i64)
+                let seed = (std::hash::Hasher::finish(&h) >> 1) as i64;
+                // Pods run in any order, so only the main program's is recorded.
+                Value::Int(match self.thread_id {
+                    0 => game::record::seed(seed),
+                    _ => seed,
+                })
             }
             // ---------- std.io ----------
             Extern::IoPrint => {
@@ -726,6 +731,9 @@ impl Interpreter {
                 Scene::read(&a[0], &Value::array(Vec::new()))
                     .and_then(|scene| game::window::open(scene, text(&window.fields[0])))
                     .map_err(|e| rt(e, span))?;
+                if let Some(warning) = game::record::opened() {
+                    eprintln!("warning: {warning}");
+                }
                 Value::Unit
             }
             Extern::GameShowFrame => {
@@ -735,7 +743,7 @@ impl Interpreter {
                 Value::Unit
             }
             Extern::GameNextInput => {
-                let input = game::window::next_input();
+                let input = game::record::input(game::window::next_input());
                 let ints = |v: Vec<i64>| Value::array(v.into_iter().map(Value::Int).collect());
                 let [x, y] = input.mouse.map(Value::Float);
                 Value::Tuple(Arc::new(vec![
@@ -749,6 +757,9 @@ impl Interpreter {
             }
             Extern::GameClose => {
                 game::window::close();
+                if let Some(warning) = game::record::end(|| a[0].to_string()) {
+                    eprintln!("warning: {warning}");
+                }
                 Value::Unit
             }
             Extern::GameReadImage => {

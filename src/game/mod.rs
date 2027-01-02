@@ -13,6 +13,7 @@ mod dots;
 mod glyphs;
 mod images;
 mod paint;
+pub mod record;
 pub(crate) mod render;
 mod scene;
 #[cfg(feature = "sound")]

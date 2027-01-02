@@ -272,7 +272,7 @@ They're usually called as methods: `hits.update((n) => n + 1)`.
 
 ## `std.game`
 
-2D games. Recordings are next (see [ROADMAP](../ROADMAP.md)).
+2D games: a window, keys and the mouse, drawing, sound, and helpers for collisions, timers and tile maps.
 
 A game is three things: a state, `update`, which gives the next state, and `draw`, which gives the shapes to show. `run` opens the window and calls them:
 
@@ -316,6 +316,16 @@ fn main() {
 `Input` also has `mouse` (where the mouse is, as a `Vec2`), `scroll`, and the lists `held`, `pressed` and `released`.
 
 Keys: `Left`, `Right`, `Up`, `Down`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`, `Shift`, `Ctrl`, `Alt`, `A` to `Z`, `Num0` to `Num9`, and the mouse's `MouseLeft`, `MouseRight` and `MouseMiddle`. Letters go by their place on a US keyboard, so `W`, `A`, `S` and `D` are next to each other on every keyboard.
+
+### Record and replay
+
+`flock run --record FILE main.flk` writes down what the player does, and `flock run --replay FILE main.flk` plays the same game again. That helps with a bug that comes only now and then: the recording goes to the file as you play, so it has the game's last moments also when it ends with an error.
+
+- It works because `update` gives the same result for the same input. So while you record, `update` can't use `show`, files or the clock; the error names the call. Without `--record` it can.
+- `random.random_seed()` in the main program gives the recorded seed again.
+- If the program reads something else that changes, such as a file before the game starts, the replay can end differently. You get a warning then, and also if the program or one of its modules has changed since.
+- Closing the window ends a replay early.
+- An older recording in the file stays until a game opens, so a typo in the program doesn't lose it.
 
 ### Drawing
 
@@ -452,6 +462,120 @@ let shapes = [
 
 The zoom must be above 0. A `World` inside another one is drawn as if for the window, and the outer camera then looks at that, at most 16 deep.
 
+### Collisions
+
+`Box` and `Ball` are for asking what hits what. They aren't drawn: make a `Rect` or a `Circle` from them for that.
+
+```
+import std.game
+import std.vec.{vec2, add}
+
+var player = game.box(vec2(90.0, 20.0), vec2(20.0, 30.0))      // its top left corner and its size
+let wall = game.box(vec2(100.0, 0.0), vec2(50.0, 200.0))
+let coin = game.ball(vec2(85.0, 40.0), 8.0)                    // its center and radius
+
+show(player.overlaps(wall), player.overlaps_ball(coin))        // true true
+player.at = add(player.at, player.way_out(wall))
+show(player.at.x, player.overlaps(wall))                       // 80.0 false
+```
+
+| Function | What it does |
+|---|---|
+| `a.overlaps(b)` | do two boxes overlap? |
+| `a.overlaps_ball(ball)` | do a box and a ball? |
+| `a.balls_overlap(b)` | do two balls? |
+| `point.in_box(b)`, `point.in_ball(b)` | is a point (the mouse, say) in it? |
+| `a.way_out(wall)`, `ball.ball_way_out(wall)` | the shortest move out of `wall`, a box, as a `Vec2`. (0, 0) if they don't overlap. When several ways are as short, up goes first |
+
+- **Touching isn't overlapping:** a box that stands on a floor isn't in it. After a `way_out` they touch.
+- **A point on an edge:** the left and top edges are in a box, the right and bottom ones aren't. So with boxes side by side, a point is in one of them. The edge of a ball isn't in it.
+- **A box without a width or height** is a point or a line, and overlaps what it's inside of. A ball with radius 0 overlaps nothing.
+
+### Timers
+
+A timer is a value in the game's state. `update` moves it on with `dt`:
+
+```
+import std.game
+
+struct State { spawn: game.Timer, enemies: int }
+
+fn update(s: State, dt: float) -> State {
+  let (spawn, times) = s.spawn.tick(dt)
+  return State { spawn: spawn, enemies: s.enemies + times }
+}
+var s = State { spawn: game.every(0.5), enemies: 0 }
+for _ in 0..180 { s = update(s, 1.0 / 60.0) }
+show(s.enemies)                    // 6, in 3 seconds
+```
+
+| Function | What it does |
+|---|---|
+| `every(seconds)` | a `Timer` that goes off again and again. With 0 or less: once in every `tick` |
+| `after(seconds)` | a `Timer` that goes off one time. With 0 or less: in the first `tick` |
+| `t.tick(dt)` | `(Timer, int)`: the timer `dt` seconds later, and how often it went off in that time. That can be 0, and more than 1 after a long step |
+| `t.progress()` | how far along it is, from 0.0 to 1.0 |
+| `t.done()` | has a timer made with `after` gone off? |
+
+No time is lost between steps: what's left over counts for the next time. It stays right for hours. To start a timer again, make a new one.
+
+### Tile maps
+
+A map of square tiles, written as text. Each character is a tile, and you choose what it means.
+
+```
+import std.game
+import std.vec.{Vec2, vec2}
+
+var level = game.tile_map([
+  "#######",
+  "#..o..#",
+  "#######",
+], 32.0)                                         // a tile is 32 wide and high
+
+var player = game.box(vec2(40.0, 32.0), vec2(20.0, 30.0))
+let moved = level.move_box(player, vec2(50.0, 5.0), "#")
+player = moved.box
+show(player.at, moved.on_floor)                  // std.vec.Vec2 { x: 90.0, y: 34.0 } true
+
+for cell in level.cells_in(player) {             // pick up coins
+  if level.tile(cell) == Some("o") { level.set_tile(cell, ".") }
+}
+show(level.cells_of("o"))                        // []
+
+let shapes = level.tile_shapes((tile, b) => match tile {
+  "#" => [game.Rect(b.at, b.size, game.GRAY)],
+  "o" => [game.Circle(level.middle_of(level.cell_at(b.at)), 8.0, game.YELLOW)],
+  _ => [],
+})
+```
+
+A **cell** is a `(column, row)`, counted from `(0, 0)` at the top left.
+
+| Function | What it does |
+|---|---|
+| `tile_map(rows, tile_size)` | a `TileMap`. Shorter rows get spaces at the end. `m.columns`, `m.rows` and `m.tile_size` are its fields |
+| `m.map_size()` | the width and height of the whole map, as a `Vec2` |
+| `m.tile(cell)`, `m.tile_at(position)` | the tile there, or `None` outside the map |
+| `m.set_tile(cell, tile)` | the map with that tile changed. Outside the map, nothing changes |
+| `m.cells_of(tile)` | where all the tiles of one kind are, row by row |
+| `m.cell_at(position)` | the cell at a position, also outside the map: `(-1, 0)` is left of it |
+| `m.corner_of(cell)`, `m.middle_of(cell)`, `m.box_of(cell)` | a cell's top left corner, its middle, and the whole cell as a `Box` |
+| `m.cells_in(b)` | the cells of the map that a box overlaps, not the ones it only touches |
+| `m.move_box(b, by, solid)` | moves a box without going through solid tiles, and gives a `Moved` |
+| `m.tile_shapes(f)` | the shapes of the whole map. `f(tile, b)` gives the shapes of one tile, and `b` is its `Box` |
+
+`move_box` in detail:
+
+- **`solid` lists the solid tiles:** with `"#="`, both `#` and `=` stop a box.
+- **First sideways, then up or down**, so a box slides along walls and floors.
+- **No speed is too high:** every tile on the way is looked at, so a box never jumps through a wall, also one tile thick.
+- **A `Moved`** has the new `box`, and `on_floor`, `on_ceiling` and `on_wall`: whether something stopped it on the way down, on the way up, or sideways. `on_floor` is only true when `by` goes down, so let gravity pull in every step, also when the player stands.
+- **Outside the map nothing is solid.** Put walls around a level to keep everything in.
+- **A box that already overlaps a solid tile** isn't stopped by that one, so it can get out.
+
+`tile_shapes` takes about 0.4 ms for a map of 40 x 25 tiles, so a `draw` can call it each time. [`examples/phase9/level.flk`](../examples/phase9/level.flk) draws a level with it.
+
 ### Sound
 
 A `Sound` is a value that says what to play: a file, or a tone that Flock makes itself. Copy it, compare it or keep it in the state of a game; nothing is heard until it's played.
@@ -501,7 +625,7 @@ fn update(g: Game, input: Input, dt: float) -> Step[Game] {
 
 ### A Flock without `std.game`
 
-A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text, read files or play give an error. With `--no-default-features --features game` it only has no sound: `load_sound` gives an `Err`, and the rest is silent.
+A Flock built with `cargo build --no-default-features` has no `std.game`: its functions that draw, measure text, read files or play give an error. Collisions, timers and tile maps work. With `--no-default-features --features game` it only has no sound: `load_sound` gives an `Err`, and the rest is silent.
 
 ## `std.pods`
 

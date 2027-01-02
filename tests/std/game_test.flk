@@ -1,0 +1,380 @@
+// The helpers of std.game: collisions, timers and tile maps.
+import std.game
+import std.game.{Ball, Box, TileMap}
+import std.math
+import std.random
+import std.random.{Rng}
+import std.vec.{Vec2, vec2, add}
+
+fn square(x: float, y: float, size: float) -> Box { return game.box(vec2(x, y), vec2(size, size)) }
+
+// ---- Collisions ----
+
+fn test_boxes_overlap() {
+  let a = square(0.0, 0.0, 10.0)
+  assert(a.overlaps(square(9.0, 9.0, 10.0)))
+  assert(a.overlaps(square(-9.0, -9.0, 10.0)))
+  assert(a.overlaps(square(2.0, 2.0, 1.0)) and square(2.0, 2.0, 1.0).overlaps(a))
+  assert(a.overlaps(a))
+  // One over the other, without a corner inside.
+  assert(a.overlaps(game.box(vec2(-5.0, 4.0), vec2(20.0, 2.0))))
+  assert(not a.overlaps(square(20.0, 0.0, 10.0)))
+  assert(not a.overlaps(square(0.0, -20.0, 10.0)))
+}
+
+fn test_touching_boxes_do_not_overlap() {
+  let a = square(0.0, 0.0, 10.0)
+  for b in [square(10.0, 0.0, 10.0), square(-10.0, 0.0, 10.0), square(0.0, 10.0, 10.0), square(0.0, -10.0, 10.0), square(10.0, 10.0, 10.0)] {
+    assert(not a.overlaps(b))
+    assert(not b.overlaps(a))
+    assert_eq(a.way_out(b), vec2(0.0, 0.0))
+  }
+}
+
+fn test_box_without_a_size() {
+  let a = square(0.0, 0.0, 10.0)
+  assert(a.overlaps(square(5.0, 5.0, 0.0)))
+  assert(not a.overlaps(square(0.0, 0.0, 0.0)))
+  assert(not square(5.0, 5.0, 0.0).overlaps(square(5.0, 5.0, 0.0)))
+}
+
+fn test_box_and_ball() {
+  let a = square(0.0, 0.0, 10.0)
+  assert(a.overlaps_ball(game.ball(vec2(5.0, 5.0), 1.0)))
+  assert(a.overlaps_ball(game.ball(vec2(-2.0, 5.0), 3.0)))
+  assert(not a.overlaps_ball(game.ball(vec2(-3.0, 5.0), 3.0)))
+  // Near a corner: a box around this ball would overlap, the ball doesn't.
+  assert(not a.overlaps_ball(game.ball(vec2(13.0, 14.0), 5.0)))
+  assert(a.overlaps_ball(game.ball(vec2(13.0, 14.0), 5.01)))
+  assert(not a.overlaps_ball(game.ball(vec2(5.0, 5.0), 0.0)))
+}
+
+fn test_balls() {
+  let a = game.ball(vec2(0.0, 0.0), 2.0)
+  assert(a.balls_overlap(game.ball(vec2(3.0, 4.0), 3.5)))
+  assert(not a.balls_overlap(game.ball(vec2(3.0, 4.0), 3.0)))
+  assert(a.balls_overlap(game.ball(vec2(0.5, 0.0), 0.1)))
+}
+
+fn test_point_in_box_and_ball() {
+  let a = square(-10.0, -10.0, 10.0)
+  assert(vec2(-5.0, -5.0).in_box(a))
+  // Of two boxes side by side, a point on the edge is in one.
+  assert(vec2(-10.0, -10.0).in_box(a))
+  assert(not vec2(0.0, -5.0).in_box(a) and vec2(0.0, -5.0).in_box(square(0.0, -10.0, 10.0)))
+  assert(not vec2(-5.0, 0.0).in_box(a))
+  assert(not vec2(5.0, 5.0).in_box(square(5.0, 5.0, 0.0)))
+  let b = game.ball(vec2(0.0, 0.0), 5.0)
+  assert(vec2(3.0, 3.9).in_ball(b))
+  assert(not vec2(3.0, 4.0).in_ball(b))
+}
+
+fn test_way_out_is_the_shortest() {
+  let wall = square(0.0, 0.0, 10.0)
+  assert_eq(square(-4.0, 3.0, 5.0).way_out(wall), vec2(-1.0, 0.0))
+  assert_eq(square(8.0, 3.0, 5.0).way_out(wall), vec2(2.0, 0.0))
+  assert_eq(square(3.0, -3.0, 5.0).way_out(wall), vec2(0.0, -2.0))
+  assert_eq(square(3.0, 9.0, 5.0).way_out(wall), vec2(0.0, 1.0))
+  // As far to every side: up.
+  assert_eq(square(3.0, 3.0, 4.0).way_out(wall), vec2(0.0, -7.0))
+}
+
+fn test_ball_way_out() {
+  let wall = square(0.0, 0.0, 10.0)
+  assert_eq(game.ball(vec2(-2.0, 5.0), 3.0).ball_way_out(wall), vec2(-1.0, 0.0))
+  assert_eq(game.ball(vec2(8.0, 5.0), 1.0).ball_way_out(wall), vec2(3.0, 0.0))
+  assert_eq(game.ball(vec2(5.0, 12.0), 2.0).ball_way_out(wall), vec2(0.0, 0.0))
+  // Away from a corner, not straight to one side.
+  let out = game.ball(vec2(13.0, 14.0), 10.0).ball_way_out(wall)
+  assert(abs(out.x - 3.0) < 1e-9 and abs(out.y - 4.0) < 1e-9)
+  // The center just on a corner.
+  assert_eq(game.ball(vec2(0.0, 0.0), 2.0).ball_way_out(wall), vec2(0.0, -2.0))
+}
+
+// A number from `lo` to `hi`, often a whole one, so that edges meet.
+fn number(rng: Rng, lo: int, hi: int) -> (float, Rng) {
+  let (n, r) = random.next_int(rng, lo, hi)
+  let (part, r2) = random.next_float(r)
+  return (if part < 0.3 { float(n) } else { float(n) + part }, r2)
+}
+
+fn place(rng: Rng, lo: int, hi: int) -> (Vec2, Rng) {
+  let (x, r) = number(rng, lo, hi)
+  let (y, r2) = number(r, lo, hi)
+  return (vec2(x, y), r2)
+}
+
+fn test_moved_out_never_overlaps() {
+  var rng = random.new(5)
+  var overlapping = 0
+  for _ in 0..3000 {
+    let (at, r1) = place(rng, -1000, -960)
+    let (size, r2) = place(r1, 0, 30)
+    let (wall_at, r3) = place(r2, -1000, -960)
+    let (wall_size, r4) = place(r3, 0, 30)
+    rng = r4
+    let wall = game.box(wall_at, wall_size)
+    let a = game.box(at, size)
+    if a.overlaps(wall) { overlapping = overlapping + 1 }
+    assert(not game.box(at.add(a.way_out(wall)), size).overlaps(wall))
+    let b = game.ball(at, size.x)
+    assert(not wall.overlaps_ball(game.ball(at.add(b.ball_way_out(wall)), size.x)))
+  }
+  assert(overlapping > 500)
+}
+
+// ---- Timers ----
+
+fn test_every() {
+  let t = game.every(1.0)
+  let (t1, n1) = t.tick(0.75)
+  assert_eq((n1, t1.progress()), (0, 0.75))
+  let (t2, n2) = t1.tick(0.5)
+  assert_eq((n2, t2.progress()), (1, 0.25))
+  // Several times in one step, and the rest isn't lost.
+  let (t3, n3) = t2.tick(3.25)
+  assert_eq((n3, t3.progress()), (3, 0.5))
+  let (t4, n4) = t3.tick(0.5)
+  assert_eq((n4, t4.progress()), (1, 0.0))
+  assert(not t4.done())
+}
+
+fn ticks(seconds: float, dt: float, steps: int) -> int {
+  var t = game.every(seconds)
+  var total = 0
+  for _ in 0..steps {
+    let (next, times) = t.tick(dt)
+    t = next
+    total = total + times
+  }
+  return total
+}
+
+fn test_every_is_right_after_hours() {
+  // 1,000,000 / 60 seconds is 4 hours and 37 minutes.
+  assert_eq(ticks(0.25, 1.0 / 60.0, 1000000), 66666)
+  assert_eq(ticks(0.1, 0.3, 10000), 30000)
+  // Never too early or too late, though 0.1 + 0.1 + 0.1 isn't 0.3.
+  for steps in [2, 3, 5, 6, 2999, 3000] { assert_eq(ticks(0.3, 0.1, steps), math.div(steps, 3)) }
+}
+
+fn test_after() {
+  let (t1, n1) = game.after(3.0).tick(1.5)
+  assert_eq((n1, t1.progress(), t1.done()), (0, 0.5, false))
+  let (t2, n2) = t1.tick(100.0)
+  assert_eq((n2, t2.progress(), t2.done()), (1, 1.0, true))
+  let (t3, n3) = t2.tick(100.0)
+  assert_eq((n3, t3), (0, t2))
+}
+
+fn test_timers_without_a_period() {
+  for seconds in [0.0, -1.0, 0.0 / 0.0] {
+    let (t, n) = game.every(seconds).tick(0.5)
+    let (_, n2) = t.tick(0.5)
+    assert_eq((n, n2, t.progress()), (1, 1, 0.0))
+    let (once, n3) = game.after(seconds).tick(0.0)
+    let (_, n4) = once.tick(1.0)
+    assert_eq((n3, n4, once.progress()), (1, 0, 1.0))
+    assert_eq(game.after(seconds).progress(), 0.0)
+  }
+}
+
+fn test_strange_steps() {
+  let (half, _) = game.every(1.0).tick(0.5)
+  for dt in [0.0, -3.0, 0.0 / 0.0, 1.0 / 0.0] { assert_eq(half.tick(dt), (half, 0)) }
+  let (t, _) = game.every(1e-300).tick(1.0)
+  assert(t.progress() >= 0.0 and t.progress() <= 1.0)
+  let (_, never) = game.every(1.0 / 0.0).tick(1e9)
+  let (_, never2) = game.after(1.0 / 0.0).tick(1e9)
+  assert_eq((never, never2), (0, 0))
+}
+
+// ---- Tile maps ----
+
+fn room() -> TileMap {
+  return game.tile_map([
+    "#####",
+    "#..o#",
+    "#o",
+    "#####",
+  ], 32.0)
+}
+
+fn test_tiles() {
+  let m = room()
+  assert_eq((m.columns, m.rows, m.map_size()), (5, 4, vec2(160.0, 128.0)))
+  assert_eq(m.tile((3, 1)), Some("o"))
+  // A short row is filled up with spaces.
+  assert_eq(m.tile((4, 2)), Some(" "))
+  for cell in [(-1, 0), (0, -1), (5, 0), (0, 4)] { assert_eq(m.tile(cell), None) }
+  assert_eq(m.cells_of("o"), [(3, 1), (1, 2)])
+  assert_eq(m.cells_of("x"), [])
+}
+
+fn test_set_tile() {
+  var m = room()
+  let before = m
+  m.set_tile((3, 1), ".")
+  assert_eq(m.cells_of("o"), [(1, 2)])
+  assert_eq(before.tile((3, 1)), Some("o"))
+  m.set_tile((9, 9), "o")
+  m.set_tile((-1, 0), "o")
+  assert_eq(m.cells_of("o"), [(1, 2)])
+}
+
+fn test_cells_and_positions() {
+  let m = room()
+  assert_eq(m.corner_of((3, 1)), vec2(96.0, 32.0))
+  assert_eq(m.middle_of((3, 1)), vec2(112.0, 48.0))
+  assert_eq(m.box_of((3, 1)), square(96.0, 32.0, 32.0))
+  assert_eq(m.cell_at(vec2(96.0, 63.9)), (3, 1))
+  assert_eq(m.cell_at(vec2(-0.1, -32.1)), (-1, -2))
+  assert_eq(m.tile_at(vec2(100.0, 40.0)), Some("o"))
+  assert_eq(m.tile_at(vec2(-0.1, 40.0)), None)
+  // Sizes that a float can't hold exactly.
+  for size in [0.1, 0.7, 1.0 / 3.0, 33.3] {
+    let small = game.tile_map(["."], size)
+    for n in -300..300 { assert_eq(small.cell_at(small.corner_of((n, n))), (n, n)) }
+  }
+}
+
+fn test_cells_in() {
+  let m = room()
+  assert_eq(m.cells_in(square(32.0, 32.0, 32.0)), [(1, 1)])
+  assert_eq(m.cells_in(square(31.0, 32.0, 33.0)), [(0, 1), (1, 1), (0, 2), (1, 2)])
+  assert_eq(m.cells_in(square(-50.0, -50.0, 60.0)), [(0, 0)])
+  assert_eq(m.cells_in(square(-50.0, 0.0, 50.0)), [])
+  assert_eq(m.cells_in(square(-500.0, -500.0, 5000.0)).len(), 20)
+  // Without a size: in a tile, and between two.
+  assert_eq(m.cells_in(square(40.0, 40.0, 0.0)), [(1, 1)])
+  assert_eq(m.cells_in(square(32.0, 40.0, 0.0)), [])
+}
+
+fn test_empty_and_odd_maps() {
+  let none = game.tile_map([], 8.0)
+  assert_eq((none.columns, none.rows, none.tile((0, 0))), (0, 0, None))
+  assert_eq(none.cells_in(square(0.0, 0.0, 5.0)), [])
+  assert_eq(none.move_box(square(0.0, 0.0, 5.0), vec2(1.0, 2.0), "#").box, square(1.0, 2.0, 5.0))
+  assert_eq(none.tile_shapes((_, b) => [game.Text("x", b.at, 1.0, game.RED)]), [])
+  assert_eq(game.tile_map(["", ""], 8.0).cells_of(" "), [])
+  assert_eq(game.tile_map(["é♥", "x"], 8.0).tile((1, 0)), Some("♥"))
+}
+
+fn test_move_box() {
+  let m = room()
+  let start = square(40.0, 36.0, 20.0)
+  let free = m.move_box(start, vec2(5.0, 6.0), "#")
+  assert_eq(free.box, square(45.0, 42.0, 20.0))
+  assert(not free.on_floor and not free.on_ceiling and not free.on_wall)
+  // Into the floor, and along it.
+  let down = m.move_box(start, vec2(10.0, 90.0), "#")
+  assert_eq(down.box, square(50.0, 76.0, 20.0))
+  assert(down.on_floor and not down.on_wall and not down.on_ceiling)
+  let along = m.move_box(down.box, vec2(-2.0, 3.0), "#")
+  assert_eq(along.box, square(48.0, 76.0, 20.0))
+  let corner = m.move_box(start, vec2(-50.0, -50.0), "#")
+  assert_eq(corner.box, square(32.0, 32.0, 20.0))
+  assert(corner.on_wall and corner.on_ceiling and not corner.on_floor)
+  // Standing still, nothing stops it.
+  let still = m.move_box(corner.box, vec2(0.0, 0.0), "#")
+  assert(still.box == corner.box and not still.on_wall and not still.on_floor)
+  // Two kinds of solid tile.
+  assert_eq(m.move_box(start, vec2(90.0, 0.0), "o#").box, square(76.0, 36.0, 20.0))
+}
+
+fn test_fast_boxes_stop_at_a_thin_wall() {
+  let m = game.tile_map([".......", "...#...", "......."], 10.0)
+  for speed in [22.0, 25.0, 41.0, 1000.0, 1e18, 1.0 / 0.0] {
+    assert_eq(m.move_box(square(14.0, 13.0, 5.0), vec2(speed, 0.0), "#").box, square(25.0, 13.0, 5.0))
+    assert_eq(m.move_box(square(61.0, 13.0, 5.0), vec2(-speed, 0.0), "#").box, square(40.0, 13.0, 5.0))
+    assert_eq(m.move_box(square(33.0, 1.0, 5.0), vec2(0.0, speed), "#").box, square(33.0, 5.0, 5.0))
+    assert_eq(m.move_box(square(33.0, 24.0, 5.0), vec2(0.0, -speed), "#").box, square(33.0, 20.0, 5.0))
+  }
+  // From outside the map, where nothing is solid, and back out.
+  assert_eq(m.move_box(square(-500.0, 12.0, 5.0), vec2(900.0, 0.0), "#").box, square(25.0, 12.0, 5.0))
+  assert_eq(m.move_box(square(25.0, 12.0, 5.0), vec2(-900.0, 0.0), "#").box, square(-875.0, 12.0, 5.0))
+  // A box larger than a tile.
+  assert_eq(m.move_box(square(-90.0, -15.0, 60.0), vec2(500.0, 0.0), "#").box, square(-30.0, -15.0, 60.0))
+}
+
+fn test_move_past_corners() {
+  let m = game.tile_map(["...", ".#.", "..."], 10.0)
+  // Just above the tile: it only touches, so it goes by, and then stands on it.
+  let by = m.move_box(square(0.0, 0.0, 10.0), vec2(10.0, 0.0), "#")
+  assert(by.box == square(10.0, 0.0, 10.0) and not by.on_wall)
+  assert(m.move_box(by.box, vec2(0.0, 1.0), "#").on_floor)
+  // Straight at a corner: sideways first, so it lands on top.
+  let landed = m.move_box(square(0.0, 0.0, 10.0), vec2(5.0, 5.0), "#")
+  assert(landed.box == square(5.0, 0.0, 10.0) and landed.on_floor and not landed.on_wall)
+}
+
+fn test_a_box_that_starts_in_a_wall_gets_out() {
+  let m = game.tile_map(["...", ".#.", "..."], 10.0)
+  assert_eq(m.move_box(square(12.0, 12.0, 5.0), vec2(0.0, -9.0), "#").box, square(12.0, 3.0, 5.0))
+  assert_eq(m.move_box(square(8.0, 12.0, 5.0), vec2(-9.0, 0.0), "#").box, square(-1.0, 12.0, 5.0))
+}
+
+// Many moves at all speeds: never in a solid tile, never further than asked,
+// and what stopped the box is really there.
+fn test_moved_boxes_are_never_in_solid_tiles() {
+  var rng = random.new(11)
+  let rows = [
+    "..#.......#.",
+    "...##...#...",
+    ".#......##..",
+    ".#..#.......",
+    "....#..##.#.",
+    "##......#...",
+    "...#.#......",
+  ]
+  for tile_size in [32.0, 0.1, 1.0 / 3.0, 7.7] {
+    let m = game.tile_map(rows, tile_size)
+    var stops = 0
+    for _ in 0..40 {
+      let (width, r1) = random.next_float(rng)
+      let (height, r2) = random.next_float(r1)
+      rng = r2
+      let size = vec2(width * tile_size * 1.5, height * tile_size * 1.5)
+      var b = game.box(vec2(-2.0 * tile_size, -2.0 * tile_size), size)
+      for _ in 0..50 {
+        let (dx, r3) = random.next_float(rng)
+        let (dy, r4) = random.next_float(r3)
+        let (fast, r5) = random.next_int(r4, 1, 6)
+        rng = r5
+        let by = vec2((dx - 0.45) * tile_size * float(fast), (dy - 0.45) * tile_size * float(fast))
+        let moved = m.move_box(b, by, "#")
+        for cell in m.cells_in(moved.box) { assert(m.tile(cell) != Some("#")) }
+        let gone = vec2(moved.box.at.x - b.at.x, moved.box.at.y - b.at.y)
+        let bit = tile_size * 1e-9
+        assert(abs(gone.x) <= abs(by.x) + bit and gone.x * by.x >= 0.0 - bit * bit)
+        assert(abs(gone.y) <= abs(by.y) + bit and gone.y * by.y >= 0.0 - bit * bit)
+        assert(moved.on_wall or abs(gone.x - by.x) <= bit)
+        assert(moved.on_floor or moved.on_ceiling or abs(gone.y - by.y) <= bit)
+        if moved.on_wall { stops = stops + 1 }
+        // Pushing on against what stopped it changes nothing.
+        if moved.on_floor or moved.on_ceiling {
+          let again = m.move_box(moved.box, vec2(0.0, by.y), "#")
+          assert(again.box == moved.box and again.on_floor == moved.on_floor)
+        }
+        b = moved.box
+        // Back to the map when it's far away.
+        if b.at.x > 14.0 * tile_size or b.at.y > 9.0 * tile_size { b = game.box(vec2(-2.0 * tile_size, -2.0 * tile_size), size) }
+      }
+    }
+    assert(stops > 50)
+  }
+}
+
+fn test_tile_shapes() {
+  let m = game.tile_map(["#.", ".o"], 8.0)
+  let shapes = m.tile_shapes((tile, b) => match tile {
+    "#" => [game.Rect(b.at, b.size, game.GRAY)],
+    "o" => [game.Circle(add(b.at, vec2(4.0, 4.0)), 3.0, game.YELLOW), game.Text("o", b.at, 8.0, game.RED)],
+    _ => [],
+  })
+  assert_eq(shapes, [
+    game.Rect(vec2(0.0, 0.0), vec2(8.0, 8.0), game.GRAY),
+    game.Circle(vec2(12.0, 12.0), 3.0, game.YELLOW),
+    game.Text("o", vec2(8.0, 8.0), 8.0, game.RED),
+  ])
+}

@@ -16,22 +16,24 @@ const GAME: &str = "import std.game
 import std.game.{Input, Key}
 import std.vec.{vec2}
 
-// Shows what it hears, and draws red on the left and blue on the right.
-fn update(n: int, input: Input, dt: float) -> int {
-  for k in input.pressed { show(\"down {k}\") }
-  for k in input.released { show(\"up {k}\") }
-  if input.was_pressed(game.MouseLeft) { show(\"at {input.mouse.x:.0} {input.mouse.y:.0}\") }
-  if input.scroll != 0.0 { show(\"scroll {input.scroll:.0}\") }
-  return n + 1
+// Keeps what it hears, and draws red on the left and blue on the right.
+fn update(log: [str], input: Input, dt: float) -> [str] {
+  var all = log
+  for k in input.pressed { all = push(all, \"down {k}\") }
+  for k in input.released { all = push(all, \"up {k}\") }
+  if input.was_pressed(game.MouseLeft) {
+    all = push(all, \"at {input.mouse.x:.0} {input.mouse.y:.0}\")
+  }
+  if input.scroll != 0.0 { all = push(all, \"scroll {input.scroll:.0}\") }
+  return all
 }
-fn draw(n: int) -> [game.Shape] {
+fn draw(log: [str]) -> [game.Shape] {
   return [
     game.Rect(vec2(0.0, 0.0), vec2(200.0, 300.0), game.RED),
     game.Rect(vec2(200.0, 0.0), vec2(200.0, 300.0), game.BLUE),
   ]
 }
-let n = game.run(game.window(\"Flock keys\", 400, 300), 0, update, draw)
-show(\"closed\", n > 10)
+for line in game.run(game.window(\"Flock keys\", 400, 300), [], update, draw) { show(line) }
 ";
 
 struct Player {
@@ -130,8 +132,9 @@ fn a_player_uses_the_window() {
     };
     let file = format!("{}/keys.flk", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&file, GAME).unwrap();
+    let recording = format!("{}/keys.rec", env!("CARGO_TARGET_TMPDIR"));
     let mut flock = Command::new(env!("CARGO_BIN_EXE_flock"))
-        .args(["run", &file])
+        .args(["run", "--record", &recording, &file])
         .env_remove("WAYLAND_DISPLAY")
         .stdout(Stdio::piped())
         .spawn()
@@ -164,10 +167,19 @@ fn a_player_uses_the_window() {
         .map(Result::unwrap)
         .collect();
     assert!(flock.wait().unwrap().success());
+    // The same game again, without the player.
+    let again = Command::new(env!("CARGO_BIN_EXE_flock"))
+        .args(["run", "--replay", &recording, &file])
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert!(again.status.success());
+    let again = String::from_utf8(again.stdout).unwrap();
+    assert_eq!(again.lines().collect::<Vec<_>>(), lines);
     // winit counts a wheel that isn't a real one twice.
     lines.dedup();
     let want = "down W/up W/down Up/up Up/down Space/up Space/\
                 down MouseLeft/at 100 50/up MouseLeft/scroll 1/\
-                down MouseLeft/at 100 50/up MouseLeft/closed true";
+                down MouseLeft/at 100 50/up MouseLeft";
     assert_eq!(lines.join("/"), want);
 }

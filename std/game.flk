@@ -172,7 +172,7 @@ pub fn run_steps[S](
     }
     show_frame(window, draw(s))
   }
-  close()
+  close(s)
   return s
 }
 
@@ -187,7 +187,7 @@ extern fn open(window: Window)
 // Waits until it's time for the next update.
 extern fn next_input() -> (int, [int], [int], [int], (float, float), float)
 extern fn show_frame(window: Window, shapes: [Shape])
-extern fn close()
+extern fn close[S](last: S)
 
 // An image, or a piece of one: where it is in its file, in pixels. The pixels
 // themselves stay in this process, and `id` says which they are. It's the same
@@ -364,4 +364,352 @@ pub extern fn play_sound(sound: Sound)
 // Starts these sounds without waiting for anything.
 extern fn play_sounds(sounds: [Sound])
 
-import std.math.{clamp, pi, tau}
+// ---- Collisions ----
+//
+// Two things that only touch don't overlap: a box that stands on a floor
+// isn't in it.
+
+// A box for collisions. `at` is its top left corner, as for a `Rect`.
+pub struct Box { at: Vec2, size: Vec2 }
+// A ball for collisions.
+pub struct Ball { center: Vec2, radius: float }
+
+// A Box from its top left corner and its width and height.
+pub fn box(at: Vec2, size: Vec2) -> Box { return Box { at: at, size: size } }
+// A Ball from its center and radius.
+pub fn ball(center: Vec2, radius: float) -> Ball { return Ball { center: center, radius: radius } }
+
+// Whether two boxes overlap (only touching is false).
+pub fn overlaps(a: Box, b: Box) -> bool {
+  return a.at.x < b.at.x + b.size.x and b.at.x < a.at.x + a.size.x and
+    a.at.y < b.at.y + b.size.y and b.at.y < a.at.y + a.size.y
+}
+
+// Whether a box and a ball overlap (only touching is false).
+pub fn overlaps_ball(a: Box, b: Ball) -> bool {
+  let away = sub(b.center, nearest_point(a, b.center))
+  return dot(away, away) < b.radius * b.radius
+}
+
+// Whether two balls overlap (only touching is false).
+pub fn balls_overlap(a: Ball, b: Ball) -> bool {
+  let away = sub(b.center, a.center)
+  let reach = a.radius + b.radius
+  return dot(away, away) < reach * reach
+}
+
+// Whether a point is in a box. The left and top edges are in it, the right and bottom ones aren't.
+pub fn in_box(point: Vec2, b: Box) -> bool {
+  return point.x >= b.at.x and point.x < b.at.x + b.size.x and
+    point.y >= b.at.y and point.y < b.at.y + b.size.y
+}
+
+// Whether a point is in a ball (not when it's just on the edge).
+pub fn in_ball(point: Vec2, b: Ball) -> bool {
+  let away = sub(point, b.center)
+  return dot(away, away) < b.radius * b.radius
+}
+
+// The shortest move that takes box `a` out of `wall`, or (0, 0) if they don't overlap: `a.at = add(a.at, a.way_out(wall))`.
+pub fn way_out(a: Box, wall: Box) -> Vec2 {
+  if not overlaps(a, wall) { return Vec2 { x: 0.0, y: 0.0 } }
+  let (direction, far) = nearest_side(
+    a.at.y + a.size.y - wall.at.y,
+    wall.at.y + wall.size.y - a.at.y,
+    a.at.x + a.size.x - wall.at.x,
+    wall.at.x + wall.size.x - a.at.x,
+  )
+  return far_enough(direction, far, a.at, (at) => overlaps(Box { at: at, size: a.size }, wall))
+}
+
+// The shortest move that takes a ball out of `wall`, or (0, 0) if they don't overlap.
+pub fn ball_way_out(b: Ball, wall: Box) -> Vec2 {
+  if not overlaps_ball(wall, b) { return Vec2 { x: 0.0, y: 0.0 } }
+  let away = sub(b.center, nearest_point(wall, b.center))
+  let gap = length(away)
+  let (direction, far) = if gap > 0.0 {
+    (scale(away, 1.0 / gap), b.radius - gap)
+  } else {
+    // The center is in the wall.
+    nearest_side(
+      b.center.y - wall.at.y + b.radius,
+      wall.at.y + wall.size.y - b.center.y + b.radius,
+      b.center.x - wall.at.x + b.radius,
+      wall.at.x + wall.size.x - b.center.x + b.radius,
+    )
+  }
+  return far_enough(direction, far, b.center, (at) => overlaps_ball(wall, Ball { center: at, radius: b.radius }))
+}
+
+// The point of `b` that's nearest to `p` (`p` itself when it's inside).
+fn nearest_point(b: Box, p: Vec2) -> Vec2 {
+  return Vec2 { x: clamp(p.x, b.at.x, b.at.x + b.size.x), y: clamp(p.y, b.at.y, b.at.y + b.size.y) }
+}
+
+// The direction with the shortest way, and how far that is. Up wins a tie, so
+// that things come to stand on a floor.
+fn nearest_side(up: float, down: float, left: float, right: float) -> (Vec2, float) {
+  let far = min(min(up, down), min(left, right))
+  if far == up { return (Vec2 { x: 0.0, y: -1.0 }, far) }
+  if far == down { return (Vec2 { x: 0.0, y: 1.0 }, far) }
+  if far == left { return (Vec2 { x: -1.0, y: 0.0 }, far) }
+  return (Vec2 { x: 1.0, y: 0.0 }, far)
+}
+
+// `far` in `direction`, and a tiny bit more when rounding leaves the thing at
+// `from` in the wall: without it, "moved out" could still overlap.
+fn far_enough(direction: Vec2, far: float, from: Vec2, stuck: fn(Vec2) -> bool) -> Vec2 {
+  var way = scale(direction, far)
+  var more = (abs(from.x) + abs(from.y) + far) * 1e-16
+  for _ in 0..60 {
+    if not stuck(add(from, way)) { return way }
+    way = scale(direction, far + more)
+    more = more * 2.0
+  }
+  return way
+}
+
+// ---- Timers ----
+
+// A timer in a game's state: `tick` moves it on. Make one with `every` or `after`.
+pub struct Timer { period: float, passed: float, once: bool, finished: bool }
+
+// A timer that goes off every `seconds`. With 0 or less it goes off once in every `tick`.
+pub fn every(seconds: float) -> Timer {
+  return Timer { period: seconds, passed: 0.0, once: false, finished: false }
+}
+
+// A timer that goes off one time, after `seconds`. With 0 or less it goes off in the first `tick`.
+pub fn after(seconds: float) -> Timer {
+  return Timer { period: seconds, passed: 0.0, once: true, finished: false }
+}
+
+// The timer `dt` seconds later, and how often it went off in that time: `let (t, times) = t.tick(dt)`.
+pub fn tick(t: Timer, dt: float) -> (Timer, int) {
+  if t.finished { return (t, 0) }
+  var next = t
+  // Time doesn't go back, and a dt of inf or NaN is no time at all.
+  if dt > 0.0 and dt < inf { next.passed = t.passed + dt }
+  let has_period = t.period > 0.0
+  // 15 steps of 1/60 add up to a little less than 0.25: near enough counts.
+  let near = t.period * (1.0 - 1e-9)
+  if t.once {
+    if has_period and next.passed < near { return (next, 0) }
+    next.passed = t.period
+    next.finished = true
+    return (next, 1)
+  }
+  if not has_period {
+    next.passed = 0.0
+    return (next, 1)
+  }
+  // Only the rest is kept, so the sum stays small and so does its error.
+  var rest = next.passed % t.period
+  if rest >= near { rest = rest - t.period }
+  let times = round((next.passed - rest) / t.period)
+  next.passed = rest
+  return (next, int(min(times, 1e15)))
+}
+
+// How far along a timer is, from 0.0 to 1.0. One made with `every` starts again each time it goes off.
+pub fn progress(t: Timer) -> float {
+  if t.finished { return 1.0 }
+  if not (t.period > 0.0) { return 0.0 }
+  return clamp(t.passed / t.period, 0.0, 1.0)
+}
+
+// Whether a timer made with `after` has gone off (one made with `every` is never done).
+pub fn done(t: Timer) -> bool { return t.finished }
+
+// ---- Tile maps ----
+//
+// A cell is a (column, row), counted from (0, 0) at the top left.
+
+// A map of square tiles, each one character. `tiles[row][column]` is a tile, and `tile_size` is its width and height.
+pub struct TileMap { tiles: [[str]], columns: int, rows: int, tile_size: float }
+
+// A TileMap from text, one string per row. Shorter rows get spaces at the end. `tile_size` must be above 0.
+pub fn tile_map(rows: [str], tile_size: float) -> TileMap {
+  assert(tile_size > 0.0 and tile_size < inf)
+  let columns = fold(rows, 0, (most, row) => max(most, len(row)))
+  var tiles: [[str]] = []
+  for row in rows {
+    tiles.push(chars(pad_right(row, columns, " ")))
+  }
+  return TileMap { tiles: tiles, columns: columns, rows: len(rows), tile_size: tile_size }
+}
+
+// The width and height of the whole map.
+pub fn map_size(m: TileMap) -> Vec2 {
+  return Vec2 { x: edge(m, m.columns), y: edge(m, m.rows) }
+}
+
+// The tile in a cell, or None outside the map: `m.tile(cell) == Some("#")`.
+pub fn tile(m: TileMap, cell: (int, int)) -> Option[str] {
+  if not in_map(m, cell) { return None }
+  return Some(m.tiles[cell.1][cell.0])
+}
+
+// The tile at a position, or None outside the map.
+pub fn tile_at(m: TileMap, position: Vec2) -> Option[str] { return tile(m, cell_at(m, position)) }
+
+// The map with another tile in one cell. Outside the map, nothing changes. `new_tile` must be one character.
+pub fn set_tile(m: TileMap, cell: (int, int), new_tile: str) -> TileMap {
+  assert(len(new_tile) == 1)
+  if not in_map(m, cell) { return m }
+  var changed = m
+  changed.tiles[cell.1][cell.0] = new_tile
+  return changed
+}
+
+// The cells that hold `wanted`, row by row.
+pub fn cells_of(m: TileMap, wanted: str) -> [(int, int)] {
+  var found: [(int, int)] = []
+  for row in 0..m.rows {
+    let tiles = m.tiles[row]
+    for column in 0..m.columns {
+      if tiles[column] == wanted { found.push((column, row)) }
+    }
+  }
+  return found
+}
+
+// The cell at a position. Outside the map it gives the cell that would be there, such as (-1, 0).
+pub fn cell_at(m: TileMap, position: Vec2) -> (int, int) {
+  return (cell_from(m, position.x), cell_from(m, position.y))
+}
+
+// The position of a cell's top left corner.
+pub fn corner_of(m: TileMap, cell: (int, int)) -> Vec2 {
+  return Vec2 { x: edge(m, cell.0), y: edge(m, cell.1) }
+}
+
+// The position of a cell's middle.
+pub fn middle_of(m: TileMap, cell: (int, int)) -> Vec2 {
+  return Vec2 { x: (float(cell.0) + 0.5) * m.tile_size, y: (float(cell.1) + 0.5) * m.tile_size }
+}
+
+// A cell as a Box.
+pub fn box_of(m: TileMap, cell: (int, int)) -> Box {
+  return Box { at: corner_of(m, cell), size: Vec2 { x: m.tile_size, y: m.tile_size } }
+}
+
+// The cells of the map that a box overlaps, row by row (not the ones it only touches).
+pub fn cells_in(m: TileMap, b: Box) -> [(int, int)] {
+  let (left, right) = span(m, b.at.x, b.size.x, m.columns)
+  let (top, bottom) = span(m, b.at.y, b.size.y, m.rows)
+  var cells: [(int, int)] = []
+  for row in top..bottom {
+    for column in left..right { cells.push((column, row)) }
+  }
+  return cells
+}
+
+// Where `move_box` left a box, and what stopped it: a floor below, a ceiling above or a wall at the side.
+pub struct Moved { box: Box, on_floor: bool, on_ceiling: bool, on_wall: bool }
+
+// Moves a box by `by`, first sideways and then up or down, and stops it at the first solid tile, at any speed. Each character of `solid` is a solid tile; outside the map nothing is solid.
+pub fn move_box(m: TileMap, b: Box, by: Vec2, solid: str) -> Moved {
+  let (top, bottom) = span(m, b.at.y, b.size.y, m.rows)
+  let (x, on_wall) = slide(m, b.at.x, b.size.x, by.x, m.columns, (column) => {
+    for row in top..bottom {
+      if contains(solid, m.tiles[row][column]) { return true }
+    }
+    false
+  })
+  let (left, right) = span(m, x, b.size.x, m.columns)
+  let (y, stopped) = slide(m, b.at.y, b.size.y, by.y, m.rows, (row) => {
+    let tiles = m.tiles[row]
+    for column in left..right {
+      if contains(solid, tiles[column]) { return true }
+    }
+    false
+  })
+  return Moved {
+    box: Box { at: Vec2 { x: x, y: y }, size: b.size },
+    on_floor: stopped and by.y > 0.0,
+    on_ceiling: stopped and by.y < 0.0,
+    on_wall: on_wall,
+  }
+}
+
+// The shapes of the whole map, for `draw`. `shapes_of(tile, box)` gives the shapes of one tile, and `box` is where it is.
+pub fn tile_shapes(m: TileMap, shapes_of: fn(str, Box) -> [Shape]) -> [Shape] {
+  let size = Vec2 { x: m.tile_size, y: m.tile_size }
+  var shapes: [Shape] = []
+  for row in 0..m.rows {
+    let tiles = m.tiles[row]
+    let y = edge(m, row)
+    for column in 0..m.columns {
+      for s in shapes_of(tiles[column], Box { at: Vec2 { x: edge(m, column), y: y }, size: size }) {
+        shapes.push(s)
+      }
+    }
+  }
+  return shapes
+}
+
+fn in_map(m: TileMap, cell: (int, int)) -> bool {
+  return cell.0 >= 0 and cell.0 < m.columns and cell.1 >= 0 and cell.1 < m.rows
+}
+
+// Where column (or row) `n` starts. Every function here gets its edges from
+// this one, so that they agree on them to the last digit.
+fn edge(m: TileMap, n: int) -> float { return float(n) * m.tile_size }
+
+// The column (or row) at `x`: edge(n) <= x < edge(n + 1). The division alone
+// can be one off when `x` is just at an edge.
+fn cell_from(m: TileMap, x: float) -> int {
+  let n = int(clamp(floor(x / m.tile_size), -1e15, 1e15))
+  if edge(m, n) > x { return n - 1 }
+  if edge(m, n + 1) <= x { return n + 1 }
+  return n
+}
+
+// The first column (or row) that starts at `x` or after it.
+fn cell_after(m: TileMap, x: float) -> int {
+  let n = cell_from(m, x)
+  return if edge(m, n) < x { n + 1 } else { n }
+}
+
+// The columns (or rows) of the map that something from `x` to `x + size`
+// overlaps: the first, and the one after the last.
+fn span(m: TileMap, x: float, size: float, count: int) -> (int, int) {
+  return (max(cell_from(m, x), 0), min(cell_after(m, x + size), count))
+}
+
+// Moves one side of a box along one axis: looks at each column (or row) on the
+// way, so that nothing is jumped over, and stops before the first blocked one.
+fn slide(m: TileMap, x: float, size: float, by: float, count: int, blocked: fn(int) -> bool) -> (float, bool) {
+  if by > 0.0 {
+    for n in max(cell_after(m, x + size), 0)..min(cell_after(m, x + by + size), count) {
+      if blocked(n) { return (end_at(edge(m, n), size), true) }
+    }
+  }
+  if by < 0.0 {
+    // From the last one that ends at `x` or before it, back to the left.
+    var n = min(cell_from(m, x), count) - 1
+    let last = max(cell_from(m, x + by), 0)
+    while n >= last {
+      if blocked(n) { return (edge(m, n + 1), true) }
+      n = n - 1
+    }
+  }
+  return (x + by, false)
+}
+
+// Where something of this size starts when it ends at `limit`. Rounding may
+// not put its end after `limit`: it would be in the wall, and stick to it.
+fn end_at(limit: float, size: float) -> float {
+  var start = limit - size
+  var less = (abs(limit) + abs(size)) * 1e-16
+  while start + size > limit {
+    start = start - less
+    less = less * 2.0
+  }
+  return start
+}
+
+import std.math.{clamp, floor, inf, pi, round, tau}
+import std.string.{chars, pad_right}
+import std.vec.{add, sub, scale, dot, length}

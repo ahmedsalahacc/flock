@@ -40,6 +40,8 @@ This describes **everything Flock supports today (Phases 1–8 and step A of Pha
 ```
 flock run <file.flk> [args]  Check, then run a program (args: see std.env)
 flock run --trace <file>  ...and log when pods start, finish and are awaited
+flock run --record <rec> <file>   ...and write down what the player of a game does
+flock run --replay <rec> <file>   ...and play that game again
 flock check <file.flk>    Check a program for errors without running it
 flock test <file|folder>  Run every test_* function (see STDLIB.md)
 flock test <f> <name>     ...only the tests whose name contains <name>

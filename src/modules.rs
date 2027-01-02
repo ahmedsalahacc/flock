@@ -147,6 +147,15 @@ pub fn locate(span: Span) -> Option<(String, Arc<str>, Span)> {
     Some((name, text, real))
 }
 
+/// The sources of the project's modules, without the standard library's.
+#[cfg(feature = "game")]
+pub(crate) fn project_sources() -> Vec<Arc<str>> {
+    let sources = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let files = sources.iter().map(|(_, text)| text);
+    let own = files.filter(|text| !STD.iter().any(|(_, std)| *std == &***text));
+    own.cloned().collect()
+}
+
 /// Is `span` in a file of the standard library?
 pub fn in_std(span: Span) -> bool {
     locate(span).is_some_and(|(name, ..)| name.starts_with("std/"))
