@@ -1,0 +1,6 @@
+// A pitch that isn't a number is a mistake in the program.
+import std.game
+
+fn half(x: float) -> game.Sound { return game.tone(x / 0.0, 1.0) }
+show(half(0.0).pitch)
+game.play_sound(half(0.0))

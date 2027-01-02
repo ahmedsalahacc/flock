@@ -1,4 +1,4 @@
-//! `std.game`: drawing in 2D.
+//! `std.game`: drawing in 2D, and sound (`sound`, with `decode` for files).
 //!
 //! A frame is a list of shapes, which are ordinary Flock values. `scene`
 //! reads them, `paint` turns them into triangles (with `glyphs` for the
@@ -7,12 +7,19 @@
 //! `dots` draws many dots at once, and particles, which the GPU moves.
 //! `images` keeps the pixels of the images that the program loaded.
 
+#[cfg(feature = "sound")]
+mod decode;
 mod dots;
 mod glyphs;
 mod images;
 mod paint;
 pub(crate) mod render;
 mod scene;
+#[cfg(feature = "sound")]
+pub mod sound;
+#[cfg(not(feature = "sound"))]
+#[path = "silent.rs"]
+pub mod sound;
 pub mod window;
 
 pub use glyphs::text_size;

@@ -17,9 +17,10 @@ COPY src src
 COPY std std
 # Cargo.toml names this test, so cargo wants the file to be there.
 COPY tests/game_window.rs tests/
+# Without sound: a container has no speakers, and sound needs ALSA to build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
+    cargo build --release --locked --no-default-features --features game \
  && cp target/release/flock /usr/local/bin/flock
 
 # ---- runtime, without a GPU driver ----

@@ -244,6 +244,9 @@ functions! {
         GameShowFrame "game.show_frame" Io,
         GameClose "game.close" Io,
         GameReadImage "game.read_image" Io,
+        GameReadSound "game.read_sound" Io,
+        GamePlaySound "game.play_sound" Io,
+        GamePlaySounds "game.play_sounds" Io,
         // std.pod
         PodsAwaitAny "pods.await_any" Nondet,
         PodsAwaitTimeout "pods.await_timeout" Nondet,

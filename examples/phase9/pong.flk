@@ -1,7 +1,7 @@
 // Pong against the computer. Up and Down (or W and S) move your paddle on the
 // left, Space starts again, Escape ends the game.
 import std.game
-import std.game.{Color, Input, Shape, Step}
+import std.game.{Color, Input, Shape, Sound, Step}
 import std.math
 import std.vec
 import std.vec.{Vec2, vec2}
@@ -11,6 +11,9 @@ let HEIGHT = 600
 let PADDLE = vec2(16.0, 100.0)
 let BALL = 9.0
 let WIN = 5
+let WALL = game.tone(220.0, 0.05)
+let HIT = game.tone(440.0, 0.05)
+let MISS = game.tone(160.0, 0.3)
 
 struct Pong {
   left: float,       // the top of your paddle
@@ -64,19 +67,31 @@ fn update(g: Pong, input: Input, dt: float) -> Step[Pong] {
   let want = g.ball.y - PADDLE.y / 2.0 - g.right
   n.right = slide(g.right, math.clamp(want, -260.0 * dt, 260.0 * dt))
 
+  var sounds: [Sound] = []
   n.ball = vec.add(g.ball, vec.scale(g.speed, dt))
   let bottom = float(HEIGHT) - BALL
   if (n.ball.y < BALL and g.speed.y < 0.0) or (n.ball.y > bottom and g.speed.y > 0.0) {
     n.speed.y = 0.0 - g.speed.y
+    sounds.push(WALL)
   }
   // The paddles are 20 from the sides.
   let near = 20.0 + PADDLE.x + BALL
   let far = float(WIDTH) - near
-  if g.ball.x >= near and n.ball.x < near and hits(n.ball, n.left) { n.speed = bounce(n, n.left) }
-  if g.ball.x <= far and n.ball.x > far and hits(n.ball, n.right) { n.speed = bounce(n, n.right) }
-  if n.ball.x < 0.0 { return game.go_on(serve(n, (g.score.0, g.score.1 + 1), 320.0)) }
-  if n.ball.x > float(WIDTH) { return game.go_on(serve(n, (g.score.0 + 1, g.score.1), -320.0)) }
-  return game.go_on(n)
+  if g.ball.x >= near and n.ball.x < near and hits(n.ball, n.left) {
+    n.speed = bounce(n, n.left)
+    sounds.push(HIT)
+  }
+  if g.ball.x <= far and n.ball.x > far and hits(n.ball, n.right) {
+    n.speed = bounce(n, n.right)
+    sounds.push(HIT)
+  }
+  if n.ball.x < 0.0 {
+    return game.go_on(serve(n, (g.score.0, g.score.1 + 1), 320.0)).with_sound(MISS)
+  }
+  if n.ball.x > float(WIDTH) {
+    return game.go_on(serve(n, (g.score.0 + 1, g.score.1), -320.0)).with_sound(MISS)
+  }
+  return Step { state: n, quit: false, sounds: sounds }
 }
 
 fn centered(text: str, y: float, size: float, color: Color) -> Shape {
