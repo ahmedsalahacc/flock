@@ -27,43 +27,51 @@ Implementation language: **Rust**. CLI binary: `flock`. Source files: `.flk`.
 8. **GPU target = WGSL via the `wgpu` crate** so it runs on NVIDIA, AMD, Intel and Apple GPUs (Vulkan / DX12 / Metal). The GPU IR never mentions vendor features.
 9. **Effects are tracked (from Phase 7).** Every built-in is `pure`, `io` or `nondet`, and a function's effect is what it calls. `pod[gpu]` accepts only pure code; rule 7 is guaranteed for pure functions. Side effects (files, console, window, sound) are explicit and visible to the checker.
 
-## Crates (planned)
+## Crates
+
+Flock keeps its dependencies few and writes the rest itself: lexer, parser, error reports, the REPL, the CLI and the isolated pods' wire format (`src/wire.rs`) are all hand-written.
 
 | Purpose | Crate |
 |---|---|
-| CLI | `clap` |
-| Lexer | hand-written (or `logos`) |
-| Parser | hand-written recursive descent + Pratt (best error messages) |
-| Error reports | `ariadne` or `miette` |
-| REPL | `rustyline` |
-| Pod serialization | `serde` + `postcard` (or `bincode`) |
-| GPU | `wgpu`, `pollster`, `bytemuck` |
-| Maps and sets (Phase 7) | `imbl` (persistent sorted collections) |
-| Games (Phase 9) | `winit` (window, input), `wgpu` (2D drawing), `image`, `ab_glyph` (text), `rodio` (audio) |
-| Tests | `cargo test` + golden-file runner (`tests/programs/*.flk` + `*.out`) |
+| GPU (`pod[gpu]`, and drawing in Phase 9) | `wgpu`, `pollster` |
+| Maps and sets | `imbl` (persistent sorted collections) |
+| Games (Phase 9 step B, behind the `game` feature) | `png` and `ab_glyph` (text), in #125; a window (`winit`) and audio (`rodio`) still to come |
+| Tests | `cargo test` + golden-file runner (`tests/programs/*.flk` + `*.out`, `*.err`) |
 
-## Repo layout (single crate to start)
+A new crate needs a reason: something that would take a phase of its own to write (a window on three operating systems, audio, a GPU stack).
+
+## Repo layout
 
 ```
-planguage/          (repo folder; language = Flock)
+flock/
   Cargo.toml
   src/
-    main.rs          // CLI: run, repl, check, gpus, bench
+    main.rs          // CLI: run, repl, check, test, bench, gpus, gpu-plan
     lexer.rs  parser.rs  ast.rs
-    types.rs         // type + placement checker
-    interp.rs        // tree-walking interpreter (= inline execution)
-    runtime/
-      future.rs  thread.rs  pod.rs
-    gpu/
-      ir.rs  wgsl.rs  device.rs
-    game/            // window, input, 2D renderer, audio (Phase 9)
-  examples/phase1/ ... phase11/
-  std/               // standard library written in Flock (Phase 7)
-  tests/programs/    // golden tests: *.flk + expected *.out
-  vscode-flock/      // VS Code syntax highlighting
+    check.rs  types.rs  place.rs  reach.rs   // type, effect and placement checks
+    modules.rs       // imports, std, flock.mod
+    builtins.rs      // the one registry of built-ins
+    value.rs  array.rs  // values and typed arrays
+    interp.rs  interp/  // shared runtime; tree-walker (tree.rs) and bytecode VM (vm/), pod pool, workers
+    worker.rs  wire.rs  // pod[isolated] worker process and its wire format
+    mailbox.rs  shared.rs  // Phase 9 step A
+    gpu/             // WGSL generation, device, buffer pool
+    game/            // drawing (#125), then window, input, audio (Phase 9 step B)
+  std/               // standard library written in Flock
+  examples/phase0/ ... phase9/, games/
+  tests/programs/    // golden tests: *.flk + expected *.out (and *.err)
+  vscode-flock/      // VS Code extension: colors, hover, completion, snippets
 ```
 
 ---
+
+## Where things stand (January 2027)
+
+- Phases 0 to 8 and Phase 9 step A are done. Phase 9 step B (games) has started: #125 draws shapes and text.
+- Speed is no longer what holds Flock back: `fib(30)` runs in 62 ms on the VM, faster than CPython. What it lacks now is tooling and the parts of a standard library that everyday programs need (running programs, HTTP, dates, reading single keys). So a phase for those (Phase 10) comes before the remaining GPU and compiler work.
+- GPU-side loops (Phase 11) are narrower than first planned: they help training loops on the GPU, and little else. The part that helps every chain of `pod[gpu]` calls, submitting steps together, comes first.
+- The native compiler (Phase 12) starts with `flock build`, a single executable, which is more useful to users than a JIT now that the VM meets its speed targets.
+- The time estimates of the finished phases were written before Phase 0; Phases 0 to 9 step A took under four weeks in all (6 December 2026 to 1 January 2027). The phases still to do have no estimate.
 
 ## Phases
 
@@ -281,7 +289,7 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    | Loops that run Flock code for each element (`map` with a lambda, `for` with `xs[i]`) are only about 5% faster: the interpreter is the slow part. | Step 2, the bytecode VM |
    | `[bool]` arrays still take 32 bytes per element. | Not planned yet: they're rare, so the gain is small |
 
-2. ✅ **Bytecode VM** (was Phase 10 step A): compile each function to register bytecode when it's first called. The checker's numbered local slots are the first registers, one stack of values per pod replaces a `Vec` per call, and built-ins are called by number. Target: `fib(30)` from 394 ms to about 150 ms, a 3M-step loop from 205 ms to about 70 ms (2-core VM). In a prototype with Flock's own `Value`, registers and a value stack ran `fib` about equally fast, and registers ran the loop twice as fast. The tree-walking interpreter stays as the reference (`FLOCK_ENGINE=tree`): every golden test runs on both. Measured: `fib(30)` 62 ms (6.4× faster, and faster than CPython's 84 ms), the loop 77 ms (2.6×; its target was 70 ms). PRs:
+2. ✅ **Bytecode VM** (was planned as a later phase): compile each function to register bytecode when it's first called. The checker's numbered local slots are the first registers, one stack of values per pod replaces a `Vec` per call, and built-ins are called by number. Target: `fib(30)` from 394 ms to about 150 ms, a 3M-step loop from 205 ms to about 70 ms (2-core VM). In a prototype with Flock's own `Value`, registers and a value stack ran `fib` about equally fast, and registers ran the loop twice as fast. The tree-walking interpreter stays as the reference (`FLOCK_ENGINE=tree`): every golden test runs on both. Measured: `fib(30)` 62 ms (6.4× faster, and faster than CPython's 84 ms), the loop 77 ms (2.6×; its target was 70 ms). PRs:
    - ✅ One base for two engines: built-ins, `spawn` and `await` move out of the tree-walker.
    - ✅ VM core: numbers, control flow, calls, arrays.
    - ✅ The rest of the language; only a function too large for 16-bit registers still runs on the tree-walker.
@@ -301,7 +309,7 @@ Games (Phase 9) need 60 fps, and from Phase 7 on most code is library code runni
    With Phase 9's mailboxes and shared values, pods could be waiting for something that the main program does later. So pods that have used one don't count for the 256, and the main program goes on when all the others wait too, or when none has started or finished for a second.
 5. ✅ **GPU buffer pool**. PRs:
    - ✅ Reuse buffers, keep the generated shader text, and drop the lock around setting up a call (wgpu's error scopes belong to one thread each now; OpenGL still takes turns). Measured on a software GPU: tiny calls 10–25% faster, 4 buffers made in 1,000 calls instead of 4,000. `train.flk` is about the same there: nearly all its time is the kernels.
-   - Submitting several chained steps together moved to Phase 10. On an Apple M4, 250 chained steps on 100,000 numbers take 34–37 ms, against 107–122 ms with an `await` after each step.
+   - Submitting several chained steps together moved to Phase 11. On an Apple M4, 250 chained steps on 100,000 numbers take 34–37 ms, against 107–122 ms with an `await` after each step.
 
 After step 1, steps 3–5 can be built alongside step 2.
 
@@ -343,7 +351,13 @@ flock run examples/phase9/counter.flk        # thread pods changing one Shared v
 flock check examples/phase9/bad_shared.flk   # error: a Shared can't be sent to pod[isolated]
 ```
 
-**Step B: graphical games**
+**Step B: graphical games**  🟡 in progress
+
+PRs:
+- 🟡 Drawing: shapes and text into a picture, on the same GPU as `pod[gpu]` (#125).
+- **Before the window:** fix #82. On OpenGL, waiting for a `pod[gpu]` result holds wgpu's one lock on the GL context for up to 2 seconds, and another thread that waits for it longer than 1 second (on Windows) panics. Today only `pod[gpu]` programs that choose `FLOCK_GPU=gl` can hit it; once a game draws every frame on the same device while pods use the GPU, every frame can. Wait in short steps, or take the same turn as submitting work.
+- Window, frame loop and input.
+- Then images, sound, and `--record` / `--replay` with headless picture tests.
 
 In five PRs, each with something to try:
 1. ✅ Drawing: shapes, colors, text, and pictures as PNG files (`examples/phase9/shapes.flk`).
@@ -388,42 +402,75 @@ flock run --record run.rec examples/phase9/pong.flk && flock run --replay run.re
 cargo test --test game_pictures              # pictures compared with saved ones
 ```
 
-### Phase 10 — GPU-side loops  *(~2–3 weekends)*
+### Phase 10 — Tooling and everyday standard library
+What people writing Flock every day miss most, now that it's fast. Each item has an issue with the details.
+
+**Step A: the call limit** (#75, #88)
+- `flock run --max-depth N` and `FLOCK_MAX_DEPTH`, for `run`, `test`, `bench` and `repl`, and for every kind of CPU pod. The error shows the limit in use and how to raise it. This waited for the VM, which is done: Flock-to-Flock calls on the VM don't use the native stack.
+- Check how much native stack is left before each deep call (as `pool::note_deep_stack` already can), so no limit crashes the process, also on the tree-walker in a debug build (#88) and through built-ins such as `map` with a recursive lambda.
+
+**Step B: `flock fmt`** (#42)
+- `flock fmt <file|dir>` rewrites in place, `flock fmt --check` for CI. Keeps comments, no configuration.
+- Breaks long lines after an operator, never before it, since an operator at the start of a line starts a new statement.
+- First test: `examples/` and `std/` come out unchanged a second time, and still run the same.
+
+**Step C: `flock lsp`** (#47, step 3)
+- The VS Code extension already has hover, completion and snippets for `std`, from `std-docs.json`. A language server adds what needs the checker: errors underlined while typing, exact types on hover (which function a method call is), go to definition across modules and into `std`, and completion by the value's type.
+- To decide: write the JSON-RPC layer by hand (as the rest of Flock is) or use `lsp-server` + `lsp-types`.
+
+**Step D: the standard library for everyday programs** (#43, #46)
+- `time.format` and `time.parse`, UTC and local time. Pure given the time, so allowed everywhere.
+- `std.process`: `run(cmd, args) -> Result[Output, str]`. A good fit for `pod[isolated]`: a program that hangs or crashes only takes the pod down.
+- A minimal `std.http`: `get` and `post`, giving a `Result`.
+- `std.term`: raw mode, reading one key with a timeout, terminal size, cursor movement, so terminal programs don't need Enter after every key. And `\x1b` / `\u{...}` escapes in strings.
+- All of these except `time.format` are `io`.
+
+**Done when / try it yourself**
+```
+flock run --max-depth 50000 examples/phase10/deep.flk   # recursion past 10,000 calls
+flock fmt --check examples/ std/                        # no changes
+flock run examples/phase10/git_log.flk                  # std.process + time.format
+flock run examples/phase10/menu.flk                     # std.term: arrow keys, no Enter
+```
+
+### Phase 11 — GPU: chained steps together, then GPU-side loops
+**Step A: submit chained `pod[gpu]` calls together** (moved from Phase 8). `w = pod[gpu] step(w)` in a loop submits each step by itself today. Collect steps that nothing awaits yet and submit them in one command buffer. On an Apple M4, 250 chained steps on 100,000 numbers take 34–37 ms today; most of that is per-submit cost.
+
+**Step B: GPU-side loops**, only once a program needs them (training loops are the one case so far):
 - Compile a loop whose condition depends on GPU data (e.g. `while loss > 0.01`) so the CPU doesn't check it every iteration.
 - Portable approach (WebGPU can't launch kernels from the GPU): submit iterations in **batches** (e.g. 64) in one command buffer; after each step a tiny kernel evaluates the condition and writes a stop flag; remaining steps use **indirect dispatch** with 0 workgroups once stopped.
 - Result: one CPU sync per batch instead of per iteration, still on any GPU.
 - Batch size chosen automatically (start fixed, tune later).
-- Submit chained `pod[gpu]` calls together too (moved from Phase 8): `w = pod[gpu] step(w)` in a loop submits each step by itself today.
 
 **Done when / try it yourself**
 ```
-flock bench examples/phase10/train_loop.flk   # per-iteration host loop vs batched GPU loop
-flock gpu-plan examples/phase10/train_loop.flk # shows the batched loop + stop-flag kernel
+flock bench examples/phase11/train_loop.flk   # step by step vs submitted together vs batched GPU loop
+flock gpu-plan examples/phase11/train_loop.flk # shows the batched loop + stop-flag kernel
 ```
 
-### Phase 11 — Native compiler (`flock build`)  *(~2–3 weekends, once the language design is stable)*
+### Phase 12 — Native compiler (`flock build`)  *(once the language design is stable: after Phase 10's formatter and language server have shown where it isn't)*
 - Same front end (lexer, parser, type checker); new back end that turns typed code into machine code with **Cranelift** (the Rust-native code generator used by Wasmtime; much simpler than LLVM). It starts from the Phase 8 bytecode, which already has typed arrays and a value stack.
-- Step A: Cranelift JIT for `flock run` (near-native CPU speed).
-- Step B: `flock build main.flk` produces a standalone executable, with the pod runtime linked in.
+- Step A: `flock build main.flk` produces a standalone executable, with the pod runtime linked in. At first it can embed the program and the VM, and compile to machine code function by function as Cranelift support grows.
+- Step B (optional, if programs need more speed than the VM gives): Cranelift JIT for `flock run`.
 - The tree-walking interpreter stays for the REPL and as the reference implementation that the VM's and compiler's output is tested against.
 
 **Done when / try it yourself**
 ```
-flock build examples/phase11/fib.flk -o fib.exe && ./fib.exe   # same output as `flock run`
-flock bench examples/phase11/fib.flk                              # interpreter vs VM vs JIT vs native
+flock build examples/phase12/fib.flk -o fib.exe && ./fib.exe   # same output as `flock run`
+flock bench examples/phase12/fib.flk                              # interpreter vs VM vs native
 ```
 
 ---
 
 ## Later (not planned yet)
-- GPU autotuning: try several workgroup sizes per device and cache the fastest (next to Phase 10's batch-size tuning).
+- GPU autotuning: try several workgroup sizes per device and cache the fastest (next to Phase 11's batch-size tuning).
 - Fusing a GPU array that's used twice by recomputing cheap expressions (softmax would become 2 kernels instead of 4).
 - Checker follow-up from the #18 review: when the value being looped over is itself a parameter with no written type, a field of its elements can't be read yet. `(m) => map(m, (p) => p.1 * 2)` and `(m) => { for p in m { show(p.1) } }` fail with "can't tell what type this is, so `.1` can't be checked", as they did before #18. (`map(m, (p) => p.1 * 2)` with a known `m` works.) Since #18, the element type is settled once the whole program is checked, but `.1` is checked as soon as it is reached. Fix: postpone `.N` (and `.field`) on a type that isn't known yet the same way, settling it after the element types. Until then, write the type: `(m: {str: int}) => ...`.
 - Phase 6 review leftovers: `flock bench`'s isolated column doesn't convert or time pods started inside isolated pods; a pod calling a built-in directly doesn't wait for future arguments.
 - Atomic reference counts (~10% on single-threaded code) stay an accepted cost; the VM could use non-atomic counts for values that provably never leave a thread.
-- Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 10.
+- Vendor-specific GPU-side loops (e.g. CUDA conditional graphs) as an optional fast path beyond Phase 11.
 - Optional vendor fast paths (CUDA/Metal/HIP) behind the same GPU IR.
-- Package manager and third-party packages (after Phase 7 has modules).
+- Package manager and third-party packages (modules exist since Phase 7; `flock fmt` and `flock lsp` in Phase 10 come first).
 - Pods on other machines (distributed placement).
 
 ## Open decisions

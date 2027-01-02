@@ -1624,6 +1624,6 @@ An error inside a pod is reported at its `await`, with a note naming the pod (se
 | Feature | Planned |
 |---|---|
 | Games: window, input, 2D drawing, sound | Phase 9 |
-| Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 10 |
-| Native compilation (`flock build`) | Phase 11 |
+| Loops on the GPU (`while` / `for` inside `pod[gpu]`) | Phase 11 |
+| Native compilation (`flock build`) | Phase 12 |
 | `i32`/`u32` and indexing on the GPU, `matmul`/`scan`/`sort` kernels, mailboxes for isolated pods, block comments, negative indexes | Not scheduled yet |

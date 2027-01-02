@@ -212,7 +212,7 @@ Release build, Dec 2026, 2-core VM (CPython 3.13 for comparison):
 | `fib(30)` | 62 ms | 84 ms |
 | `s = s + i % 7`, 3 million steps | 77 ms | 94 ms |
 
-`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. Native compilation is Phase 11 (see ROADMAP).
+`examples/phase8/calls.flk` shows the difference between the VM and the older tree-walking interpreter. Native compilation is Phase 12 (see ROADMAP).
 
 Pods are cheap to start: about 3–7 µs for a `pod[thread]` and well under 1 ms for a `pod[isolated]` once its process runs (the first takes a few ms). `flock bench examples/phase8/pods.flk` compares the ways to run many small ones.
 
